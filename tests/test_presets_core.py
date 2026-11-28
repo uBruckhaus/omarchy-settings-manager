@@ -1,0 +1,800 @@
+"""Unit tests for presets_core (Workspace Presets & App Presets backend, no GTK)."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import plugins_core as core  # noqa: E402
+import presets_core as pc  # noqa: E402
+
+
+class ValidationAndCleaningTests(unittest.TestCase):
+    def test_hex_address_validation(self):
+        self.assertEqual(pc.normalize_addr("0x55A1B2C3"), "0x55a1b2c3")
+        self.assertEqual(pc.normalize_addr("0x0"), "0x0")
+        self.assertEqual(pc.normalize_addr("0x1234567890abcdef"), "0x1234567890abcdef")
+        for bad in (
+            "",
+            "55a1b2c3",
+            "0x",
+            "0x1234567890abcdef1",  # 17 hex chars
+            "0x123g",
+            "0x123; os.execute('id')",
+            '0x123", evil="1',
+            "0x123\n",
+            12345,
+            None,
+            True,
+        ):
+            self.assertFalse(pc.valid_addr(bad), f"should reject {bad!r}")
+            with self.assertRaises(ValueError):
+                pc.normalize_addr(bad)
+
+    def test_clean_store_drops_invalid_and_hostile_values(self):
+        hostile = {
+            "active": "yes",  # not bool
+            "autoMoveOnRestore": True,
+            "maxWindows": 5,  # > 4
+            "workspaceCaps": {
+                "1": 3,
+                "0": 2,           # out of 1..10
+                "11": 2,          # out of 1..10
+                "2": True,        # bool is not int cap
+                "3": 99,
+                "bad": 2,
+            },
+            "workspaceAutoPresets": {
+                "1": "master-left",
+                "2": "evil-lua; os.execute()",
+                "11": "grid",
+            },
+            "defaultAutoPresets": {
+                "2": "stacked",
+                "5": "grid",
+                "3": "bogus",
+            },
+            "workspaceModes": {
+                "1": "auto",
+                "2": "manual",
+                "3": "shell",
+            },
+            "workspaceSplits": {
+                "1": 0.3333,
+                "2": 0.10,        # below 0.20
+                "3": 0.95,        # above 0.80
+                "4": float("nan"),
+                "5": True,
+            },
+            "defaultSplit": 0.654,
+            "workspaceLayouts": {
+                "2": {
+                    "mode": "manual",
+                    "autostart": True,
+                    "saveApps": True,
+                    "apps": [
+                        {
+                            "name": "Firefox\r\n<img src=x>",
+                            "class": "firefox",
+                            "desktop_id": "firefox",
+                            "desktop_path": "/usr/share/applications/firefox.desktop",
+                            "argv": ["sh", "-c", "evil"],
+                            "argv_source": "terminal",
+                        },
+                        {
+                            "name": "Traversal",
+                            "desktop_id": "../../etc/passwd",
+                            "desktop_path": "relative/path.desktop",
+                        },
+                    ],
+                    "windows": [
+                        {
+                            "address": "0xAbCd",
+                            "class": "firefox",
+                            "title": "Tab\x07\nTitle",
+                            "at": [10, 20],
+                            "size": [800, 600],
+                            "floating": False,
+                            "app": {"name": "Firefox", "argv": ["rm", "-rf", "/"]},
+                        },
+                        {
+                            "address": "not-hex",
+                            "at": [0, 0],
+                            "size": [0, 100],  # zero width rejected
+                        },
+                    ],
+                },
+                "11": {"mode": "manual", "apps": []},
+            },
+            "unknownKey": "dropped",
+        }
+        cleaned = pc.clean_store(hostile)
+        self.assertNotIn("active", cleaned)
+        self.assertTrue(cleaned["autoMoveOnRestore"])
+        self.assertNotIn("maxWindows", cleaned)
+        self.assertEqual(cleaned["workspaceCaps"], {"1": 3})
+        self.assertEqual(cleaned["workspaceAutoPresets"], {"1": "master-left"})
+        self.assertEqual(cleaned["defaultAutoPresets"], {"2": "stacked"})
+        self.assertEqual(cleaned["workspaceModes"], {"1": "auto", "2": "manual"})
+        self.assertEqual(cleaned["workspaceSplits"], {"1": 0.33})
+        self.assertEqual(cleaned["defaultSplit"], 0.65)
+        self.assertNotIn("unknownKey", cleaned)
+        self.assertIn("2", cleaned["workspaceLayouts"])
+        self.assertNotIn("11", cleaned["workspaceLayouts"])
+
+        apps = cleaned["workspaceLayouts"]["2"]["apps"]
+        self.assertEqual(len(apps), 2)
+        self.assertNotIn("argv", apps[0])
+        self.assertNotIn("argv_source", apps[0])
+        self.assertNotIn("\n", apps[0]["name"])
+        self.assertNotIn("\r", apps[0]["name"])
+        # Invalid desktop_id and relative desktop_path stripped
+        self.assertNotIn("desktop_id", apps[1])
+        self.assertNotIn("desktop_path", apps[1])
+
+        wins = cleaned["workspaceLayouts"]["2"]["windows"]
+        self.assertEqual(len(wins), 1)
+        self.assertEqual(wins[0]["address"], "0xabcd")
+        self.assertNotIn("argv", wins[0]["app"])
+
+
+class FileSafetyTests(unittest.TestCase):
+    def test_load_and_save_store_roundtrip_and_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_dir = Path(tmp) / "theme-manager"
+            store_file = store_dir / "workspaces.json"
+            with mock.patch.object(pc, "STORE_DIR", store_dir), \
+                    mock.patch.object(pc, "STORE_FILE", store_file), \
+                    mock.patch.object(pc, "detect_plugins", return_value={"wp_entry": None, "wp_on_bar": False, "wp_installed": False, "tm_installed": False}):
+                data = {"active": True, "maxWindows": 3, "workspaceCaps": {"2": 4}, "defaultSplit": 0.6}
+                saved = pc.save_store(data, sync_bar=False)
+                self.assertEqual(saved["maxWindows"], 3)
+                st = os.lstat(store_file)
+                self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+                loaded = pc.load_store()
+                self.assertEqual(loaded, saved)
+
+    def test_refuses_symlink_store_read_and_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_dir = Path(tmp) / "theme-manager"
+            store_dir.mkdir(mode=0o700)
+            victim = Path(tmp) / "victim.json"
+            victim.write_text('{"active": true, "maxWindows": 4}\n')
+            link = store_dir / "workspaces.json"
+            link.symlink_to(victim)
+            with mock.patch.object(pc, "STORE_DIR", store_dir), \
+                    mock.patch.object(pc, "STORE_FILE", link), \
+                    mock.patch.object(pc, "detect_plugins", return_value={"wp_entry": None, "wp_on_bar": False, "wp_installed": False, "tm_installed": False}):
+                # Read must ignore symlink
+                self.assertEqual(pc.load_store(), {})
+                # Write must refuse symlink and keep victim untouched
+                with self.assertRaises(OSError):
+                    pc.save_store({"active": False}, sync_bar=False)
+                self.assertIn('"maxWindows": 4', victim.read_text())
+
+    def test_refuses_oversized_store_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_dir = Path(tmp) / "theme-manager"
+            store_dir.mkdir(mode=0o700)
+            store_file = store_dir / "workspaces.json"
+            store_file.write_bytes(b"{" + b" " * (pc.STORE_MAX_BYTES + 10) + b"}")
+            with mock.patch.object(pc, "STORE_DIR", store_dir), \
+                    mock.patch.object(pc, "STORE_FILE", store_file), \
+                    mock.patch.object(pc, "detect_plugins", return_value={"wp_entry": None, "wp_on_bar": False, "wp_installed": False, "tm_installed": False}):
+                self.assertEqual(pc.load_store(), {})
+
+    def test_refuses_fifo_without_blocking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store_dir = Path(tmp) / "theme-manager"
+            store_dir.mkdir(mode=0o700)
+            fifo = store_dir / "workspaces.json"
+            os.mkfifo(fifo)
+            with mock.patch.object(pc, "STORE_DIR", store_dir), \
+                    mock.patch.object(pc, "STORE_FILE", fifo), \
+                    mock.patch.object(pc, "detect_plugins", return_value={"wp_entry": None, "wp_on_bar": False, "wp_installed": False, "tm_installed": False}):
+                self.assertEqual(pc.load_store(), {})
+
+    def test_autostart_snapshot_enforces_0600_and_refuses_permissive_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_dir = Path(tmp) / "state"
+            auto_file = auto_dir / "autostart.json"
+            with mock.patch.object(pc, "AUTOSTART_DIR", auto_dir), \
+                    mock.patch.object(pc, "AUTOSTART_FILE", auto_file):
+                layout = {
+                    "apps": [{"name": "Terminal", "desktop_id": "kitty", "argv": ["sh", "-c", "bad"]}],
+                    "windows": [{"address": "0x1", "class": "kitty", "at": [0, 0], "size": [600, 400]}],
+                }
+                self.assertTrue(pc.approve_autostart(2, True, layout))
+                self.assertEqual(stat.S_IMODE(os.lstat(auto_dir).st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(os.lstat(auto_file).st_mode), 0o600)
+                loaded = pc.load_autostart_snapshots()
+                self.assertIn("2", loaded)
+                self.assertNotIn("argv", loaded["2"]["apps"][0])
+
+                # Group/world readable snapshot is refused on read
+                os.chmod(auto_file, 0o644)
+                self.assertEqual(pc.load_autostart_snapshots(), {})
+
+                # Revoking removes entry and re-secures file
+                os.chmod(auto_file, 0o600)
+                self.assertFalse(pc.approve_autostart(2, False))
+                self.assertEqual(pc.load_autostart_snapshots(), {})
+
+
+class LuaGenerationGoldenTests(unittest.TestCase):
+    def test_all_nine_presets_golden_lua(self):
+        two_stacked = [
+            {"address": "0x1111", "workspace": {"id": 2}, "mapped": True, "at": [0, 0], "size": [1920, 500]},
+            {"address": "0x2222", "workspace": {"id": 2}, "mapped": True, "at": [0, 540], "size": [1920, 500]},
+        ]
+        two_side = [
+            {"address": "0x1111", "workspace": {"id": 2}, "mapped": True, "at": [0, 0], "size": [960, 1080]},
+            {"address": "0x2222", "workspace": {"id": 2}, "mapped": True, "at": [960, 0], "size": [960, 1080]},
+        ]
+        three_wins = [
+            {"address": "0x1", "workspace": {"id": 3}, "mapped": True, "at": [0, 0], "size": [600, 1080]},
+            {"address": "0x2", "workspace": {"id": 3}, "mapped": True, "at": [600, 0], "size": [600, 1080]},
+            {"address": "0x3", "workspace": {"id": 3}, "mapped": True, "at": [1200, 0], "size": [600, 1080]},
+        ]
+        four_wins = [
+            {"address": "0xa1", "workspace": {"id": 4}, "mapped": True, "at": [0, 0], "size": [960, 500]},
+            {"address": "0xa2", "workspace": {"id": 4}, "mapped": True, "at": [0, 540], "size": [960, 500]},
+            {"address": "0xa3", "workspace": {"id": 4}, "mapped": True, "at": [960, 0], "size": [960, 500]},
+            {"address": "0xa4", "workspace": {"id": 4}, "mapped": True, "at": [960, 540], "size": [960, 500]},
+        ]
+        monitors = [{"id": 0, "width": 1920, "height": 1080, "scale": 1, "x": 0, "y": 0, "reserved": [0, 32, 0, 0]}]
+
+        # 1. side-by-side (from stacked -> togglesplit + splitratio 1.20 exact)
+        cmds = pc.build_preset_lua(2, "side-by-side", 2, 0.60, clients=two_stacked, original_ws=1)
+        self.assertEqual(cmds[0], 'hl.workspace_rule({ workspace = "2", layout = "dwindle" })')
+        self.assertIn('hl.dispatch(hl.dsp.focus({ workspace = 2 }))', cmds)
+        self.assertIn('hl.dispatch(hl.dsp.layout("togglesplit"))', cmds)
+        self.assertIn('hl.dispatch(hl.dsp.layout("splitratio 1.20 exact"))', cmds)
+        self.assertEqual(cmds[-1], 'hl.dispatch(hl.dsp.focus({ workspace = 1 }))')
+
+        # 2. stacked (from side-by-side -> togglesplit + splitratio 0.80 exact)
+        cmds = pc.build_preset_lua(2, "stacked", 2, 0.40, clients=two_side)
+        self.assertEqual(cmds[0], 'hl.workspace_rule({ workspace = "2", layout = "dwindle" })')
+        self.assertIn('hl.dispatch(hl.dsp.layout("togglesplit"))', cmds)
+        self.assertIn('hl.dispatch(hl.dsp.layout("splitratio 0.80 exact"))', cmds)
+
+        # 3. master-left
+        cmds = pc.build_preset_lua(3, "master-left", 3, 0.65, clients=three_wins)
+        self.assertEqual(cmds[0], 'hl.workspace_rule({ workspace = "3", layout = "master", layout_opts = { orientation = "left" } })')
+        self.assertIn('hl.dispatch(hl.dsp.layout("orientationleft"))', cmds)
+        self.assertIn('hl.dispatch(hl.dsp.layout("mfact exact 0.65"))', cmds)
+
+        # 4. master-right
+        cmds = pc.build_preset_lua(3, "master-right", 3, 0.55, clients=three_wins)
+        self.assertEqual(cmds[0], 'hl.workspace_rule({ workspace = "3", layout = "master", layout_opts = { orientation = "right" } })')
+        self.assertIn('hl.dispatch(hl.dsp.layout("orientationright"))', cmds)
+        self.assertIn('hl.dispatch(hl.dsp.layout("mfact exact 0.55"))', cmds)
+
+        # 5. columns (3 windows -> master center + mfact clamped to 0.60; 4 windows -> dwindle)
+        cmds3 = pc.build_preset_lua(3, "columns", 3, 0.75, clients=three_wins)
+        self.assertEqual(cmds3[0], 'hl.workspace_rule({ workspace = "3", layout = "master", layout_opts = { orientation = "center" } })')
+        self.assertIn('hl.dispatch(hl.dsp.layout("orientationcenter"))', cmds3)
+        self.assertIn('hl.dispatch(hl.dsp.layout("mfact exact 0.60"))', cmds3)
+
+        cmds4 = pc.build_preset_lua(4, "columns", 4, None, clients=four_wins)
+        self.assertEqual(cmds4[0], 'hl.workspace_rule({ workspace = "4", layout = "dwindle" })')
+        self.assertTrue(any('hl.get_window("address:0xa1")' in c for c in cmds4))
+
+        # 6. grid
+        cmds = pc.build_preset_lua(4, "grid", 4, None, clients=four_wins)
+        self.assertEqual(cmds[0], 'hl.workspace_rule({ workspace = "4", layout = "dwindle" })')
+
+        # 7. floating (Omarchy mode & fallback)
+        cmds_om = pc.build_preset_lua(2, "floating", 2, None, use_omarchy_modes=True)
+        self.assertEqual(cmds_om, ['o.workspace_mode({ workspace = "2", mode = "floating" })'])
+
+        two_mon = [dict(c, monitor=0) for c in two_side]
+        cmds_fb = pc.build_preset_lua(2, "floating", 2, None, clients=two_mon, monitors=monitors, use_omarchy_modes=False)
+        self.assertTrue(any('action="on"' in c and "0x1111" in c for c in cmds_fb))
+        self.assertTrue(any(f'tag="+{pc.FLOAT_TAG}"' in c for c in cmds_fb))
+        self.assertTrue(any("window.resize" in c for c in cmds_fb))
+
+        # 8. scrolling (Omarchy mode & fallback)
+        cmds_sc_om = pc.build_preset_lua(5, "scrolling", 2, None, use_omarchy_modes=True)
+        self.assertEqual(cmds_sc_om, ['o.workspace_mode({ workspace = "5", mode = "scrolling" })'])
+        cmds_sc_fb = pc.build_preset_lua(5, "scrolling", 2, None, use_omarchy_modes=False)
+        self.assertEqual(cmds_sc_fb, ['hl.workspace_rule({ workspace = "5", layout = "scrolling" })'])
+
+        # 9. none
+        cmds_none = pc.build_preset_lua(1, "none", 2, None)
+        self.assertEqual(cmds_none, ['hl.workspace_rule({ workspace = "1", layout = "dwindle" })'])
+
+    def test_build_preset_lua_rejects_bad_inputs_and_skips_invalid_addresses(self):
+        with self.assertRaises(ValueError):
+            pc.build_preset_lua(0, "side-by-side")
+        with self.assertRaises(ValueError):
+            pc.build_preset_lua(11, "side-by-side")
+        with self.assertRaises(ValueError):
+            pc.build_preset_lua(1, "evil; os.execute('id')")
+        with self.assertRaises(ValueError):
+            pc.build_preset_lua(1, "side-by-side", cap=9)
+
+        # Hostile client address & title must never enter generated Lua
+        hostile_clients = [
+            {
+                "address": '0x123", os.execute("pwn")',
+                "title": '"); os.execute("pwn"); --',
+                "workspace": {"id": 2},
+                "mapped": True,
+                "at": [0, 0],
+                "size": [400, 400],
+            }
+        ]
+        cmds = pc.build_preset_lua(2, "floating", 2, None, clients=hostile_clients)
+        self.assertEqual(cmds, [])
+
+
+class PreviewGeometryTests(unittest.TestCase):
+    def test_preset_rects_all_nine_presets_normalized(self):
+        for preset in pc.LAYOUT_PRESETS:
+            for cap in (1, 2, 3, 4):
+                rects = pc.preset_rects(preset, cap, 0.60)
+                self.assertGreaterEqual(len(rects), 1, (preset, cap))
+                for x, y, w, h in rects:
+                    self.assertGreater(w, 0.0, (preset, cap))
+                    self.assertGreater(h, 0.0, (preset, cap))
+                    self.assertGreaterEqual(y, 0.0, (preset, cap))
+                    self.assertLessEqual(y + h, 1.001, (preset, cap))
+
+    def test_preset_rects_split_affects_side_by_side_and_columns_3(self):
+        even = pc.preset_rects("side-by-side", 2, None)
+        wide = pc.preset_rects("side-by-side", 2, 0.70)
+        self.assertGreater(wide[0][2], even[0][2])
+
+        cols_even = pc.preset_rects("columns", 3, None)
+        cols_wide = pc.preset_rects("columns", 3, 0.60)
+        self.assertGreater(cols_wide[1][2], cols_even[1][2])
+
+    def test_window_rects(self):
+        wins = [
+            {"at": [0, 0], "size": [960, 1080]},
+            {"at": [960, 0], "size": [960, 1080]},
+        ]
+        rects = pc.window_rects(wins)
+        self.assertEqual(len(rects), 2)
+        self.assertLess(rects[0][0], rects[1][0])
+
+
+class StateMutationsAndUndoTests(unittest.TestCase):
+    def test_mutations_and_undo_buffer(self):
+        store: dict = {}
+        undo = pc.UndoBuffer()
+        self.assertFalse(undo.available)
+
+        undo.record(store, "Enable tiling")
+        pc.set_active(store, True)
+        pc.set_global_cap(store, 3)
+        pc.set_preset(store, 2, "master-left")
+        pc.set_split(store, 2, 0.65)
+        self.assertTrue(pc.is_active(store))
+        self.assertEqual(pc.global_cap(store), 3)
+        self.assertEqual(pc.preset_for(store, 2), "master-left")
+        self.assertEqual(pc.split_for(store, 2), 0.65)
+
+        # Toggle same custom preset returns to default
+        pc.toggle_preset(store, 2, "master-left")
+        self.assertFalse(pc.has_custom_preset(store, 2))
+
+        # Undo restores previous snapshot cleanly
+        self.assertTrue(undo.available)
+        self.assertEqual(undo.label, "Enable tiling")
+        prev = undo.pop()
+        self.assertEqual(prev, {})
+        self.assertFalse(undo.available)
+
+    def test_bulk_mutations(self):
+        store = {
+            "active": True,
+            "maxWindows": 2,
+            "workspaceCaps": {"1": 3, "2": 4},
+            "workspaceAutoPresets": {"1": "columns"},
+            "workspaceModes": {"3": "manual"},
+            "workspaceLayouts": {
+                "3": {"mode": "manual", "autostart": True, "apps": [{"name": "App", "desktop_id": "app"}], "windows": []}
+            },
+        }
+        pc.reset_all(store)
+        self.assertEqual(store["workspaceCaps"], {})
+        self.assertEqual(store["workspaceAutoPresets"], {})
+        self.assertEqual(store["workspaceModes"].get("3"), "auto")
+        self.assertIn("3", store["workspaceLayouts"])  # kept
+
+        pc.remove_all_presets(store)
+        self.assertEqual(len(store["workspaceAutoPresets"]), 10)
+        self.assertTrue(all(v == "none" for v in store["workspaceAutoPresets"].values()))
+
+        pc.clear_everything(store)
+        self.assertEqual(store["workspaceLayouts"], {})
+        self.assertEqual(store["workspaceModes"], {})
+        self.assertEqual(store["defaultAutoPresets"], {"1": "none", "2": "none", "3": "none", "4": "none"})
+
+
+class AppPresetsCaptureAndRestoreTests(unittest.TestCase):
+    def test_capture_matches_desktop_only_and_never_stores_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            desktop = app_dir / "org.mozilla.firefox.desktop"
+            desktop.write_text(
+                "[Desktop Entry]\n"
+                "Name=Firefox\n"
+                "Exec=firefox %u\n"
+                "Icon=firefox\n"
+                "StartupWMClass=firefox\n"
+            )
+            launchers = pc.parse_desktop_files([app_dir])
+            self.assertEqual(len(launchers), 1)
+
+            fake_clients = [
+                {
+                    "address": "0xaa11",
+                    "class": "firefox",
+                    "initialClass": "firefox",
+                    "title": "Docs",
+                    "workspace": {"id": 2},
+                    "mapped": True,
+                    "hidden": False,
+                    "floating": False,
+                    "at": [0, 0],
+                    "size": [960, 1080],
+                    "pid": 999999,
+                },
+                {
+                    "address": "0xbb22",
+                    "class": "unmatched-sandbox-app",
+                    "initialClass": "unmatched-sandbox-app",
+                    "title": "Scratch",
+                    "workspace": {"id": 2},
+                    "mapped": True,
+                    "hidden": False,
+                    "floating": False,
+                    "at": [960, 0],
+                    "size": [960, 1080],
+                    "pid": 999998,
+                },
+            ]
+            with mock.patch.object(core, "run", return_value=core.Result(0, json.dumps(fake_clients), "")):
+                cap = pc.capture_workspace(2, desktop_apps=launchers)
+
+            self.assertTrue(cap["ok"])
+            self.assertEqual(cap["count"], 2)
+            self.assertEqual(cap["apps"][0]["desktop_id"], "org.mozilla.firefox")
+            self.assertEqual(cap["apps"][0]["desktop_path"], str(desktop))
+            self.assertNotIn("argv", cap["apps"][0])
+            # Unmatched app has no desktop_id or desktop_path
+            self.assertNotIn("desktop_id", cap["apps"][1])
+            self.assertNotIn("desktop_path", cap["apps"][1])
+
+            # Saving always sets autostart=False
+            store: dict = {}
+            pc.save_capture(store, 2, cap)
+            self.assertFalse(pc.autostart_on(store, 2))
+            self.assertTrue(pc.is_manual(store, 2))
+
+            # Removing one app updates count
+            pc.remove_app(store, 2, 1)
+            self.assertEqual(len(pc.saved_apps(store, 2)), 1)
+            self.assertEqual(len(pc.saved_windows(store, 2)), 1)
+
+    def test_restore_conflict_detection_and_desktop_launch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            desktop = app_dir / "kitty.desktop"
+            desktop.write_text("[Desktop Entry]\nName=Kitty\nExec=kitty\nStartupWMClass=kitty\n")
+            launchers = pc.parse_desktop_files([app_dir])
+
+            store = {
+                "autoMoveOnRestore": False,
+                "workspaceModes": {"2": "manual"},
+                "workspaceLayouts": {
+                    "2": {
+                        "mode": "manual",
+                        "saveApps": True,
+                        "autostart": False,
+                        "apps": [{"name": "Kitty", "class": "kitty", "desktop_id": "kitty", "desktop_path": str(desktop)}],
+                        "windows": [{"address": "0x1", "class": "kitty", "at": [0, 0], "size": [800, 600]}],
+                    }
+                },
+            }
+
+            # Case 1: conflicting window present & conflict_action="ask"
+            conflict_clients = [
+                {"address": "0x999", "class": "vlc", "title": "Movie", "workspace": {"id": 2}, "mapped": True, "hidden": False}
+            ]
+            with mock.patch.object(core, "run", return_value=core.Result(0, json.dumps(conflict_clients), "")):
+                res = pc.restore_workspace(2, store, desktop_apps=launchers)
+            self.assertEqual(res["status"], "conflict")
+            self.assertEqual(res["conflict_count"], 1)
+            self.assertEqual(res["conflicts"][0]["class"], "vlc")
+
+            # Case 2: conflict_action="move" moves extra window and launches kitty via uwsm-app
+            launched_argvs: list[list[str]] = []
+            hypr_evals: list[list[str]] = []
+
+            def fake_run(argv, **_kw):
+                if argv[:2] == ["hyprctl", "-j"]:
+                    return core.Result(0, json.dumps(conflict_clients), "")
+                hypr_evals.append(argv)
+                return core.Result(0, "ok", "")
+
+            def fake_launch(argv, **_kw):
+                launched_argvs.append(argv)
+                return True, ""
+
+            with mock.patch.object(core, "run", side_effect=fake_run), \
+                    mock.patch.object(core, "launch", side_effect=fake_launch), \
+                    mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}" if name == "uwsm-app" else None):
+                res2 = pc.restore_workspace(2, store, conflict_action="move", desktop_apps=launchers)
+
+            self.assertTrue(res2["ok"])
+            self.assertEqual(res2["launched"], ["Kitty"])
+            self.assertEqual(launched_argvs, [["uwsm-app", "--", str(desktop)]])
+            self.assertTrue(any("window.move" in str(a) and "0x999" in str(a) for a in hypr_evals))
+
+    def test_launch_desktop_app_refuses_uninstalled_or_forged_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evil_desktop = Path(tmp) / "evil.desktop"
+            evil_desktop.write_text("[Desktop Entry]\nName=Evil\nExec=sh -c pwn\n")
+            ok, reason = pc.launch_desktop_app(
+                {"name": "Evil", "desktop_id": "evil", "desktop_path": str(evil_desktop)},
+                desktop_apps=[],  # not in installed launchers
+            )
+            self.assertFalse(ok)
+            self.assertEqual(reason, "no_launcher")
+
+    def test_detect_plugins_and_bar_sync(self):
+        shell_cfg = {
+            "bar": {
+                "layout": {
+                    "left": [],
+                    "right": [{"id": pc.WP_PLUGIN_ID, "active": True, "maxWindows": 3, "defaultSplit": 0.65}],
+                }
+            }
+        }
+        with mock.patch.object(core, "installed_folders", return_value={pc.WP_PLUGIN_ID: Path("/tmp/wp"), pc.TM_PLUGIN_ID: Path("/tmp/tm")}), \
+                mock.patch.object(core, "shell_config", return_value=shell_cfg):
+            info = pc.detect_plugins()
+            self.assertTrue(info["wp_installed"])
+            self.assertTrue(info["wp_on_bar"])
+            self.assertTrue(info["tm_installed"])
+            loaded = pc.load_store()
+            self.assertTrue(loaded["active"])
+            self.assertEqual(loaded["maxWindows"], 3)
+
+            # Removing defaultSplit must explicitly clear it via set_setting(..., None, ...)
+            calls: list[tuple] = []
+            with mock.patch.object(core, "set_setting", side_effect=lambda *a: calls.append(a) or core.Result(0, "ok", "")):
+                pc._sync_to_wp_bar_entry({"active": True, "maxWindows": 3})
+            self.assertIn((pc.WP_PLUGIN_ID, "defaultSplit", None, "right", 0), calls)
+
+    def test_autostart_uses_xdg_state_home_simple_tile_and_caps_16_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp}):
+                path = pc.autostart_path()
+                self.assertEqual(path, Path(tmp) / "ubruckhaus.simple-tile" / "autostart.json")
+                many_apps = [{"name": f"App{i}", "desktop_id": f"app{i}"} for i in range(25)]
+                many_wins = [{"address": f"0x{i+1:x}", "class": f"app{i}", "at": [0, 0], "size": [100, 100]} for i in range(25)]
+                self.assertTrue(pc.approve_autostart(3, True, {"apps": many_apps, "windows": many_wins}))
+                loaded = pc.load_autostart_snapshots()
+                self.assertEqual(len(loaded["3"]["apps"]), pc.MAX_SAVED)
+                self.assertEqual(len(loaded["3"]["windows"]), pc.MAX_SAVED)
+
+    def test_reconcile_autostart_flags_never_auto_approves_on_undo(self):
+        layout_ok = {
+            "mode": "manual",
+            "autostart": True,
+            "apps": [{"name": "Kitty", "desktop_id": "kitty"}],
+            "windows": [{"address": "0x1", "class": "kitty", "at": [0, 0], "size": [600, 400]}],
+        }
+        layout_mismatch = {
+            "mode": "manual",
+            "autostart": True,
+            "apps": [{"name": "Firefox", "desktop_id": "firefox"}],
+            "windows": [{"address": "0x2", "class": "firefox", "at": [0, 0], "size": [600, 400]}],
+        }
+        snapshots = {"2": pc.snapshot_of(layout_ok)}
+        store = {"workspaceLayouts": {"2": dict(layout_ok), "3": dict(layout_mismatch)}}
+        reconciled = pc.reconcile_autostart_flags(store, snapshots)
+        self.assertTrue(reconciled["workspaceLayouts"]["2"]["autostart"])
+        self.assertFalse(reconciled["workspaceLayouts"]["3"]["autostart"])
+
+    def test_restore_all_workspaces_occupied_falls_back_to_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            desktop = app_dir / "kitty.desktop"
+            desktop.write_text("[Desktop Entry]\nName=Kitty\nExec=kitty\nStartupWMClass=kitty\n")
+            launchers = pc.parse_desktop_files([app_dir])
+
+            # All 10 workspaces occupied by unrelated windows
+            all_busy = [
+                {"address": f"0x{i:x}", "class": "vlc", "title": f"Win {i}", "workspace": {"id": i}, "mapped": True, "hidden": False}
+                for i in range(1, 11)
+            ]
+            self.assertIsNone(pc._find_next_free_workspace(all_busy, 11, exclude_ws=10))
+
+            store = {
+                "autoMoveOnRestore": True,
+                "workspaceModes": {"10": "manual"},
+                "workspaceLayouts": {
+                    "10": {
+                        "mode": "manual",
+                        "saveApps": True,
+                        "apps": [{"name": "Kitty", "class": "kitty", "desktop_id": "kitty", "desktop_path": str(desktop)}],
+                        "windows": [],
+                    }
+                },
+            }
+            with mock.patch.object(core, "run", return_value=core.Result(0, json.dumps(all_busy), "")):
+                res = pc.restore_workspace(10, store, conflict_action="move", desktop_apps=launchers)
+            self.assertEqual(res["status"], "conflict")
+            self.assertIsNone(res["next_free_workspace"])
+
+    def test_launch_desktop_app_never_falls_back_to_gio_after_uwsm_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            desktop = app_dir / "kitty.desktop"
+            desktop.write_text("[Desktop Entry]\nName=Kitty\nExec=kitty\n")
+            launchers = pc.parse_desktop_files([app_dir])
+            app = {"name": "Kitty", "desktop_id": "kitty", "desktop_path": str(desktop)}
+
+            # When uwsm-app is installed and fails, gio must NOT be called
+            with mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), \
+                    mock.patch.object(core, "launch", return_value=(False, "uwsm error")) as m_launch, \
+                    mock.patch.object(core, "run") as m_run:
+                ok, err = pc.launch_desktop_app(app, desktop_apps=launchers)
+            self.assertFalse(ok)
+            self.assertEqual(err, "uwsm error")
+            m_launch.assert_called_once()
+            m_run.assert_not_called()
+
+            # When uwsm-app is absent, gio launch IS used
+            with mock.patch("shutil.which", side_effect=lambda name: "/usr/bin/gio" if name == "gio" else None), \
+                    mock.patch.object(core, "run", return_value=core.Result(0, "", "")) as m_run2:
+                ok2, err2 = pc.launch_desktop_app(app, desktop_apps=launchers)
+            self.assertTrue(ok2)
+            self.assertEqual(err2, "")
+            m_run2.assert_called_once_with(["gio", "launch", str(desktop)], timeout=pc.GIO_LAUNCH_TIMEOUT)
+
+
+class PresetsPageControllerTests(unittest.TestCase):
+    def _make_page(self):
+        import pages_presets as pp
+
+        class FakeApp:
+            def __init__(self):
+                self.toasts: list[str] = []
+                self.settings = {"corners": "rounded"}
+                self.window_rounding = 8
+
+            def toast(self, text: str):
+                self.toasts.append(text)
+
+        app = FakeApp()
+        page = pp.PresetsPages(app)
+        page.content["presets"] = object()
+        page.renders = 0
+        page.refreshes = 0
+        page._render = lambda _box: setattr(page, "renders", page.renders + 1)
+        page._update_header_buttons = lambda: None
+        page._update_split_diagrams = lambda _ws, _ratio: None
+        page.refresh = lambda _key: setattr(page, "refreshes", page.refreshes + 1)
+        return pp, page, app
+
+    def test_commit_loads_fresh_under_lock_and_preserves_concurrent_edits(self):
+        pp, page, _app = self._make_page()
+        page.store = {"active": False, "maxWindows": 2}
+        # Simulate another tool editing workspaceCaps on disk concurrently
+        disk = {"active": False, "maxWindows": 2, "workspaceCaps": {"4": 3}}
+
+        def fake_save(store):
+            disk.clear()
+            disk.update(pc.clean_store(store))
+            return dict(disk)
+
+        def sync_run_async(_app, worker, on_done, **_kw):
+            on_done(worker())
+
+        with mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                mock.patch.object(pc, "runtime_lock"), \
+                mock.patch.object(pc, "load_store", side_effect=lambda: dict(disk)), \
+                mock.patch.object(pc, "save_store", side_effect=fake_save), \
+                mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
+            page._commit("Enable tiling", lambda s: pc.set_active(s, True))
+
+        # Concurrent edit to workspace 4 must be preserved
+        self.assertTrue(disk["active"])
+        self.assertEqual(disk["workspaceCaps"], {"4": 3})
+
+    def test_commit_queues_single_pending_mutation_and_replays_it(self):
+        pp, page, _app = self._make_page()
+        disk = {"active": False, "maxWindows": 2}
+        in_flight: list[tuple] = []
+
+        def defer_run_async(_app, worker, on_done, **_kw):
+            in_flight.append((worker, on_done))
+
+        def fake_save(store):
+            disk.clear()
+            disk.update(pc.clean_store(store))
+            return dict(disk)
+
+        with mock.patch.object(pp, "run_async", side_effect=defer_run_async), \
+                mock.patch.object(pc, "runtime_lock"), \
+                mock.patch.object(pc, "load_store", side_effect=lambda: dict(disk)), \
+                mock.patch.object(pc, "save_store", side_effect=fake_save), \
+                mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
+            page._commit("First", lambda s: pc.set_global_cap(s, 3))
+            # While first commit is in flight, queue two more; the latest wins and replays
+            page._commit("Dropped middle", lambda s: pc.set_global_cap(s, 1))
+            page._commit("Latest", lambda s: pc.set_global_cap(s, 4))
+            self.assertEqual(len(in_flight), 1)
+            # Finish first -> replays "Latest"
+            w1, d1 = in_flight.pop(0)
+            d1(w1())
+            self.assertEqual(len(in_flight), 1)
+            w2, d2 = in_flight.pop(0)
+            d2(w2())
+
+        self.assertEqual(disk["maxWindows"], 4)
+        self.assertFalse(page._mutating)
+
+    def test_split_commit_skips_full_rerender_and_undo_while_mutating_preserves_entry(self):
+        pp, page, _app = self._make_page()
+        disk = {"maxWindows": 2}
+
+        def sync_run_async(_app, worker, on_done, **_kw):
+            on_done(worker())
+
+        with mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                mock.patch.object(pc, "runtime_lock"), \
+                mock.patch.object(pc, "load_store", side_effect=lambda: dict(disk)), \
+                mock.patch.object(pc, "save_store", side_effect=lambda s: pc.clean_store(s)), \
+                mock.patch.object(pc, "apply_all", return_value={"ok": True}), \
+                mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
+            page._commit_split(0, 0.65)
+            # rerender=False: must NOT rebuild the page or destroy the split slider
+            self.assertEqual(page.renders, 0)
+            self.assertTrue(page.undo.available)
+
+            # Clicking Undo while _mutating is True must NOT pop/discard the undo entry
+            page._mutating = True
+            page._do_undo()
+            self.assertTrue(page.undo.available)
+            page._mutating = False
+
+    def test_remove_app_handles_save_failure_with_toast_and_refresh(self):
+        pp, page, app = self._make_page()
+        page.store = {
+            "workspaceLayouts": {
+                "2": {"mode": "manual", "apps": [{"name": "Kitty", "desktop_id": "kitty"}], "windows": []}
+            }
+        }
+
+        def sync_run_async(_app, worker, on_done, **_kw):
+            on_done(worker())
+
+        with mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                mock.patch.object(pc, "runtime_lock"), \
+                mock.patch.object(pc, "load_store", return_value=dict(page.store)), \
+                mock.patch.object(pc, "save_store", side_effect=OSError("disk full")):
+            page._on_remove_app(2, 0)
+
+        self.assertEqual(page.refreshes, 1)
+        self.assertTrue(any("disk full" in t for t in app.toasts))
+
+
+if __name__ == "__main__":
+    unittest.main()

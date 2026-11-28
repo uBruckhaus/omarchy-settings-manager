@@ -39,12 +39,14 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 import corners  # noqa: E402
 import i18n  # noqa: E402
 import plugins_core as core  # noqa: E402
+import presets_core  # noqa: E402
 import screenshot  # noqa: E402
 import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
 from pages_apps import AppsPages  # noqa: E402
 from pages_bar import BarView  # noqa: E402
 from pages_desktop import DesktopPages  # noqa: E402
+from pages_presets import PresetsPages  # noqa: E402
 from pages_services import ServicesPages  # noqa: E402
 from pages_system import SystemPages  # noqa: E402
 from pages_theme import ThemePages  # noqa: E402
@@ -61,7 +63,7 @@ from ui_helpers import (  # noqa: E402, F401
 )
 
 APP_ID = "org.omarchy.settingsmanager"
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 CONFIG_DIR = Path.home() / ".config/omarchy/settings-manager"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 i18n.SETTINGS_FILE = SETTINGS_FILE
@@ -74,6 +76,7 @@ PAGES = (
     ("bluetooth", N_("Bluetooth"), "bluetooth-active-symbolic"),
     ("appearance", N_("Appearance"), "preferences-desktop-appearance-symbolic"),
     ("theme", N_("Theme"), "applications-graphics-symbolic"),
+    ("presets", N_("Presets"), "view-paged-symbolic"),
     ("bar", N_("Bar"), "view-dual-symbolic"),
     ("displays", N_("Displays"), "preferences-desktop-display-symbolic"),
     ("sound", N_("Sound"), "audio-speakers-symbolic"),
@@ -359,8 +362,9 @@ class SettingsManager(Adw.Application):
         self.stack.add_named(self.bar_view.build(), "bar")
         self.system_pages = SystemPages(self)
         self.desktop_pages = DesktopPages(self)
-        self.page_groups = [self.system_pages, self.desktop_pages, ThemePages(self), AppsPages(self),
-                            ServicesPages(self), TunePages(self)]
+        self.presets_pages = PresetsPages(self)
+        self.page_groups = [self.system_pages, self.desktop_pages, ThemePages(self), self.presets_pages,
+                            AppsPages(self), ServicesPages(self), TunePages(self)]
         for group in self.page_groups:
             group.build_all(self.stack)
         self.build_settings_page()
@@ -730,14 +734,18 @@ class SettingsManager(Adw.Application):
         self.provider = provider
         if getattr(self, "bar_view", None) is not None:
             self.bar_view.on_theme_changed()
+        if getattr(self, "presets_pages", None) is not None:
+            self.presets_pages.on_theme_changed()
 
     def watch_files(self):
         self.monitors = []
+        self._presets_reload_pending = False
+        self._tm_monitor = None
         theme_parent = Gio.File.new_for_path(str(theme.THEME_DIR.parent))
         monitor = theme_parent.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
         monitor.connect("changed", lambda *_: GLib.timeout_add(400, self._theme_changed))
         self.monitors.append(monitor)
-        # shell.json changes (another tool, the bar's own menu): the lists follow.
+        # shell.json changes (another tool, the bar's own menu) and theme-manager/ creation:
         config = Gio.File.new_for_path(str(core.SHELL_JSON.parent))
         monitor = config.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
         monitor.connect("changed", self._config_changed)
@@ -746,6 +754,34 @@ class SettingsManager(Adw.Application):
         monitor = plugins.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
         monitor.connect("changed", self._config_changed)
         self.monitors.append(monitor)
+        self._watch_presets_dir()
+
+    def _watch_presets_dir(self):
+        if self._tm_monitor is not None or not presets_core.STORE_DIR.is_dir():
+            return
+        try:
+            tm_dir = Gio.File.new_for_path(str(presets_core.STORE_DIR))
+            tm_mon = tm_dir.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            tm_mon.connect("changed", self._presets_file_changed)
+            self._tm_monitor = tm_mon
+            self.monitors.append(tm_mon)
+        except GLib.Error:
+            pass
+
+    def _presets_file_changed(self, _monitor, file, other, _event):
+        names = {f.get_basename() for f in (file, other) if f is not None}
+        if "workspaces.json" not in names or self._presets_reload_pending:
+            return
+        if "presets" not in self.loaded_pages:
+            return
+        self._presets_reload_pending = True
+        GLib.timeout_add(400, self._reload_presets_later)
+
+    def _reload_presets_later(self):
+        self._presets_reload_pending = False
+        if getattr(self, "presets_pages", None) is not None and not self.presets_pages._mutating:
+            self.presets_pages.refresh("presets")
+        return False
 
     def _theme_changed(self):
         self.apply_theme()
@@ -753,8 +789,15 @@ class SettingsManager(Adw.Application):
 
     def _config_changed(self, _monitor, file, _other, _event):
         name = file.get_basename() or ""
-        if file.get_parent() and file.get_parent().get_path() == str(core.SHELL_JSON.parent) and name != "shell.json":
-            return
+        if file.get_parent() and file.get_parent().get_path() == str(core.SHELL_JSON.parent):
+            if name == presets_core.STORE_DIR.name:
+                self._watch_presets_dir()
+                if "presets" in self.loaded_pages and not self._presets_reload_pending:
+                    self._presets_reload_pending = True
+                    GLib.timeout_add(400, self._reload_presets_later)
+                return
+            if name != "shell.json":
+                return
         if not self.reload_pending:
             self.reload_pending = True
             GLib.timeout_add(500, self._reload_later)

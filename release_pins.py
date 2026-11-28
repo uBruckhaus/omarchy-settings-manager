@@ -16,15 +16,15 @@ RELEASE_PINS: dict[str, tuple[str, dict[str, tuple[str, str, int]]]] = {
     "maprisma/maprisma": ("v2.2.0", {
         "x86_64": ("Maprisma-2.2.0-x86_64.AppImage",
                    "847c61d2a34c04137e65f95d90e0911fff2de3d7822bce8db62c5be393cdb9b8", 59152888)}),
-    "maprisma/settings": ("v0.10.2", {
-        "x86_64": ("Maprisma-Settings-0.10.2-x86_64.AppImage",
-                   "b540a66e118f807d10e3311f9f6a18e360bee5b38a1369939be7cbdd5065d481", 26487288)}),
+    "maprisma/settings": ("v0.11.0", {
+        "x86_64": ("Maprisma-Settings-0.11.0-x86_64.AppImage",
+                   "4252883cac7230f5ce3e2fa43d98cfddebb628ee4992aa2d6f63295394f119d7", 26638840)}),
     "maprisma/launcher": ("v0.5.1", {
         "x86_64": ("Maprisma-Launcher-0.5.1-x86_64.AppImage",
                    "64cd41c04aa22ef26ab39257c2433be09ee6ae1a9f6097cf566db0ede65e5bde", 11876856)}),
-    "maprisma/theme": ("v0.7.2", {
-        "x86_64": ("Maprisma-Theme-0.7.2-x86_64.AppImage",
-                   "486fa2c039e567ccc36b2415fa2255dd28dfd4c0aabed5960a9778747f40c848", 27290104)}),
+    "maprisma/theme": ("v0.8.0", {
+        "x86_64": ("Maprisma-Theme-0.8.0-x86_64.AppImage",
+                   "9684c0e589ea14c3d5ae858a22dec724ace348784dffa95eaee2d97509407085", 27421176)}),
     "maprisma/playground": ("v0.4.1", {
         "x86_64": ("Maprisma-Playground-0.4.1-x86_64.AppImage",
                    "9afdf02f932b26c23eb25cb02586b0791b6b837c37ae5b0e439b400bd21dfbb9", 26429944)}),
