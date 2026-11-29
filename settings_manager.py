@@ -20,6 +20,7 @@ when it is in front; `--page <key>` opens any page (PAGE_KEYS), `--plugin <id>` 
 
 from __future__ import annotations
 
+import atexit
 import json
 import sys
 import threading
@@ -41,6 +42,7 @@ import i18n  # noqa: E402
 import plugins_core as core  # noqa: E402
 import presets_core  # noqa: E402
 import screenshot  # noqa: E402
+import shortcuts_core  # noqa: E402
 import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
 from pages_apps import AppsPages  # noqa: E402
@@ -48,9 +50,12 @@ from pages_bar import BarView  # noqa: E402
 from pages_desktop import DesktopPages  # noqa: E402
 from pages_presets import PresetsPages  # noqa: E402
 from pages_services import ServicesPages  # noqa: E402
+from pages_shortcuts import ShortcutsPages  # noqa: E402
 from pages_system import SystemPages  # noqa: E402
 from pages_theme import ThemePages  # noqa: E402
 from pages_tune import TunePages  # noqa: E402
+
+atexit.register(shortcuts_core.leave_capture)
 from ui_helpers import (  # noqa: E402, F401
     clear,
     copy_to_clipboard,
@@ -86,6 +91,7 @@ PAGES = (
     ("power", N_("Power"), "system-shutdown-symbolic"),
     ("optimize", N_("Optimize"), "emblem-system-symbolic"),
     ("input", N_("Input devices"), "input-keyboard-symbolic"),
+    ("shortcuts", N_("Shortcuts"), "preferences-desktop-keyboard-shortcuts-symbolic"),
     ("applications", N_("Applications"), "view-grid-symbolic"),
     ("time", N_("Time & Language"), "preferences-desktop-locale-symbolic"),
     ("about", N_("About"), "dialog-information-symbolic"),
@@ -98,6 +104,9 @@ PAGE_ALIASES = {
     "system-apps": "system_apps",
     "installed-apps": "system_apps",
     "systemApps": "system_apps",
+    "keybindings": "shortcuts",
+    "hotkeys": "shortcuts",
+    "keys": "shortcuts",
 }
 SEPARATOR = "---"
 MAPRISMA_PAGES = ("apps", "ai")     # the optional Maprisma section (Settings › "Show the Maprisma pages")
@@ -181,7 +190,8 @@ def load_settings() -> dict:
             "screenshot_key": data.get("screenshot_key", True) is not False,
             "show_maprisma": data.get("show_maprisma", True) is not False,
             "show_plugins": data.get("show_plugins", True) is not False,
-            "sidebar_order": normalize_sidebar_order(data.get("sidebar_order"))}
+            "sidebar_order": normalize_sidebar_order(data.get("sidebar_order")),
+            "shortcut_dialog_size": shortcuts_core.normalize_dialog_size(data.get("shortcut_dialog_size"))}
 
 
 def save_setting(key: str, value) -> None:
@@ -296,6 +306,7 @@ class SettingsManager(Adw.Application):
         window.set_title(_("Settings Manager"))
         window.set_default_size(*WINDOW_SIZE)
         window.connect("notify::is-active", self.on_active)
+        window.connect("close-request", lambda *_: (shortcuts_core.leave_capture(), False)[1])
         self.window = window
         result = core.run(["hyprctl", "getoption", "decoration:rounding", "-j"], timeout=2)
         self.window_rounding = corners.parse_rounding(result.out) if result.ok else None
@@ -363,8 +374,9 @@ class SettingsManager(Adw.Application):
         self.system_pages = SystemPages(self)
         self.desktop_pages = DesktopPages(self)
         self.presets_pages = PresetsPages(self)
+        self.shortcuts_pages = ShortcutsPages(self)
         self.page_groups = [self.system_pages, self.desktop_pages, ThemePages(self), self.presets_pages,
-                            AppsPages(self), ServicesPages(self), TunePages(self)]
+                            self.shortcuts_pages, AppsPages(self), ServicesPages(self), TunePages(self)]
         for group in self.page_groups:
             group.build_all(self.stack)
         self.build_settings_page()
@@ -736,6 +748,8 @@ class SettingsManager(Adw.Application):
             self.bar_view.on_theme_changed()
         if getattr(self, "presets_pages", None) is not None:
             self.presets_pages.on_theme_changed()
+        if getattr(self, "shortcuts_pages", None) is not None:
+            self.shortcuts_pages.on_theme_changed()
 
     def watch_files(self):
         self.monitors = []

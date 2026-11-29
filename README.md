@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.2.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.3.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -29,14 +29,15 @@ omarchy plugin remove ubruckhaus.settings-manager
 ```
 
 Its own files outside the plugin folder, deleted by hand if you want them gone:
-`~/.config/omarchy/settings-manager/` (its settings, Hyprland override state, and backed-up bar
+`~/.config/omarchy/settings-manager/` (its settings, Hyprland override state, shortcut state, and backed-up bar
 icons), `~/.cache/omarchy-settings-manager/` (cached Iconify gallery packs, only if you opened the
 Online gallery tab), `~/.config/hypr/settings-manager.lua` (only created if you save Hyprland
-overrides), and `~/Pictures/Settings Manager/` (F12 screenshots, only if you took any).
+overrides), `~/.config/hypr/settings-manager-shortcuts.lua` (only created if you add, rebind or
+disable shortcuts), and `~/Pictures/Settings Manager/` (F12 screenshots, only if you took any).
 
 ## Pages
 
-All 20 pages live in a scrollable, floating, reorderable sidebar modelled on Maprisma Settings (a
+All 22 pages live in a scrollable, floating, reorderable sidebar modelled on Maprisma Settings (a
 single default separator sits above Settings). Drag any page row or separator to reorder it;
 right-click a row, separator or the empty area below to add or remove separators or restore the
 default order. On narrow windows (under 648 sp), the sidebar automatically collapses into an overlay
@@ -86,6 +87,7 @@ automatically when at least one other user plugin is installed besides Settings 
   Manager is installed its favourites get a star, its hidden themes stay out until the eye button
   shows them (both read only), and **More in Theme Manager…** opens it. Only JPEG, PNG and still WebP
   pictures are shown (checked, size-capped, metadata removed before decoding).
+- **Presets**: Workspace Presets (window limits 1–4, 9 tiling layouts with miniature previews, split ratios, bulk actions, undo) and App Presets (save/add/restore window sets, autostart toggle, conflict handling) — works standalone or alongside Workspace Presets (`ubruckhaus.simple-tile`).
 - **Bar**: Maprisma-style chip cards for Omarchy's six bar areas (Left, Before the centre, Centre,
   After the centre, Tray, Right) plus **Not in the bar** below. Drag chips between areas or slots to
   reorder, drag from *Not in the bar* into any area to add, or drop a removable chip onto *Not in the
@@ -133,6 +135,18 @@ automatically when at least one other user plugin is installed besides Settings 
   *Needs administrator password* (polkit, via `timedatectl`/`localectl`, only on explicit changes).
 - **Input devices**: keyboard layout, Caps Lock behaviour, repeat rate/delay, mouse and touchpad
   sensitivity, natural scroll and tap-to-click for Hyprland.
+- **Shortcuts**: manage all live Hyprland and Omarchy keyboard shortcuts in collapsible subcategory
+  group cards (*Custom & User*, *Apps*, *Navigation & Workspaces*, *Windows & Tiling*, *Menus & System*,
+  *Capture & Media*, *Clipboard & Input*, *Other Originals*, *Disabled*), with instant search (`Ctrl+F`),
+  filter pills with counts, tactile keycap badges, add/rebind/disable/restore/reset/undo, and a
+  resizable Shortcut Overlay Dialog (saves its size) featuring live key capture via an empty Hyprland
+  submap, two-step sequences, color-coded free/busy key grids, a **Test** button (via Hyprland Lua
+  dispatch `hl.dsp.exec_cmd` / `hl.dsp.*`), and target pickers for custom commands, installed
+  applications (with `[Desktop Action]` sub-actions), installed Omarchy plugins (including Settings
+  Manager pages), installed Maprisma apps, and built-in Hyprland/Omarchy actions. Opt-in: writes
+  `~/.config/hypr/settings-manager-shortcuts.lua` + `~/.config/omarchy/settings-manager/shortcuts.json`
+  and appends one marked line (`-- omarchy-settings-manager-shortcuts`) to `~/.config/hypr/hyprland.lua`
+  only when you save a change, rolling back automatically on any new `hyprctl configerrors`.
 - **Applications**: default applications (`xdg-mime`) for web, files, mail, media and text, plus
   user autostart entries in `~/.config/autostart`.
 - **About**: hardware, OS, kernel, Omarchy version, compositor and session facts with one-click copy.
@@ -146,7 +160,7 @@ overlay sidebar, go back to Apps, or close window · `F12` save a screenshot of 
 beside it.
 
 The bar icon opens or closes the window; right-click opens the Plugins page. From a terminal:
-`settings-manager [--page system_apps|apps|plugins|network|bluetooth|appearance|theme|bar|displays|sound|notifications|ai|voice|power|optimize|input|applications|time|about|settings] [--plugin <id>]` (`--page updates` is accepted as an alias for `plugins`).
+`settings-manager [--page system_apps|apps|plugins|network|bluetooth|appearance|theme|presets|bar|displays|sound|notifications|ai|voice|power|optimize|input|shortcuts|applications|time|about|settings] [--plugin <id>]` (`--page updates` is accepted as an alias for `plugins`; `--page keybindings|hotkeys|keys` for `shortcuts`).
 
 ## How it changes things
 
@@ -182,13 +196,16 @@ are checked again inside the script. Nothing runs as root in the background.
 | Update | `omarchy-plugin-update <folder> --yes` (fast-forward only, validated, rolled back on failure) |
 | Remove | `omarchy-plugin-remove <folder> --yes` (a git checkout is deleted, a link unlinked, anything else moved to a backup) |
 
-- **Opt-in Hyprland overrides (`~/.config/hypr/settings-manager.lua`)**: reading Displays, Input
-  or Appearance never modifies `~/.config/hypr/hyprland.lua`. Only when you explicitly save
-  Hyprland settings does Settings Manager write a single deterministic
-  `~/.config/hypr/settings-manager.lua` (backed by private JSON state in
-  `~/.config/omarchy/settings-manager/hypr-state.json`) and, if `~/.config/hypr/hyprland.lua` is a
-  regular, non-symlink file owned by you without the hook yet, append one marked line
-  (`-- omarchy-settings-manager`) to load it via `pcall(dofile, ...)`.
+- **Opt-in Hyprland overrides (`~/.config/hypr/settings-manager.lua`, `settings-manager-shortcuts.lua`)**: reading Displays, Input,
+  Appearance or Shortcuts never modifies `~/.config/hypr/hyprland.lua`. Only when you explicitly save
+  Hyprland settings or shortcuts does Settings Manager write a single deterministic Lua file
+  (`~/.config/hypr/settings-manager.lua` or `~/.config/hypr/settings-manager-shortcuts.lua`, backed by
+  private `0600` JSON state in `~/.config/omarchy/settings-manager/`), append one marked `pcall(dofile, ...)`
+  line to `~/.config/hypr/hyprland.lua` (refusing symlinks or non-owned files), reload Hyprland, and
+  roll back automatically if `hyprctl configerrors` reports any new error. While the Shortcut Overlay
+  Dialog is capturing keys, it enters an isolated empty capture submap (`settings-manager-capture`,
+  escaped with `Super + Esc` or dialog close) via `hyprctl dispatch` / `hyprctl eval` of a constant Lua
+  string. Testing a shortcut runs only on explicit click of the **Test** button via `hyprctl dispatch`.
 - **Desktop & user tools**: Sound uses `pactl`, Bluetooth uses `bluetoothctl`, Network uses `nmcli`
   or `iwctl` (passing Wi-Fi secrets via a private `0600` temp file or stdin, never argv), Power uses
   `powerprofilesctl`, the `idle` object of `~/.config/omarchy/shell.json` (only that object is
@@ -270,8 +287,10 @@ with its process group. Text from manifests and system tools is cleaned before i
 - `theme.py`: colours from the current Omarchy theme, followed live; `corners.py`: the Corners setting
 - `screenshot.py`: the F12 key
 - `pages_base.py`: the base class of a group of sidebar pages
-- `pages_apps.py`, `apps_core.py`: Maprisma apps and System apps pages and their backend
+- `pages_apps.py`, `apps_core.py`, `release_pins.py`: Maprisma apps (pinned AppImage releases) and System apps pages and their backend
 - `pages_theme.py`, `theme_core.py`: Theme page and its backend (thumbnails decoded in a limited child process)
+- `pages_presets.py`, `presets_core.py`: Presets page (Workspace Presets & App Presets) and its backend
+- `pages_shortcuts.py`, `shortcuts_core.py`: Shortcuts page, resizable Shortcut Overlay Dialog, key capture, target discovery, Lua rendering and rollback backend
 - `pages_services.py`, `services_core.py`: Notifications, AI and Voice pages and their backend
 - `pages_tune.py`, `tune_core.py`: Optimize and Time & Language pages and their backend
 - `i18n.py`, `translations/`: interface languages (`<lang>.json` plus one part file per page module in `<lang>/`)

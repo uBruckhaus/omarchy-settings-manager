@@ -1,0 +1,519 @@
+"""Unit tests for shortcuts_core (stdlib-only, no display or live Hyprland required)."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import plugins_core as core  # noqa: E402
+import settings_manager as sm  # noqa: E402
+import shortcuts_core as sc  # noqa: E402
+
+
+class ComboTests(unittest.TestCase):
+    def test_parse_and_format_single_and_two_step(self):
+        c1 = sc.parse_combo("super + shift + b")
+        self.assertEqual(c1, {"mods": ["SUPER", "SHIFT"], "key": "B"})
+        self.assertEqual(sc.combo_string(c1), "SUPER + SHIFT + B")
+        self.assertEqual(sc.combo_label(c1), "Super + Shift + B")
+        self.assertEqual(sc.modmask(c1), 65)
+
+        c2 = sc.parse_combo("SUPER + ALT + space, n")
+        self.assertEqual(c2, {"mods": ["SUPER", "ALT"], "key": "space", "then": "N"})
+        self.assertEqual(sc.combo_label(c2), "Super + Alt + Space, N")
+        self.assertEqual(sc.combo_parts(c2), ["Super", "Alt", "Space", None, "N"])
+
+    def test_keycode_and_mouse_labels(self):
+        c_code = sc.parse_combo("SUPER + code:10")
+        self.assertEqual(c_code, {"mods": ["SUPER"], "key": "code:10"})
+        self.assertEqual(sc.combo_label(c_code), "Super + 1")
+        self.assertEqual(sc.combo_label(sc.parse_combo("SUPER + code:20"), {"20": "ß"}), "Super + ß")
+
+        c_mouse = sc.parse_combo("SUPER + mouse:272", allow_mouse=True)
+        self.assertTrue(sc.is_mouse_combo(c_mouse))
+        self.assertEqual(sc.combo_label(c_mouse), "Super + Left Mouse")
+        self.assertIsNone(sc.parse_combo("SUPER + mouse:272", allow_mouse=False))
+
+    def test_collisions_between_single_and_two_step(self):
+        single = sc.make_combo(["SUPER", "ALT"], "space")
+        seq_a = sc.make_combo(["SUPER", "ALT"], "space", "N")
+        seq_b = sc.make_combo(["SUPER", "ALT"], "space", "M")
+        self.assertTrue(sc.collides(single, seq_a))
+        self.assertTrue(sc.collides(seq_a, single))
+        self.assertFalse(sc.collides(seq_a, seq_b))
+        self.assertTrue(sc.collides(seq_a, seq_a))
+
+    def test_rejects_bad_keys(self):
+        self.assertIsNone(sc.make_combo(["SUPER"], "bad key"))
+        self.assertIsNone(sc.make_combo(["SUPER"], "A\nB"))
+        self.assertIsNone(sc.parse_combo(""))
+
+
+class SafeExprTests(unittest.TestCase):
+    def test_allows_known_omarchy_and_hyprland_expressions(self):
+        good = [
+            "hl.dsp.window.close()",
+            'hl.dsp.window.fullscreen({ mode = "fullscreen" })',
+            "o.workspaces.focus(3)",
+            "o.workspaces.move_window(5, false)",
+            "o.launch_terminal()",
+            "o.universal_paste",
+            '{ omarchy = "browser" }',
+            '{ omarchy = "browser --private" }',
+            '{ menu = "root" }',
+            '{ panel = "omarchy.clipboard" }',
+            '{ launch = "obsidian", focus = "^obsidian$" }',
+            '{ panel_at = "right:1" }',
+        ]
+        for expr in good:
+            self.assertTrue(sc.is_safe_omarchy_expr(expr), f"Expected safe: {expr}")
+
+    def test_rejects_unsafe_lua_expressions(self):
+        bad = [
+            'os.execute("rm -rf /")',
+            'io.popen("id")',
+            'hl.dsp.window.close(); os.execute("id")',
+            'hl.dsp.window.close() -- comment',
+            'hl.dsp.window.close()\nos.execute("id")',
+            'function() return 1 end',
+            'dofile("/tmp/x.lua")',
+            'require("evil")',
+        ]
+        for expr in bad:
+            self.assertFalse(sc.is_safe_omarchy_expr(expr), f"Expected unsafe: {expr}")
+
+
+class ParsingAndCategorizationTests(unittest.TestCase):
+    def test_parse_live_binds(self):
+        sample = """
+bind
+\tflags: locked
+\tmodmask: 64
+\tsubmap: 
+\tkey: SUPER + RETURN
+\tkeycode: 0
+\tcatchall: false
+\tdescription: Terminal
+\tdispatcher: HL.Dispatcher(exec_cmd)
+\targ: 12
+
+bind
+\tflags: 
+\tmodmask: 64
+\tsubmap: resize
+\tkey: left
+\tkeycode: 0
+\tcatchall: false
+\tdescription: Resize left
+\tdispatcher: HL.Dispatcher(window.resize)
+\targ: 1
+
+bind
+\tflags: 
+\tmodmask: 64
+\tsubmap: 
+\tkey: 
+\tkeycode: 10
+\tcatchall: false
+\tdescription: Switch to workspace 1
+\tdispatcher: __lua
+\targ: 3
+
+bind
+\tflags: 
+\tmodmask: 64
+\tsubmap: 
+\tkey: Q
+\tkeycode: 0
+\tcatchall: false
+\tdescription: 
+\tdispatcher: __lua
+\targ: 99
+"""
+        parsed = sc.parse_live_binds(sample)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["combo"], {"mods": ["SUPER"], "key": "RETURN"})
+        self.assertEqual(parsed[0]["description"], "Terminal")
+        self.assertEqual(parsed[1]["combo"], {"mods": ["SUPER"], "key": "code:10"})
+        self.assertEqual(parsed[1]["description"], "Switch to workspace 1")
+
+    def test_parse_lua_and_categorize(self):
+        lua_src = """
+o.bind("SUPER + RETURN", "Terminal", o.launch_terminal())
+o.bind("SUPER + SHIFT + ALT + B", "Browser (private)", { omarchy = "browser --private" })
+o.bind("SUPER + F", "Full screen", hl.dsp.window.fullscreen({ mode = "fullscreen" }))
+o.bind_toggle("SUPER + SHIFT + SPACE", "Toggle top bar", "bar")
+o.bind("PRINT", "Screenshot", "omarchy-capture-screenshot")
+hl.unbind("SUPER + F")
+"""
+        binds, unbinds = sc._parse_lua_text(lua_src, "utilities.lua")
+        self.assertIn((64, "f", ""), unbinds)
+        descs = {b["description"]: b for b in binds}
+        self.assertNotIn("Full screen", descs)
+        self.assertEqual(descs["Toggle top bar"]["action_kind"], "command")
+        self.assertEqual(descs["Toggle top bar"]["action_value"], "omarchy-toggle-bar")
+        self.assertEqual(descs["Browser (private)"]["action_kind"], "omarchy_expr")
+
+        self.assertEqual(sc.categorize_binding({"origin": "omarchy", "file": "applications.lua", "description": "Terminal"}), "apps")
+        self.assertEqual(sc.categorize_binding({"origin": "omarchy", "file": "tiling.lua", "description": "Switch to workspace 2"}), "navigation")
+        self.assertEqual(sc.categorize_binding({"origin": "omarchy", "file": "tiling.lua", "description": "Full screen"}), "windows")
+        self.assertEqual(sc.categorize_binding({"origin": "omarchy", "file": "utilities.lua", "description": "Omarchy menu"}), "system")
+        self.assertEqual(sc.categorize_binding({"origin": "omarchy", "file": "media.lua", "description": "Volume up"}), "media")
+        self.assertEqual(sc.categorize_binding({"origin": "omarchy", "file": "clipboard.lua", "description": "Universal copy"}), "clipboard")
+        self.assertEqual(sc.categorize_binding({"origin": "app_manager", "file": "simple-launcher-shortcuts.lua", "description": "Antigravity"}), "apps")
+        self.assertEqual(sc.categorize_binding({"origin": "user", "file": "bindings.lua", "description": "Toggle HDR", "action_value": "omarchy-toggle-hdr"}), "custom")
+
+
+class SnapshotAndMutationTests(unittest.TestCase):
+    def _sample_snapshot(self, state=None):
+        defaults = [
+            {
+                "combo": sc.make_combo(["SUPER"], "F"),
+                "description": "Full screen",
+                "action_kind": "omarchy_expr",
+                "action_value": 'hl.dsp.window.fullscreen({ mode = "fullscreen" })',
+                "summary": 'window.fullscreen({ mode = "fullscreen" })',
+                "file": "tiling.lua",
+                "origin": "omarchy",
+                "source_label": "Omarchy",
+            },
+            {
+                "combo": sc.make_combo(["SUPER"], "RETURN"),
+                "description": "Terminal",
+                "action_kind": "omarchy_expr",
+                "action_value": "o.launch_terminal()",
+                "summary": "omarchy-launch-terminal",
+                "file": "applications.lua",
+                "origin": "omarchy",
+                "source_label": "Omarchy",
+            },
+        ]
+        user = [
+            {
+                "combo": sc.make_combo(["SUPER"], "H"),
+                "description": "Toggle HDR",
+                "action_kind": "command",
+                "action_value": "omarchy-toggle-hdr",
+                "summary": "omarchy-toggle-hdr",
+                "file": "bindings.lua",
+                "origin": "user",
+                "source_label": "bindings.lua",
+            },
+        ]
+        return sc.ShortcutSnapshot(
+            state or sc._empty_state(),
+            live_ok=False,
+            defaults=defaults,
+            user_binds=user,
+        )
+
+    def test_classify_conflicts(self):
+        snap = self._sample_snapshot()
+        self.assertEqual(snap.classify(sc.make_combo(["SUPER", "ALT"], "Z")), (sc.FREE, ""))
+        self.assertEqual(snap.classify(sc.make_combo(["SUPER"], "F")), (sc.OMARCHY, "Full screen"))
+        self.assertEqual(snap.classify(sc.make_combo(["SUPER"], "H")), (sc.CUSTOM, "Toggle HDR"))
+        self.assertEqual(
+            snap.classify(sc.make_combo(["SUPER"], "F"), editing_combo=sc.make_combo(["SUPER"], "F")),
+            (sc.SAME, ""),
+        )
+
+    def test_add_update_remove_rebind_disable_restore(self):
+        state = sc._empty_state()
+        state, err = sc.add_custom(state, sc.make_combo(["SUPER", "ALT"], "H"), "My Script", "command", "echo hi", "custom")
+        self.assertEqual(err, "")
+        self.assertEqual(len(state["custom"]), 1)
+        cid = state["custom"][0]["id"]
+
+        state, err = sc.update_custom(state, cid, sc.make_combo(["SUPER", "ALT"], "J"), "My Script 2", "command", "echo bye", "system")
+        self.assertEqual(err, "")
+        self.assertEqual(state["custom"][0]["key"], "J")
+        self.assertEqual(state["custom"][0]["category"], "system")
+
+        # Rebind Omarchy Full screen from Super+F to Super+Alt+F
+        state, err = sc.rebind_shortcut(
+            state,
+            orig_combo=sc.make_combo(["SUPER"], "F"),
+            new_combo=sc.make_combo(["SUPER", "ALT"], "F"),
+            description="Full screen",
+            action_kind="omarchy_expr",
+            action_value='hl.dsp.window.fullscreen({ mode = "fullscreen" })',
+            category="windows",
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(len(state["overrides"]), 1)
+
+        # Rebinding back to original combo drops the override cleanly
+        ov_id = state["overrides"][0]["id"]
+        state, err = sc.rebind_shortcut(
+            state,
+            orig_combo=sc.make_combo(["SUPER"], "F"),
+            new_combo=sc.make_combo(["SUPER"], "F"),
+            description="Full screen",
+            action_kind="omarchy_expr",
+            action_value='hl.dsp.window.fullscreen({ mode = "fullscreen" })',
+            category="windows",
+            override_id=ov_id,
+        )
+        self.assertEqual(err, "")
+        self.assertEqual(state["overrides"], [])
+
+        # Disable & restore
+        state, err = sc.disable_shortcut(state, sc.make_combo(["SUPER"], "RETURN"), "Terminal", "Omarchy", "apps")
+        self.assertEqual(err, "")
+        self.assertEqual(len(state["disabled"]), 1)
+        state = sc.restore_disabled(state, sc.make_combo(["SUPER"], "RETURN"))
+        self.assertEqual(state["disabled"], [])
+
+        # Remove custom
+        state = sc.remove_custom(state, cid)
+        self.assertEqual(state["custom"], [])
+
+    def test_render_lua_handles_two_step_and_sanitizes_control_chars(self):
+        state = sc._empty_state()
+        state, _ = sc.add_custom(
+            state,
+            sc.make_combo(["SUPER", "ALT"], "space", "N"),
+            "Notes\nInjected",
+            "command",
+            "alacritty -e nvim\nrm -rf /",
+            "custom",
+        )
+        state, _ = sc.disable_shortcut(state, sc.make_combo(["SUPER"], "W"), "Close\r\nwindow")
+        lua = sc.render_lua(state)
+        self.assertIn('hl.unbind("SUPER + W")', lua)
+        self.assertIn('hl.define_submap("sm-seq-super-alt-space", function()', lua)
+        self.assertIn('hl.define_submap("settings-manager-capture"', lua)
+        self.assertNotIn("Notes\nInjected", lua)
+        self.assertNotIn("Close\r", lua)
+        self.assertIn("-- N: Notes Injected", lua)
+        # No raw newline inside quotes
+        for line in lua.splitlines():
+            self.assertNotIn("\r", line)
+
+
+class PersistenceAndRollbackTests(unittest.TestCase):
+    def test_save_and_apply_writes_hook_and_rolls_back_on_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hypr_dir = tmp_path / "hypr"
+            hypr_dir.mkdir(mode=0o700)
+            hypr_main = hypr_dir / "hyprland.lua"
+            hypr_main.write_text('require("default.hypr.omarchy")\n', encoding="utf-8")
+            state_file = tmp_path / "sm" / "shortcuts.json"
+
+            with mock.patch.object(sc, "HYPR_DIR", hypr_dir), \
+                    mock.patch.object(sc, "STATE_FILE", state_file), \
+                    mock.patch.object(core, "run") as run_mock:
+                # 1. Clean save succeeds
+                run_mock.side_effect = [
+                    core.Result(0, "", ""),  # pre configerrors
+                    core.Result(0, "ok", ""),  # reload
+                    core.Result(0, "", ""),  # post configerrors
+                ]
+                s1, _ = sc.add_custom(sc._empty_state(), sc.make_combo(["SUPER", "ALT"], "T"), "Test", "command", "true")
+                ok, msg = sc.save_and_apply(s1)
+                self.assertTrue(ok, msg)
+                self.assertIn(sc.HOOK_MARKER, hypr_main.read_text(encoding="utf-8"))
+                self.assertTrue((hypr_dir / sc.SHORTCUTS_LUA_NAME).is_file())
+                self.assertTrue(state_file.is_file())
+
+                # 2. Config error triggers automatic rollback to previous state
+                run_mock.side_effect = [
+                    core.Result(0, "", ""),  # pre configerrors
+                    core.Result(0, "ok", ""),  # reload
+                    core.Result(0, "lua error at line 1", ""),  # post configerrors
+                    core.Result(0, "ok", ""),  # rollback reload
+                ]
+                s2, _ = sc.add_custom(s1, sc.make_combo(["SUPER", "ALT"], "X"), "Bad", "command", "false")
+                ok2, msg2 = sc.save_and_apply(s2)
+                self.assertFalse(ok2)
+                self.assertIn("lua error", msg2)
+                reloaded_state = sc.load_state()
+                self.assertEqual(len(reloaded_state["custom"]), 1)
+                self.assertEqual(reloaded_state["custom"][0]["key"], "T")
+
+    def test_refuses_symlink_hyprland_lua(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hypr_dir = tmp_path / "hypr"
+            hypr_dir.mkdir(mode=0o700)
+            real = tmp_path / "real.lua"
+            real.write_text("-- real\n", encoding="utf-8")
+            (hypr_dir / "hyprland.lua").symlink_to(real)
+            with mock.patch.object(sc, "HYPR_DIR", hypr_dir):
+                ok, _added, msg = sc.ensure_hook()
+                self.assertFalse(ok)
+                self.assertIn("symlink", msg.lower())
+
+    def test_desktop_app_discovery_and_undo_buffer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "apps"
+            app_dir.mkdir()
+            (app_dir / "demo.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Demo App\nExec=demo %u\nActions=settings;\n\n"
+                "[Desktop Action settings]\nName=App Settings\nExec=demo --settings\n",
+                encoding="utf-8",
+            )
+            (app_dir / "hidden.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Hidden\nExec=h\nNoDisplay=true\n",
+                encoding="utf-8",
+            )
+            apps = sc.list_desktop_apps([app_dir])
+            self.assertEqual(len(apps), 1)
+            self.assertEqual(apps[0]["name"], "Demo App")
+            self.assertEqual(len(apps[0]["actions"]), 1)
+            self.assertEqual(apps[0]["actions"][0]["name"], "App Settings")
+            self.assertTrue(apps[0]["actions"][0]["action_value"].endswith("demo.desktop:settings"))
+
+        plugins = sc.list_plugin_targets(Path("/nonexistent-plugins-dir"))
+        self.assertTrue(any(p["desktop_id"] == "ubruckhaus.settings-manager" for p in plugins))
+        sm_entry = next(p for p in plugins if p["desktop_id"] == "ubruckhaus.settings-manager")
+        self.assertTrue(any(a["id"] == "page:shortcuts" for a in sm_entry["actions"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            p1 = pdir / "ubruckhaus.ai-agents-map"
+            p1.mkdir()
+            (p1 / "manifest.json").write_text('{"id":"ubruckhaus.ai-agents-map","name":"AI Agents Map","kinds":["bar-widget"]}')
+            tog = p1 / "ai-agents-map-toggle"
+            tog.write_text("#!/bin/sh\n")
+            tog.chmod(0o755)
+
+            p2 = pdir / "ubruckhaus.ai-playground"
+            p2.mkdir()
+            (p2 / "manifest.json").write_text('{"id":"ubruckhaus.ai-playground","name":"AI Playground","kinds":["bar-widget"]}')
+            play = p2 / "ai-playground"
+            play.write_text("#!/bin/sh\n")
+            play.chmod(0o755)
+
+            found = {p["desktop_id"]: p for p in sc.list_plugin_targets(pdir)}
+            self.assertEqual(found["ubruckhaus.ai-agents-map"]["action_value"], str(tog))
+            self.assertEqual(found["ubruckhaus.ai-playground"]["action_value"], f"{play} --toggle")
+
+    def test_maprisma_targets_included_and_deduplicated(self):
+        import apps_core
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "maprisma-hue-lights"
+            fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_desktop = tmp_path / "com.maprisma.Settings.desktop"
+            fake_desktop.write_text("[Desktop Entry]\nType=Application\nName=Maprisma Settings\nExec=maprisma-settings\n", encoding="utf-8")
+
+            fake_installed = [
+                {"key": "settings", "name": "Maprisma Settings", "id": "com.maprisma.Settings.desktop",
+                 "desktop": str(fake_desktop), "how": "pacman", "file": "", "program": ""},
+                {"key": "lights", "name": "Maprisma Lights", "id": "",
+                 "desktop": "", "how": "binary", "file": "", "program": str(fake_bin)},
+            ]
+            with mock.patch.object(apps_core, "read_maprisma_apps", return_value={"installed": fake_installed, "available": []}), \
+                    mock.patch.object(sc, "list_plugin_targets", return_value=[]), \
+                    mock.patch.object(sc, "list_desktop_apps", return_value=[
+                        {"name": "Maprisma Settings", "desktop_id": "com.maprisma.Settings.desktop",
+                         "desktop_path": str(fake_desktop), "action_kind": "launch",
+                         "action_value": str(fake_desktop), "subtitle": "com.maprisma.Settings.desktop", "actions": []}
+                    ]):
+                targets = sc.list_app_targets()
+                names = [t["name"] for t in targets]
+                self.assertEqual(names.count("Maprisma Settings"), 1)
+                self.assertIn("Maprisma Lights", names)
+                lights = next(t for t in targets if t["name"] == "Maprisma Lights")
+                self.assertEqual(lights["action_value"], str(fake_bin))
+
+    def test_test_action_dispatches_safely(self):
+        with mock.patch.object(core, "run", return_value=core.Result(0, "ok", "")) as run_mock:
+            ok, _msg = sc.test_action("command", "omarchy-toggle-hdr")
+            self.assertTrue(ok)
+            run_mock.assert_called_with(
+                ["hyprctl", "dispatch", 'hl.dsp.exec_cmd("omarchy-toggle-hdr")'], timeout=4.0
+            )
+
+            ok2, _msg2 = sc.test_action("omarchy_expr", '{ menu = "theme" }')
+            self.assertTrue(ok2)
+            run_mock.assert_called_with(
+                ["hyprctl", "dispatch", 'hl.dsp.exec_cmd("omarchy-menu toggle theme")'], timeout=4.0
+            )
+
+            ok3, _msg3 = sc.test_action("omarchy_expr", 'os.execute("bad")')
+            self.assertFalse(ok3)
+
+        buf = sc.UndoBuffer(limit=2)
+        self.assertFalse(buf.can_undo())
+        buf.record({"a": 1}, "first")
+        buf.record({"a": 2}, "second")
+        buf.record({"a": 3}, "third")
+        self.assertEqual(buf.peek_label(), "third")
+        self.assertEqual(buf.pop(), ({"a": 3}, "third"))
+        self.assertEqual(buf.pop(), ({"a": 2}, "second"))
+        self.assertIsNone(buf.pop())
+
+    def test_settings_manager_shortcuts_page_and_aliases(self):
+        self.assertIn("shortcuts", sm.PAGE_KEYS)
+        for alias in ("shortcuts", "keybindings", "hotkeys", "keys"):
+            self.assertEqual(sm.parse_args(["--page", alias])["page"], "shortcuts")
+
+    def test_dialog_size_normalization_and_persistence(self):
+        self.assertIsNone(sc.normalize_dialog_size(None))
+        self.assertIsNone(sc.normalize_dialog_size([500]))
+        self.assertIsNone(sc.normalize_dialog_size([True, 500]))
+        self.assertIsNone(sc.normalize_dialog_size(["600", "500"]))
+        self.assertEqual(sc.normalize_dialog_size([720, 680]), (720, 680))
+        self.assertEqual(sc.normalize_dialog_size([100, 100]), sc.DIALOG_MIN_SIZE)
+        self.assertEqual(sc.normalize_dialog_size([9999, 9999]), sc.DIALOG_MAX_SIZE)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            with mock.patch.object(sm, "SETTINGS_FILE", settings_path):
+                self.assertIsNone(sm.load_settings()["shortcut_dialog_size"])
+                sm.save_setting("shortcut_dialog_size", [740, 690])
+                self.assertEqual(sm.load_settings()["shortcut_dialog_size"], (740, 690))
+
+    def test_hostile_inputs_in_omarchy_expr_lua_and_plugin_dirs(self):
+        # Shell metacharacters in omarchy/launch expressions are quoted or refused
+        cmd = sc._omarchy_expr_to_command('{ omarchy = "browser $(touch /tmp/pwn)" }')
+        self.assertEqual(cmd, "omarchy-launch-browser '$(touch' '/tmp/pwn)'")
+        self.assertIsNone(sc._omarchy_expr_to_command('{ omarchy = "$(id)" }'))
+        self.assertIsNone(sc._omarchy_expr_to_command('{ brightness = "raise; id" }'))
+        lcmd = sc._omarchy_expr_to_command('{ launch = "app $(id)" }')
+        self.assertEqual(lcmd, "uwsm-app -- app '$(id)'")
+
+        # Control characters (CR/LF) in descriptions cannot inject Lua comments/code
+        rendered = sc.render_lua({
+            "version": 1,
+            "custom": [{
+                "id": "sc1",
+                "mods": ["SUPER"],
+                "key": "K",
+                "description": "Name\ros.execute('id')\n--bad",
+                "action_kind": "command",
+                "action_value": "echo ok",
+                "category": "custom",
+            }],
+            "overrides": [],
+            "disabled": [],
+        })
+        for line in rendered.splitlines():
+            self.assertFalse(line.strip().startswith("os.execute"))
+            self.assertNotIn("\r", line)
+
+        # Symlinked plugin folder is ignored by list_plugin_targets
+        with tempfile.TemporaryDirectory() as tmp:
+            real_plugin = Path(tmp) / "real"
+            real_plugin.mkdir()
+            (real_plugin / "manifest.json").write_text('{"id":"ubruckhaus.linked","name":"Linked","kinds":["panel"]}')
+            pdir = Path(tmp) / "plugins"
+            pdir.mkdir()
+            (pdir / "ubruckhaus.linked").symlink_to(real_plugin)
+            found = {p["desktop_id"] for p in sc.list_plugin_targets(pdir)}
+            self.assertNotIn("ubruckhaus.linked", found)
+
+
+if __name__ == "__main__":
+    unittest.main()
