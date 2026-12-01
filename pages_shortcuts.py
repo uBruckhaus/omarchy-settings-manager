@@ -16,6 +16,7 @@ availability map, and clickable special keys.
 from __future__ import annotations
 
 import copy
+import os
 from typing import Callable
 
 import gi
@@ -168,6 +169,8 @@ class ShortcutDialog(Adw.Window):
         snapshot: sc.ShortcutSnapshot,
         *,
         item: dict | None = None,
+        initial_app: dict | None = None,
+        initial_action_id: str = "",
         on_saved: Callable[[dict, str, str], None] | None = None,
         on_closed: Callable[[], None] | None = None,
     ) -> None:
@@ -181,6 +184,8 @@ class ShortcutDialog(Adw.Window):
         self.app = parent_page.app
         self.snapshot = snapshot
         self.item = copy.deepcopy(item) if item is not None else None
+        self._initial_app = dict(initial_app) if initial_app is not None else None
+        self._initial_action_id = str(initial_action_id or "")
         self.on_saved = on_saved
         self.on_closed = on_closed
 
@@ -227,6 +232,8 @@ class ShortcutDialog(Adw.Window):
         self.connect("close-request", self._on_close_request)
 
         self._build_ui()
+        if self.is_new and self._initial_app is not None and "app" in self._mode_buttons:
+            self._mode_buttons["app"].set_active(True)
         if self.get_content() is not None:
             guard_text_fields(self.get_content(), self.app)
 
@@ -552,9 +559,81 @@ class ShortcutDialog(Adw.Window):
             if self._closed or not isinstance(apps, list):
                 return
             self._desktop_apps = apps
+            self._apply_initial_app()
             self._render_app_list()
 
         run_async(self.app, worker, done)
+
+    def _apply_initial_app(self) -> None:
+        if self._initial_app is None:
+            return
+        want = self._initial_app
+        want_id = str(want.get("id") or want.get("desktop_id") or "")
+        want_path = str(want.get("path") or want.get("desktop") or "")
+        want_name = str(want.get("name") or "")
+        match = None
+        for info in self._desktop_apps:
+            if want_path and info.get("desktop_path") == want_path:
+                match = info
+                break
+            if want_id and info.get("desktop_id") == want_id:
+                match = info
+                break
+        if match is None and want_name:
+            lower = want_name.casefold()
+            for info in self._desktop_apps:
+                if info.get("name", "").casefold() == lower:
+                    match = info
+                    break
+        if match is None:
+            # Synthesize an app target for AppImages / launchers without a standard .desktop discovery match.
+            target_path = want_path or str(want.get("file") or want.get("program") or "")
+            if not target_path:
+                return
+            kind = "launch" if want_path else "command"
+            match = {
+                "name": want_name or want_id or os.path.basename(target_path),
+                "desktop_id": want_id or os.path.basename(target_path),
+                "desktop_path": want_path,
+                "exec": str(want.get("exec") or target_path),
+                "action_kind": kind,
+                "action_value": target_path,
+                "subtitle": want_id or os.path.basename(target_path),
+                "actions": [
+                    {
+                        "id": a["id"],
+                        "name": a["name"],
+                        "action_kind": "launch",
+                        "action_value": f"{want_path}:{a['id']}",
+                    }
+                    for a in (want.get("actions") or [])
+                    if want_path and isinstance(a, dict) and a.get("id") and a.get("name")
+                ],
+            }
+            self._desktop_apps = [match, *self._desktop_apps]
+        self._selected_app = match
+        actions = list(match.get("actions") or [])
+        self._app_actions = actions
+        self._syncing = True
+        if actions:
+            labels = [match["name"]] + [_(a["name"]) for a in actions]
+            self._app_action_dropdown.set_model(Gtk.StringList.new(labels))
+            sel_idx = 0
+            if self._initial_action_id:
+                for i, act in enumerate(actions):
+                    if act.get("id") == self._initial_action_id:
+                        sel_idx = i + 1
+                        break
+            self._app_action_dropdown.set_selected(sel_idx)
+            self._app_action_row.set_visible(True)
+        else:
+            self._app_action_row.set_visible(False)
+        self._syncing = False
+        if match.get("desktop_id") == "ubruckhaus.settings-manager" and "system" in sc.EDITABLE_CATEGORIES:
+            self._cat_dropdown.set_selected(sc.EDITABLE_CATEGORIES.index("system"))
+        elif "apps" in sc.EDITABLE_CATEGORIES:
+            self._cat_dropdown.set_selected(sc.EDITABLE_CATEGORIES.index("apps"))
+        self._update_status()
 
     def _render_app_list(self) -> None:
         clear(self._app_list)
@@ -1693,7 +1772,13 @@ class ShortcutsPages(PageGroup):
 
     # --- Actions & mutations ---------------------------------------------------------------------
 
-    def _open_dialog(self, item: dict | None) -> None:
+    def _open_dialog(
+        self,
+        item: dict | None,
+        *,
+        initial_app: dict | None = None,
+        initial_action_id: str = "",
+    ) -> None:
         if self.snapshot is None or self._mutating:
             return
         if self._dialog is not None:
@@ -1707,11 +1792,30 @@ class ShortcutsPages(PageGroup):
             self,
             self.snapshot,
             item=item,
+            initial_app=initial_app,
+            initial_action_id=initial_action_id,
             on_saved=self._commit_state,
             on_closed=on_closed,
         )
         self._dialog = dlg
         dlg.present()
+
+    def open_add_for_app(self, app: dict, action_id: str = "") -> None:
+        """Open the New Shortcut dialog pre-filled for an app (and optional desktop action)."""
+        if self._mutating:
+            return
+        if self.snapshot is not None:
+            self._open_dialog(None, initial_app=app, initial_action_id=action_id)
+            return
+
+        def done(snap):
+            if isinstance(snap, sc.ShortcutSnapshot):
+                self.snapshot = snap
+                self._open_dialog(None, initial_app=app, initial_action_id=action_id)
+            else:
+                self.app.toast(_("Could not load shortcuts."))
+
+        run_async(self.app, sc.load_snapshot, done, busy_text=_("Loading shortcuts…"))
 
     def _run_test_action(self, action_kind: str, action_value: str, description: str) -> None:
         def worker():

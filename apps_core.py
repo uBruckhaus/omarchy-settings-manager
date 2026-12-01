@@ -80,6 +80,8 @@ _OWNER_LINE_RE = re.compile(r"\A(/.{1,1024}) is owned by ([a-z0-9@_+][a-z0-9@._+
 _PKG_LINE_RE = re.compile(r"\A([a-z0-9@_+][a-z0-9@._+-]{0,127}) (\S{1,64})\Z")
 _INFO_LINE_RE = re.compile(r"\A([A-Za-z][A-Za-z ]{0,40}?)\s*:\s?(.*)\Z")
 _FIELD_CODE_RE = re.compile(r"%[fFuUdDnNickvm]")
+_ACTION_ID_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,64}\Z")
+MAX_DESKTOP_ACTIONS = 20
 _BROWSERS = {"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome", "brave",
              "brave-browser", "brave-origin", "microsoft-edge", "microsoft-edge-stable", "vivaldi",
              "vivaldi-stable", "helium-browser", "thorium-browser"}
@@ -271,6 +273,65 @@ def autostart_ids() -> set[str]:
     return out
 
 
+def parse_desktop_actions(text: str, lang: str | None = None) -> list[dict]:
+    """Parse freedesktop ``Actions=`` and ``[Desktop Action <id>]`` sections from .desktop text.
+
+    Returns up to ``MAX_DESKTOP_ACTIONS`` validated actions ``[{"id": ..., "name": ...}]``.
+    """
+    if lang is None:
+        raw_lang = os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+        lang = raw_lang.split(".", 1)[0].split("@", 1)[0]
+    short_lang = lang.split("_", 1)[0] if lang else ""
+
+    section = ""
+    declared: list[str] = []
+    names: dict[str, str] = {}
+    loc_names: dict[str, str] = {}
+    has_exec: set[str] = set()
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            continue
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if section == "Desktop Entry":
+            if k == "Actions" and not declared:
+                declared = [a.strip() for a in v.split(";") if a.strip()]
+        elif section.startswith("Desktop Action "):
+            act_id = section[len("Desktop Action "):].strip()
+            if not _ACTION_ID_RE.match(act_id):
+                continue
+            if k == "Name" and act_id not in names:
+                names[act_id] = _clean(v, 100)
+            elif lang and k == f"Name[{lang}]":
+                loc_names[act_id] = _clean(v, 100)
+            elif short_lang and k == f"Name[{short_lang}]" and act_id not in loc_names:
+                loc_names[act_id] = _clean(v, 100)
+            elif k == "Exec" and v:
+                has_exec.add(act_id)
+
+    order = declared if declared else list(names.keys())
+    out: list[dict] = []
+    seen: set[str] = set()
+    for aid in order:
+        if aid in seen or not _ACTION_ID_RE.match(aid) or aid not in has_exec:
+            continue
+        title = loc_names.get(aid) or names.get(aid) or ""
+        if not title:
+            continue
+        seen.add(aid)
+        out.append({"id": aid, "name": title})
+        if len(out) >= MAX_DESKTOP_ACTIONS:
+            break
+    return out
+
+
 # --- desktop entries ------------------------------------------------------------------------------
 
 def scan_desktop_entries(dirs: list[Path] | None = None) -> list[dict]:
@@ -331,6 +392,7 @@ def scan_desktop_entries(dirs: list[Path] | None = None) -> list[dict]:
                     "exec": _clean(raw_exec, 1024),
                     "argv": exec_argv(raw_exec)[:64],
                     "terminal": entry.get("Terminal", "").lower() == "true",
+                    "actions": parse_desktop_actions(text),
                 })
             if files > MAX_DESKTOP_FILES:
                 break
@@ -577,7 +639,7 @@ def read_system_apps() -> dict:
             "source": source, "path": entry["path"], "exec": entry["exec"], "link": entry["link"],
             "version": "", "package": "", "flatpak": "", "kind": "", "url": "", "file": "",
             "running": _is_running(procs, program), "autostart": entry["id"] in autostart,
-            "explicit": True, "older": [],
+            "explicit": True, "older": [], "actions": list(entry.get("actions") or []),
         }
         app.update(extra)
         apps.append(app)
@@ -635,7 +697,7 @@ def read_system_apps() -> dict:
             "link": entry["link"] if entry else False, "version": main["version"], "package": "", "flatpak": "",
             "kind": "", "url": "", "file": main["path"], "size": main["size"],
             "running": _is_running(procs, main["path"]), "autostart": bool(entry) and entry["id"] in autostart,
-            "explicit": True, "older": older,
+            "explicit": True, "older": older, "actions": list(entry.get("actions") or []) if entry else [],
         }
         apps.append(app)
 
@@ -801,6 +863,23 @@ def open_argv(app: dict, extra: tuple = ()) -> list[str] | None:
     return None
 
 
+def open_action_argv(app: dict, action_id: str) -> list[str] | None:
+    """Start one ``[Desktop Action <action_id>]`` of a desktop app via ``uwsm-app``."""
+    if not isinstance(action_id, str) or not _ACTION_ID_RE.match(action_id):
+        return None
+    actions = app.get("actions") or []
+    if not any(isinstance(a, dict) and a.get("id") == action_id for a in actions):
+        return None
+    desktop_id = app.get("id") or ""
+    if system_core.valid_desktop_id(desktop_id):
+        return ["uwsm-app", "-t", "service", "--", f"{desktop_id}:{action_id}"]
+    path = app.get("path") or app.get("desktop") or ""
+    if valid_entry_id(desktop_id) and path.startswith("/") and _safe_arg(path) and _regular_file(Path(path)) \
+            and os.path.basename(path) == desktop_id:
+        return ["uwsm-app", "-t", "service", "--", f"{path}:{action_id}"]
+    return None
+
+
 def launch(argv: list[str] | None, timeout: float = 2.0) -> tuple[bool, str]:
     """Detached start of a window (shared: plugins_core.launch); None = no command could be built."""
     if not argv:
@@ -929,7 +1008,8 @@ def detect_maprisma(entry: dict, desktop: dict, pacman_versions: dict, procs: di
     found = _find_desktop(desktop, entry["desktops"])
     app = {"key": entry["key"], "name": entry["name"], "repo": entry["repo"], "icon": entry["icon"],
            "release": entry["release"], "id": found["id"] if found else "", "desktop": found["path"] if found else "",
-           "how": "", "version": "", "folder": "", "file": "", "program": "", "older": [], "running": False}
+           "how": "", "version": "", "folder": "", "file": "", "program": "", "older": [], "running": False,
+           "actions": list(found.get("actions") or []) if found else []}
     if found and found.get("icon"):
         app["icon"] = found["icon"]
     lib_dir = LOCAL_LIB / entry["lib"] if entry["lib"] else None
@@ -993,7 +1073,7 @@ def read_maprisma_apps() -> dict:
         real = _real(program) if program else ""
         app = {"key": "desktop:" + e["id"], "name": e["name"], "repo": "", "icon": e["icon"], "release": False,
                "id": e["id"], "desktop": e["path"], "how": "desktop", "version": "", "folder": "", "file": "",
-               "program": program, "older": [], "running": False}
+               "program": program, "older": [], "running": False, "actions": list(e.get("actions") or [])}
         lib_real = _real(LOCAL_LIB) + "/"
         if real.startswith(lib_real):
             lib_dir = Path(lib_real) / real[len(lib_real):].split("/", 1)[0]

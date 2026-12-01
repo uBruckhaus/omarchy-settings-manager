@@ -362,6 +362,16 @@ class AppsPages(PageGroup):
         if apps_core.open_argv(app):
             items.append((_("Open"), lambda: self.launch(apps_core.open_argv(app),
                                                          _("Starting {0}…").format(app["name"])), ()))
+        actions = [a for a in (app.get("actions") or []) if apps_core.open_action_argv(app, a["id"])]
+        if actions:
+            items.append((_("App actions"), [
+                (a["name"], lambda aid=a["id"], aname=a["name"]: self.launch(
+                    apps_core.open_action_argv(app, aid),
+                    _("Starting {0}…").format(aname)), ())
+                for a in actions
+            ], ("submenu",)))
+        if self._can_bind_shortcut(app):
+            items.append(self._shortcut_menu_item(app, actions))
         items.append((_("Details…"), lambda: self.maprisma_details(app), ()))
         if app.get("folder"):
             items.append((_("Show folder"), lambda: self.app.open_folder(app["folder"]), ()))
@@ -520,11 +530,42 @@ class AppsPages(PageGroup):
         row.connect("activated", lambda *_a: self.system_details(app))
         return row
 
+    def _can_bind_shortcut(self, app: dict) -> bool:
+        return bool(app.get("id") or app.get("path") or app.get("desktop") or app.get("file") or app.get("program"))
+
+    def _add_shortcut(self, app: dict, action_id: str = "") -> None:
+        shortcuts_pages = getattr(self.app, "shortcuts_pages", None)
+        if shortcuts_pages is not None:
+            shortcuts_pages.open_add_for_app(app, action_id=action_id)
+
+    def _shortcut_menu_item(self, app: dict, actions: list[dict]):
+        if actions:
+            sub = [
+                (_("Open {0}").format(app["name"]), lambda: self._add_shortcut(app), ()),
+                None,
+                *[
+                    (a["name"], lambda aid=a["id"]: self._add_shortcut(app, aid), ())
+                    for a in actions
+                ],
+            ]
+            return (_("Add shortcut"), sub, ("submenu",))
+        return (_("Add shortcut…"), lambda: self._add_shortcut(app), ())
+
     def system_menu(self, app: dict) -> list:
         items = []
         if apps_core.open_argv(app):
             items.append((_("Open"), lambda: self.launch(apps_core.open_argv(app),
                                                          _("Starting {0}…").format(app["name"])), ()))
+        actions = [a for a in (app.get("actions") or []) if apps_core.open_action_argv(app, a["id"])]
+        if actions:
+            items.append((_("App actions"), [
+                (a["name"], lambda aid=a["id"], aname=a["name"]: self.launch(
+                    apps_core.open_action_argv(app, aid),
+                    _("Starting {0}…").format(aname)), ())
+                for a in actions
+            ], ("submenu",)))
+        if self._can_bind_shortcut(app):
+            items.append(self._shortcut_menu_item(app, actions))
         items.append((_("Details…"), lambda: self.system_details(app), ()))
         if self._update_of(app):
             if app["source"] == "flatpak":
@@ -788,21 +829,66 @@ class AppsPages(PageGroup):
         dialog.present(self.app.window)
 
     def _menu(self, items_func) -> Gtk.MenuButton:
-        """A ⋮ button whose popover is built when it opens (a long list builds no popovers)."""
+        """A ⋮ button whose popover is built when it opens, with slide-in submenus and separators."""
         button = Gtk.MenuButton(icon_name="view-more-symbolic", valign=Gtk.Align.CENTER, css_classes=["flat"],
                                 tooltip_text=_("Actions"))
 
         def create(menu_button):
             popover = Gtk.Popover()
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            box.set_margin_top(4)
-            box.set_margin_bottom(4)
-            for text, callback, css in items_func():
-                item = Gtk.Button(label=text, css_classes=["flat", *css])
-                item.get_child().set_xalign(0)
-                item.connect("clicked", lambda *_a, cb=callback: (popover.popdown(), cb()))
-                box.append(item)
-            popover.set_child(box)
+            stack = Gtk.Stack(
+                transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
+                transition_duration=150,
+                vhomogeneous=False,
+                hhomogeneous=False,
+            )
+            root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            root_box.set_margin_top(4)
+            root_box.set_margin_bottom(4)
+            sub_idx = 0
+
+            def add_entries(target_box: Gtk.Box, entries: list) -> None:
+                nonlocal sub_idx
+                for entry in entries:
+                    if entry is None:
+                        target_box.append(Gtk.Separator(margin_top=3, margin_bottom=3))
+                        continue
+                    text, target, css = entry
+                    if "submenu" in css and isinstance(target, list):
+                        sub_idx += 1
+                        page_name = f"sub_{sub_idx}"
+                        sub_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                        sub_box.set_margin_top(4)
+                        sub_box.set_margin_bottom(4)
+                        back_btn = Gtk.Button(css_classes=["flat"])
+                        back_row = Gtk.Box(spacing=6)
+                        back_row.append(Gtk.Image.new_from_icon_name("go-previous-symbolic"))
+                        back_lbl = Gtk.Label(label=text, xalign=0, hexpand=True)
+                        back_lbl.add_css_class("heading")
+                        back_row.append(back_lbl)
+                        back_btn.set_child(back_row)
+                        back_btn.connect("clicked", lambda *_a: stack.set_visible_child_name("main"))
+                        sub_box.append(back_btn)
+                        sub_box.append(Gtk.Separator(margin_top=2, margin_bottom=2))
+                        add_entries(sub_box, target)
+                        stack.add_named(sub_box, page_name)
+
+                        nav_btn = Gtk.Button(css_classes=["flat"])
+                        nav_row = Gtk.Box(spacing=12)
+                        nav_row.append(Gtk.Label(label=text, xalign=0, hexpand=True))
+                        nav_row.append(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+                        nav_btn.set_child(nav_row)
+                        nav_btn.connect("clicked", lambda *_a, p=page_name: stack.set_visible_child_name(p))
+                        target_box.append(nav_btn)
+                    else:
+                        item = Gtk.Button(label=text, css_classes=["flat", *css])
+                        item.get_child().set_xalign(0)
+                        item.connect("clicked", lambda *_a, cb=target: (popover.popdown(), cb()))
+                        target_box.append(item)
+
+            add_entries(root_box, items_func())
+            stack.add_named(root_box, "main")
+            stack.set_visible_child_name("main")
+            popover.set_child(stack)
             menu_button.set_popover(popover)
 
         button.set_create_popup_func(create)

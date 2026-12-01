@@ -319,6 +319,44 @@ class ScanTests(Sandbox):
                 {"icon": str(other)}, {"icon": "firefox"}, {"icon": "/dev/zero.png"}]
         self.assertEqual(ac.read_icon_files(apps), {str(small): b"\x89PNG small"})
 
+    def test_parse_desktop_actions_and_open_action_argv(self):
+        text = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Firefox\n"
+            "Exec=firefox %u\n"
+            "Actions=new-window;new-private-window;no-exec;../evil;\n\n"
+            "[Desktop Action new-window]\n"
+            "Name=Open a New Window\n"
+            "Name[de]=Neues Fenster öffnen\n"
+            "Exec=firefox --new-window\n\n"
+            "[Desktop Action new-private-window]\n"
+            "Name=Open a New Private Window\n"
+            "Exec=firefox --private-window\n\n"
+            "[Desktop Action no-exec]\n"
+            "Name=Missing Exec\n"
+        )
+        en_acts = ac.parse_desktop_actions(text, lang="en_US")
+        self.assertEqual(
+            en_acts,
+            [
+                {"id": "new-window", "name": "Open a New Window"},
+                {"id": "new-private-window", "name": "Open a New Private Window"},
+            ],
+        )
+        de_acts = ac.parse_desktop_actions(text, lang="de_DE")
+        self.assertEqual(de_acts[0]["name"], "Neues Fenster öffnen")
+        self.assertEqual(de_acts[1]["name"], "Open a New Private Window")
+
+        app = {"id": "firefox.desktop", "actions": en_acts}
+        self.assertEqual(
+            ac.open_action_argv(app, "new-private-window"),
+            ["uwsm-app", "-t", "service", "--", "firefox.desktop:new-private-window"],
+        )
+        self.assertIsNone(ac.open_action_argv(app, "unknown-action"))
+        self.assertIsNone(ac.open_action_argv(app, "../evil"))
+        self.assertIsNone(ac.open_action_argv(app, "new-window;id"))
+
 
 # --- System apps listing ------------------------------------------------------------------------
 
