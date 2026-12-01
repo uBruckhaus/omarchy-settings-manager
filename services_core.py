@@ -14,7 +14,9 @@ crash notifications (`omarchy-toggle-crash-capture`, `omarchy-crash-mute`) and r
 (`omarchy-reminder`).
 AI: the helper every Maprisma app uses ($XDG_CONFIG_HOME/maprisma-ai/settings.json: `helper`,
 `web_search`), the installed helpers (detected as Maprisma's ask_ai.dart does, without running
-any of them), and Omarchy's default coding agent (read only).
+any of them), running local LLM servers on loopback (Ollama :11434, llama-server :8080, LM Studio
+:1234 — probed only over 127.0.0.1 after checking the listening socket's UID in /proc/net/tcp),
+and Omarchy's default coding agent (read only).
 Voice: Omarchy dictation (`omarchy-dictation`, the backend in ~/.config/omarchy/defaults/dictation),
 Superwhisper's and Voxtype's own CLIs, their Omarchy installers and removers in a terminal.
 """
@@ -27,6 +29,7 @@ import math
 import os
 import re
 import shutil
+import socket
 import stat
 import time
 from pathlib import Path
@@ -60,7 +63,8 @@ MAX_REMINDER_TEXT = 120
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 BACKEND_RE = re.compile(r"\A[a-z0-9][a-z0-9-]{0,63}\Z")             # omarchy-default-dictation's rule
 PROGRAM_RE = re.compile(r"\A[A-Za-z0-9_+][A-Za-z0-9._+-]{0,63}\Z")   # a crash-muted program's basename
-HELPER_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,160}\Z")   # Maprisma's shared helper id
+HELPER_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,159}\Z")   # Maprisma's shared helper id (<= 160 chars)
+MAX_HELPER_ID_LEN = 160
 PLAIN_NAME_RE = re.compile(r"\A[A-Za-z0-9_+][A-Za-z0-9._+-]{0,63}\Z")    # a catalog id or command
 MODEL_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 LANGUAGE_RE = re.compile(r"\A(auto|[a-z]{2,3}(-[A-Za-z0-9]{2,8})?)\Z")
@@ -404,6 +408,18 @@ OWN_HELPERS = {   # id -> (sign-in files below HOME, API key variables, needs bu
 OWN_NAMES = {"claude": "Claude Code", "codex": "Codex", "pi": "pi", "hermes": "Hermes"}
 WEB_HELPERS = ("claude",)          # helpers with a web-only mode (Maprisma: only Claude Code)
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+LOCAL_LLM_SERVERS = (              # (id prefix, display title, loopback port, models endpoint)
+    ("ollama", "Ollama", 11434, "/api/tags"),
+    ("llama", "llama.cpp", 8080, "/v1/models"),
+    ("lmstudio", "LM Studio", 1234, "/v1/models"),
+)
+LOCAL_LLM_PORTS = {kind: port for kind, _title, port, _path in LOCAL_LLM_SERVERS}
+LOCAL_LLM_TIMEOUT = 0.6            # short loopback probe timeout (connect + headers + body)
+MAX_LOCAL_HTTP_BYTES = 256 * 1024  # bounded response cap (headers + body <= 256 KiB)
+MAX_LOCAL_MODELS = 40              # total discovered local LLM models cap
+MAX_SOCKETS = 200000
+SYSTEM_UID_MAX = 999               # root (0) and system service accounts (< 1000)
+PROC_NET = ("/proc/net/tcp", "/proc/net/tcp6")
 _NOT_CHAT_RE = re.compile(r"tts|whisper|embed|rerank|tokenizer|mmproj|clip|vae|diffusion|flux|sdxl|"
                           r"stable-?diffusion|speech|asr|vision-encoder", re.I)
 OMARCHY_AGENTS = {   # omarchy-default-agent's names
@@ -565,9 +581,263 @@ def hermes_model() -> dict:
     return {"model": model, "local": local}
 
 
+def valid_helper_id(value) -> bool:
+    """True for 'auto', catalog helper ids, pi:<provider>/<model>, and direct local LLM ids
+    (ollama:<model>, llama:<model>, lmstudio:<model>): ASCII printable, no control chars or
+    whitespace, <= 160 chars, non-empty model part, no '..' path traversal."""
+    if not isinstance(value, str) or not value or len(value) > MAX_HELPER_ID_LEN:
+        return False
+    if value == "auto":
+        return True
+    if not HELPER_ID_RE.match(value):
+        return False
+    if ".." in value.split("/"):
+        return False
+    if ":" in value:
+        prefix, _, rest = value.partition(":")
+        if not prefix or not rest:
+            return False
+        if prefix in LOCAL_LLM_PORTS:
+            return bool(MODEL_NAME_RE.match(rest)) and ".." not in rest.split("/")
+        if prefix == "pi":
+            provider, sep, model = rest.partition("/")
+            return bool(sep and MODEL_NAME_RE.match(provider) and MODEL_NAME_RE.match(model)
+                        and ".." not in model.split("/"))
+        return bool(MODEL_NAME_RE.match(rest))
+    return True
+
+
+def _tcp_listeners(port: int, files=None) -> list[int] | None:
+    """UIDs owning TCP sockets listening on `port` from /proc/net/tcp(6) (state 0A = LISTEN).
+    Returns None when /proc/net/tcp cannot be read or exceeds MAX_SOCKETS."""
+    sources = PROC_NET if files is None else files
+    if not sources:
+        return None
+    found: list[int] = []
+    for index, path in enumerate(sources):
+        try:
+            with open(path, encoding="ascii", errors="replace") as handle:
+                next(handle, None)
+                for count, line in enumerate(handle):
+                    if count > MAX_SOCKETS:
+                        return None
+                    parts = line.split()
+                    if len(parts) < 8 or parts[3] != "0A":
+                        continue
+                    local_addr = parts[1]
+                    if ":" not in local_addr:
+                        continue
+                    if int(local_addr.rsplit(":", 1)[1], 16) == port:
+                        found.append(int(parts[7]))
+        except FileNotFoundError:
+            if index == 0:
+                return None
+        except (OSError, ValueError, IndexError):
+            return None
+    return found
+
+
+def port_is_trusted(port: int, *, files=None, uid: int | None = None) -> bool | None:
+    """True when at least one socket listens on `port` and every listener belongs to this user or
+    a root/system service (uid == 0 or uid <= SYSTEM_UID_MAX); None when nothing listens; False
+    when an untrusted user listens or /proc/net/tcp cannot be read."""
+    owners = _tcp_listeners(port, files)
+    if owners is None:
+        return False
+    if not owners:
+        return None
+    mine = os.getuid() if uid is None else uid
+    return all(owner == mine or 0 <= owner <= SYSTEM_UID_MAX for owner in owners)
+
+
+def _unchunk(body: bytes, max_bytes: int, max_chunks: int = 4096) -> bytes | None:
+    out, pos = bytearray(), 0
+    for _ in range(max_chunks):
+        end = body.find(b"\r\n", pos)
+        if end < 0:
+            return None
+        try:
+            size = int(body[pos:end].split(b";", 1)[0].strip(), 16)
+        except ValueError:
+            return None
+        if size == 0:
+            return bytes(out)
+        start = end + 2
+        if size < 0 or len(out) + size > max_bytes or len(body) < start + size + 2:
+            return None
+        if body[start + size:start + size + 2] != b"\r\n":
+            return None
+        out += body[start:start + size]
+        pos = start + size + 2
+    return None
+
+
+def _local_http_get(port: int, path: str, *, timeout: float = LOCAL_LLM_TIMEOUT,
+                    max_bytes: int = MAX_LOCAL_HTTP_BYTES):
+    """Bounded HTTP/1.1 GET to 127.0.0.1:<port><path> only, after verifying the listening socket's
+    UID in /proc/net/tcp(6). Single overall deadline covering connect, headers and body; total
+    reply (headers + body) capped at max_bytes. No proxy, no redirects. Returns parsed JSON or None."""
+    if port not in LOCAL_LLM_PORTS.values():
+        return None
+    if not isinstance(path, str) or not path.startswith("/") or any(c.isspace() or ord(c) < 32 for c in path):
+        return None
+    if port_is_trusted(port) is not True:
+        return None
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    req = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: 127.0.0.1:{port}\r\n"
+        f"Accept: application/json\r\n"
+        f"User-Agent: omarchy-settings-manager\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("ascii")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    reply = bytearray()
+    header_end = -1
+    content_length: int | None = None
+    is_chunked = False
+    try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        sock.settimeout(remaining)
+        sock.connect(("127.0.0.1", port))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        sock.settimeout(remaining)
+        sock.sendall(req)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            sock.settimeout(remaining)
+            chunk = sock.recv(min(65536, max_bytes + 1 - len(reply)))
+            if not chunk:
+                break
+            reply += chunk
+            if len(reply) > max_bytes:
+                return None
+            if header_end < 0:
+                header_end = reply.find(b"\r\n\r\n")
+                if header_end >= 0:
+                    head_lines = reply[:header_end].decode("latin-1").split("\r\n")
+                    for h in head_lines[1:]:
+                        k, sep, v = h.partition(":")
+                        if not sep:
+                            continue
+                        kl = k.strip().lower()
+                        if kl == "transfer-encoding" and "chunked" in v.lower():
+                            is_chunked = True
+                        elif kl == "content-length":
+                            raw_len = v.strip()
+                            if not raw_len.isdigit():
+                                return None
+                            content_length = int(raw_len)
+                            if content_length > max_bytes:
+                                return None
+            if header_end >= 0 and not is_chunked and content_length is not None:
+                if len(reply) - (header_end + 4) >= content_length:
+                    break
+    except (OSError, ValueError):
+        return None
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    if header_end < 0:
+        return None
+    lines = reply[:header_end].decode("latin-1").split("\r\n")
+    status = lines[0].split(" ")
+    if len(status) < 2 or not status[0].startswith("HTTP/1.") or not status[1].isdigit():
+        return None
+    code = int(status[1])
+    if not 200 <= code < 300:
+        return None
+    payload = bytes(reply[header_end + 4:])
+    if is_chunked:
+        payload = _unchunk(payload, max_bytes)
+        if payload is None:
+            return None
+    elif content_length is not None:
+        if len(payload) < content_length:
+            return None
+        payload = payload[:content_length]
+    if not payload.strip():
+        return None
+    try:
+        return json.loads(payload.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _extract_server_models(kind: str, data) -> list[str]:
+    """Extract valid, deduplicated chat model names from a local LLM server's JSON reply."""
+    if not isinstance(data, dict):
+        return []
+    items = data.get("models") if kind == "ollama" else data.get("data")
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw = (item.get("name") or item.get("model")) if kind == "ollama" else item.get("id")
+        if not isinstance(raw, str):
+            continue
+        name = raw.strip()
+        if (not name or name in seen or not MODEL_NAME_RE.match(name)
+                or ".." in name.split("/") or _NOT_CHAT_RE.search(name)):
+            continue
+        seen.add(name)
+        out.append(name)
+        if len(out) >= MAX_LOCAL_MODELS:
+            break
+    return out
+
+
+def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT) -> list[dict]:
+    """Probe trusted loopback local LLM servers (Ollama, llama-server, LM Studio) for chat models.
+    Only connects to 127.0.0.1 after verifying in /proc/net/tcp(6) that every listener on that
+    port belongs to this user or a root/system service."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for kind, title, port, path in LOCAL_LLM_SERVERS:
+        if len(out) >= MAX_LOCAL_MODELS:
+            break
+        if port_is_trusted(port) is not True:
+            continue
+        data = _local_http_get(port, path, timeout=timeout, max_bytes=MAX_LOCAL_HTTP_BYTES)
+        for model in _extract_server_models(kind, data):
+            hid = f"{kind}:{model}"
+            if hid in seen or not valid_helper_id(hid):
+                continue
+            seen.add(hid)
+            out.append({
+                "id": hid,
+                "name": clean_text(f"{title} · {model}", 96),
+                "installed": True,
+                "ready": True,
+                "local": True,
+                "kind": "local",
+                "tokens": "free",
+                "needs_jail": False,
+                "verified": True,
+                "web": False,
+                "provider": kind,
+                "port": port,
+            })
+            if len(out) >= MAX_LOCAL_MODELS:
+                break
+    return out
+
+
 def helper_states() -> list[dict]:
     """Every helper: installed? signed in (judged by a file or a variable, nothing is run)?
-    on this PC? In the catalog's order, then pi's other local models."""
+    on this PC? In the catalog's order, then pi's other local models, then running local LLM
+    servers (Ollama, llama-server, LM Studio)."""
     found: dict[str, str | None] = {}
 
     def has(command):
@@ -580,9 +850,9 @@ def helper_states() -> list[dict]:
     pi = pi_models() if has("pi") else None
     hermes = hermes_model() if has("hermes") else None
     pi_default_local = bool(pi and any(m["provider"] == pi["provider"] and m["model"] == pi["model"] for m in pi["local"]))
-    ids = []
+    ids: set[str] = set()
     for hid, name, command in catalog_helpers():
-        ids.append(hid)
+        ids.add(hid)
         own = OWN_HELPERS.get(hid)
         present = has(command)
         needs_jail = bool(own and own[2])
@@ -601,6 +871,7 @@ def helper_states() -> list[dict]:
         out.append({
             "id": hid, "name": clean_text(name, 96), "installed": installed,
             "ready": installed and (signed or local), "local": local,
+            "kind": "agent", "tokens": "free" if local else "plan",
             "needs_jail": needs_jail and present and not jail, "verified": hid in OWN_HELPERS,
             "web": hid in WEB_HELPERS,
         })
@@ -608,11 +879,17 @@ def helper_states() -> list[dict]:
         if model["provider"] == pi["provider"] and model["model"] == pi["model"]:
             continue
         hid = f"pi:{model['provider']}/{model['model']}"
-        if hid in ids or not HELPER_ID_RE.match(hid):
+        if hid in ids or not valid_helper_id(hid):
             continue
+        ids.add(hid)
         out.append({"id": hid, "name": clean_text(f"pi · {model['model']}", 96), "installed": True, "ready": True,
-                    "local": True, "needs_jail": False, "verified": True, "web": False,
-                    "provider": model["provider"]})
+                    "local": True, "kind": "local", "tokens": "free", "needs_jail": False, "verified": True,
+                    "web": False, "provider": model["provider"]})
+    for helper in discover_local_llms():
+        if helper["id"] in ids:
+            continue
+        ids.add(helper["id"])
+        out.append(helper)
     return out
 
 
@@ -642,7 +919,7 @@ def read_shared_ai() -> dict:
     helper = values.get("helper")
     return {
         "path": str(path), "exists": exists, "broken": broken,
-        "helper": helper if isinstance(helper, str) and (helper == "auto" or HELPER_ID_RE.match(helper)) else "auto",
+        "helper": helper if valid_helper_id(helper) else "auto",
         "web_search": values.get("web_search") is True,
     }
 
@@ -751,7 +1028,7 @@ def update_shared_ai(key: str, value) -> tuple[bool, str]:
     that key, a new 0600 temp file (O_EXCL) in the folder, fsync, rename. Every other key stays; a
     file that exists but can't be read as a JSON object is never rewritten."""
     if key == "helper":
-        if not isinstance(value, str) or not (value == "auto" or HELPER_ID_RE.match(value)):
+        if not valid_helper_id(value):
             return False, "invalid helper"
     elif key == "web_search":
         if not isinstance(value, bool):
@@ -824,8 +1101,12 @@ def update_shared_ai(key: str, value) -> tuple[bool, str]:
         os.close(dfd)
 
 
-def set_helper(helper: str) -> tuple[bool, str]:
+def set_shared_helper(helper: str) -> tuple[bool, str]:
     return update_shared_ai("helper", helper)
+
+
+def set_helper(helper: str) -> tuple[bool, str]:
+    return set_shared_helper(helper)
 
 
 def set_web_search(on: bool) -> tuple[bool, str]:

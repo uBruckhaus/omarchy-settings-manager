@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.4.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.5.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -109,8 +109,10 @@ automatically when at least one other user plugin is installed besides Settings 
   position, duration and count are fixed in Omarchy 4.5, so there are no settings for them.
 - **AI**: the AI helper all Maprisma apps use (`helper` and `web_search` in
   `~/.config/maprisma-ai/settings.json`, written under its `settings.lock` as the Maprisma apps do,
-  every other key kept, a broken file never rewritten), the helpers found on this PC (agent CLIs and
-  pi/Hermes local models, detected from their programs and sign-in files; none is started, no tokens)
+  every other key kept, a broken file never rewritten), the helpers found on this PC (agent CLIs,
+  pi/Hermes local models, and running local LLM servers on loopback — Ollama `:11434`, llama-server
+  `:8080`, LM Studio `:1234`, probed only over `127.0.0.1` with a 0.6 s deadline and 256 KiB cap
+  after verifying the listening socket's UID in `/proc/net/tcp`; none is started, no tokens)
   and Omarchy's default coding agent (read only).
 - **Voice**: Omarchy dictation (`omarchy dictation`, backend in `~/.config/omarchy/defaults/dictation`):
   status, Start/Stop to try it, Superwhisper and Voxtype with Use/Install and Remove (Omarchy's own

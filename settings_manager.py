@@ -78,7 +78,7 @@ def _load_version() -> str:
             return ver.strip()
     except (OSError, ValueError):
         pass
-    return "1.4.0"
+    return "1.5.0"
 
 
 VERSION = _load_version()
@@ -196,7 +196,7 @@ PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "ai": (
         N_("Maprisma AI helper, web search, local & coding agents"),
-        ("ai", "llm", "agent", "agents", "claude", "codex", "gemini", "search"),
+        ("ai", "llm", "agent", "agents", "claude", "codex", "gemini", "ollama", "llama", "lmstudio", "search"),
     ),
     "voice": (
         N_("Dictation, Superwhisper, Voxtype, speech to text, microphone"),

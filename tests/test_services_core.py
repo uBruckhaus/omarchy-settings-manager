@@ -65,6 +65,7 @@ class TempHome(unittest.TestCase):
             mock.patch.object(sc, "AI_DIR", self.root / "config/maprisma-ai"),
             mock.patch.object(sc, "HELPERS_CATALOG", self.root / "usr/helpers.json"),
             mock.patch.object(sc, "VOXTYPE_CONFIG", self.root / "config/voxtype/config.toml"),
+            mock.patch.object(sc, "PROC_NET", (str(self.root / "proc/net/tcp"),)),
         ]
         for patch in self.patches:
             patch.start()
@@ -760,6 +761,274 @@ class VoiceTests(TempHome):
         self.assertEqual(hostile["device"], "alsa_input.a")
         self.assertEqual(sc.sw_audio({"config": {"useDefaultInputDevice": True, "audioInputDeviceId": "alsa_input.a"},
                                       "devices": []})["device"], "")
+
+
+def _proc_net_tcp_text(*entries: tuple[int, int, str]) -> str:
+    """Build a synthetic /proc/net/tcp file from (port, uid, state_hex) tuples."""
+    lines = ["  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode"]
+    for idx, (port, uid, state) in enumerate(entries):
+        lines.append(
+            f"   {idx}: 0100007F:{port:04X} 00000000:0000 {state} "
+            f"00000000:00000000 00:00000000 00000000 {uid:5d}        0 12345"
+        )
+    return "\n".join(lines) + "\n"
+
+
+class FakeLoopbackSocket:
+    """In-memory TCP socket factory for testing _local_http_get without opening real ports."""
+
+    def __init__(self, responses: dict[tuple[int, str], list[bytes]]):
+        self.responses = responses
+        self.calls: list[tuple[str, int, str]] = []
+
+    def make_socket(self, *_args, **_kwargs):
+        factory = self
+
+        class _Sock:
+            def __init__(self):
+                self._peer = None
+                self._chunks: list[bytes] = []
+
+            def settimeout(self, _t):
+                pass
+
+            def connect(self, addr):
+                self._peer = addr
+
+            def sendall(self, data: bytes):
+                first_line = data.split(b"\r\n", 1)[0].decode("ascii", "replace")
+                path = first_line.split(" ")[1] if len(first_line.split(" ")) >= 2 else ""
+                host, port = self._peer
+                factory.calls.append((host, port, path))
+                self._chunks = list(factory.responses.get((port, path), []))
+
+            def recv(self, n: int) -> bytes:
+                if not self._chunks:
+                    return b""
+                head = self._chunks[0]
+                if len(head) <= n:
+                    self._chunks.pop(0)
+                    return head
+                self._chunks[0] = head[n:]
+                return head[:n]
+
+            def close(self):
+                pass
+
+        return _Sock()
+
+
+def _http_json(payload: dict, *, status: str = "200 OK", chunked: bool = False) -> list[bytes]:
+    body = json.dumps(payload).encode("utf-8")
+    if chunked:
+        half = max(1, len(body) // 2)
+        p1, p2 = body[:half], body[half:]
+        wire = (
+            f"HTTP/1.1 {status}\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n".encode()
+            + f"{len(p1):x}\r\n".encode() + p1 + b"\r\n"
+            + (f"{len(p2):x}\r\n".encode() + p2 + b"\r\n" if p2 else b"")
+            + b"0\r\n\r\n"
+        )
+        return [wire[:40], wire[40:]]
+    wire = (
+        f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+        + body
+    )
+    return [wire]
+
+
+class LocalLlmDiscoveryTests(TempHome):
+    def test_proc_net_tcp_uid_verification(self):
+        mine = os.getuid()
+        other = mine + 1 if mine >= 1000 else 1001
+        # Missing /proc/net/tcp fails closed (False)
+        self.assertIs(sc.port_is_trusted(11434), False)
+        # Empty table -> nothing listening (None)
+        self.write("proc/net/tcp", _proc_net_tcp_text())
+        self.assertIsNone(sc.port_is_trusted(11434))
+        # Own UID, root (0), and system service UID (970) are trusted; other normal user is not
+        self.write("proc/net/tcp", _proc_net_tcp_text(
+            (11434, mine, "0A"),
+            (8080, 0, "0A"),
+            (1234, 970, "0A"),
+            (11435, other, "0A"),
+            (11436, 65534, "0A"),
+            (11437, mine, "01"),   # ESTABLISHED, not LISTEN
+        ))
+        self.assertIs(sc.port_is_trusted(11434), True)
+        self.assertIs(sc.port_is_trusted(8080), True)
+        self.assertIs(sc.port_is_trusted(1234), True)
+        self.assertIs(sc.port_is_trusted(11435), False)
+        self.assertIs(sc.port_is_trusted(11436), False)
+        self.assertIsNone(sc.port_is_trusted(11437))
+        # Port shadowing: own UID + untrusted UID on same port -> rejected
+        self.write("proc/net/tcp", _proc_net_tcp_text((11434, mine, "0A"), (11434, other, "0A")))
+        self.assertIs(sc.port_is_trusted(11434), False)
+
+    def test_discover_ollama_llama_and_lmstudio_over_loopback(self):
+        mine = os.getuid()
+        self.write("proc/net/tcp", _proc_net_tcp_text(
+            (11434, mine, "0A"),
+            (8080, 0, "0A"),
+            (1234, mine, "0A"),
+        ))
+        fake = FakeLoopbackSocket({
+            (11434, "/api/tags"): _http_json({"models": [
+                {"name": "qwen3:8b"},
+                {"name": "qwen3:8b"},                    # duplicate
+                {"name": "nomic-embed-text:latest"},     # non-chat filtered
+                {"name": "<img src=http://evil>"},       # invalid chars filtered
+                {"model": "llama3.2:latest"},            # fallback to "model" key
+            ]}, chunked=True),
+            (8080, "/v1/models"): _http_json({"data": [
+                {"id": "gemma-3-12b-it-Q4_K_M.gguf"},
+                {"id": "whisper-large-v3"},              # non-chat filtered
+                {"id": "../etc/passwd"},                 # traversal filtered
+            ]}),
+            (1234, "/v1/models"): _http_json({"data": [
+                {"id": "lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF"},
+                {"id": "bad model name"},                # whitespace filtered
+            ]}),
+        })
+        with mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket):
+            found = sc.discover_local_llms()
+        # Only 127.0.0.1 was ever contacted
+        self.assertEqual(fake.calls, [
+            ("127.0.0.1", 11434, "/api/tags"),
+            ("127.0.0.1", 8080, "/v1/models"),
+            ("127.0.0.1", 1234, "/v1/models"),
+        ])
+        by_id = {h["id"]: h for h in found}
+        self.assertEqual(list(by_id), [
+            "ollama:qwen3:8b",
+            "ollama:llama3.2:latest",
+            "llama:gemma-3-12b-it-Q4_K_M.gguf",
+            "lmstudio:lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF",
+        ])
+        self.assertEqual(by_id["ollama:qwen3:8b"]["name"], "Ollama · qwen3:8b")
+        self.assertEqual(by_id["llama:gemma-3-12b-it-Q4_K_M.gguf"]["name"], "llama.cpp · gemma-3-12b-it-Q4_K_M.gguf")
+        self.assertEqual(by_id["lmstudio:lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF"]["name"],
+                         "LM Studio · lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF")
+        for helper in found:
+            self.assertTrue(helper["local"])
+            self.assertTrue(helper["ready"])
+            self.assertTrue(helper["installed"])
+            self.assertEqual(helper["kind"], "local")
+            self.assertEqual(helper["tokens"], "free")
+
+    def test_untrusted_uid_is_rejected_without_connecting(self):
+        untrusted = os.getuid() + 42 if os.getuid() >= 1000 else 1042
+        self.write("proc/net/tcp", _proc_net_tcp_text(
+            (11434, untrusted, "0A"),
+            (8080, 65534, "0A"),
+            (1234, untrusted, "0A"),
+        ))
+        fake = FakeLoopbackSocket({})
+        with mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket):
+            self.assertEqual(sc.discover_local_llms(), [])
+            self.assertIsNone(sc._local_http_get(11434, "/api/tags"))
+        self.assertEqual(fake.calls, [])
+
+    def test_local_http_rejects_oversized_errors_and_bad_requests(self):
+        mine = os.getuid()
+        self.write("proc/net/tcp", _proc_net_tcp_text((11434, mine, "0A"), (8080, mine, "0A"), (1234, mine, "0A")))
+        huge_cl = f"HTTP/1.1 200 OK\r\nContent-Length: {sc.MAX_LOCAL_HTTP_BYTES + 1}\r\n\r\n{{}}".encode()
+        oversized_stream = b"HTTP/1.1 200 OK\r\n\r\n" + (b"x" * (sc.MAX_LOCAL_HTTP_BYTES + 100))
+        bad_chunk = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\n{}"
+        fake = FakeLoopbackSocket({
+            (11434, "/api/tags"): [huge_cl],
+            (8080, "/v1/models"): [oversized_stream],
+            (1234, "/v1/models"): [bad_chunk],
+        })
+        with mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket):
+            self.assertIsNone(sc._local_http_get(11434, "/api/tags"))
+            self.assertIsNone(sc._local_http_get(8080, "/v1/models"))
+            self.assertIsNone(sc._local_http_get(1234, "/v1/models"))
+            # Disallowed port and header injection path never open a socket
+            self.assertIsNone(sc._local_http_get(9999, "/v1/models"))
+            self.assertIsNone(sc._local_http_get(11434, "/api/tags\r\nX-Evil: 1"))
+        # Non-2xx rejected
+        fake_err = FakeLoopbackSocket({(11434, "/api/tags"): _http_json({"error": "nope"}, status="500 Error")})
+        with mock.patch.object(sc.socket, "socket", side_effect=fake_err.make_socket):
+            self.assertIsNone(sc._local_http_get(11434, "/api/tags"))
+
+    def test_discover_caps_total_models(self):
+        mine = os.getuid()
+        self.write("proc/net/tcp", _proc_net_tcp_text((11434, mine, "0A"), (8080, mine, "0A")))
+        fake = FakeLoopbackSocket({
+            (11434, "/api/tags"): _http_json({"models": [{"name": f"m{i}:latest"} for i in range(60)]}),
+            (8080, "/v1/models"): _http_json({"data": [{"id": f"l{i}"} for i in range(10)]}),
+        })
+        with mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket):
+            found = sc.discover_local_llms()
+        self.assertEqual(len(found), sc.MAX_LOCAL_MODELS)
+        # Once cap is reached on Ollama, llama-server does not even need to be probed
+        self.assertEqual(fake.calls, [("127.0.0.1", 11434, "/api/tags")])
+
+    def test_set_shared_helper_accepts_and_validates_local_llm_ids(self):
+        for good in (
+            "auto",
+            "claude",
+            "ollama:qwen3:8b",
+            "ollama:hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M",
+            "llama:gemma-3-12b-it-Q4_K_M.gguf",
+            "lmstudio:lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF",
+            "pi:llama-local/gemma-4-12B-it-QAT-Q4_0",
+        ):
+            self.assertTrue(sc.valid_helper_id(good), good)
+            self.assertEqual(sc.set_shared_helper(good), (True, ""), good)
+            self.assertEqual(sc.read_shared_ai()["helper"], good)
+        for bad in (
+            "",
+            "ollama:",
+            "llama:",
+            "lmstudio:",
+            "pi:",
+            "pi:onlyprovider",
+            "ollama:bad model",
+            "ollama:foo\x00bar",
+            "llama:foo\nbar",
+            "lmstudio:foo\tbar",
+            "ollama:-flag",
+            "ollama:../etc/passwd",
+            "ollama:a/../b",
+            "ollama:" + "a" * 160,
+            "lmstudio:" + "a" * 152,   # 161 chars (> 160)
+            None,
+            123,
+        ):
+            self.assertFalse(sc.valid_helper_id(bad), repr(bad))
+            self.assertEqual(sc.set_shared_helper(bad)[0], False, repr(bad))
+
+    def test_helper_states_and_resolve_with_local_llms(self):
+        mine = os.getuid()
+        self.write(".claude/.credentials.json", "{}")
+        self.write("proc/net/tcp", _proc_net_tcp_text((11434, mine, "0A"), (8080, mine, "0A"), (1234, mine, "0A")))
+        fake = FakeLoopbackSocket({
+            (11434, "/api/tags"): _http_json({"models": [{"name": "qwen3:8b"}]}),
+            (8080, "/v1/models"): _http_json({"data": [{"id": "gemma-3-12b"}]}),
+            (1234, "/v1/models"): _http_json({"data": [{"id": "meta-llama-3.1"}]}),
+        })
+        with mock.patch.object(sc, "find_command", side_effect=lambda c: "/x/claude" if c == "claude" else None), \
+                mock.patch.object(sc.shutil, "which", return_value=None), \
+                mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket), \
+                mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "GEMINI_API_KEY": ""}):
+            helpers = sc.helper_states()
+        ids = [h["id"] for h in helpers]
+        self.assertIn("ollama:qwen3:8b", ids)
+        self.assertIn("llama:gemma-3-12b", ids)
+        self.assertIn("lmstudio:meta-llama-3.1", ids)
+        self.assertEqual(sc.resolve_helper("auto", helpers), "claude")
+        self.assertEqual(sc.resolve_helper("ollama:qwen3:8b", helpers), "ollama:qwen3:8b")
+        self.assertEqual(sc.resolve_helper("llama:gemma-3-12b", helpers), "llama:gemma-3-12b")
+        self.assertEqual(sc.resolve_helper("lmstudio:meta-llama-3.1", helpers), "lmstudio:meta-llama-3.1")
+        self.assertEqual(sc.resolve_helper("ollama:offline", helpers), "claude")
+        # When no CLI agent is installed, Automatic resolves to the first running local LLM
+        with mock.patch.object(sc, "find_command", return_value=None), \
+                mock.patch.object(sc.shutil, "which", return_value=None), \
+                mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket):
+            local_only = sc.helper_states()
+        self.assertEqual(sc.resolve_helper("auto", local_only), "ollama:qwen3:8b")
 
 
 if __name__ == "__main__":

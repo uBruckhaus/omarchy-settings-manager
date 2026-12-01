@@ -382,7 +382,12 @@ class ServicesPages(PageGroup):
         values, labels = ["auto"], [auto_label]
         for helper in ready:
             values.append(helper["id"])
-            labels.append(helper["name"] + ("" if helper.get("verified") else " " + _("(untested)")))
+            label = helper["name"]
+            if helper.get("local"):
+                label = _("{0} · on this PC").format(label)
+            elif not helper.get("verified"):
+                label = f"{label} {_('(untested)')}"
+            labels.append(label)
         values, labels, index = sc.with_current(values, labels, choice,
                                                 lambda c: _("{0} (not ready)").format(names.get(c, c)))
         combo = _combo(_("AI helper for all Maprisma apps"), labels, index,
@@ -390,7 +395,7 @@ class ServicesPages(PageGroup):
                          "Settings use it. Automatic picks the first ready helper that can do the job."))
         combo.set_sensitive(not shared.get("broken"))
         self._on_combo(combo, values, lambda helper: self._act(
-            key, lambda: sc.set_helper(helper), _("Saving…"), _("Saved."), _("Could not save the AI helper.")))
+            key, lambda: sc.set_shared_helper(helper), _("Saving…"), _("Saved."), _("Could not save the AI helper.")))
         group.add(combo)
         path = str(shared.get("path") or "")
         if shared.get("broken"):
@@ -425,11 +430,14 @@ class ServicesPages(PageGroup):
                            "provider. It gets no other tools: no commands, no files.")))
         groups.append(web)
 
+        agent_helpers = [h for h in helpers if h.get("kind") != "local"]
+        local_helpers = [h for h in helpers if h.get("kind") == "local"]
+
         found = Adw.PreferencesGroup(title=escape(_("Helpers on this PC")),
                                      description=escape(_("Found by their programs and sign-in files; none of them "
                                                           "was started.")))
         missing = []
-        for helper in helpers:
+        for helper in agent_helpers:
             if not helper.get("installed") and not helper.get("needs_jail"):
                 missing.append(helper)
                 continue
@@ -454,6 +462,30 @@ class ServicesPages(PageGroup):
                 expander.add_row(Adw.ActionRow(title=escape(helper["name"])))
             found.add(expander)
         groups.append(found)
+
+        local_group = Adw.PreferencesGroup(
+            title=escape(_("Local LLMs")),
+            description=escape(_("Detected on loopback (Ollama, llama.cpp, LM Studio) and from pi: no tokens, "
+                                 "nothing leaves the computer.")),
+        )
+        if local_helpers:
+            for helper in local_helpers:
+                port = helper.get("port")
+                if isinstance(port, int) and not isinstance(port, bool) and port > 0:
+                    state = _("On this PC (127.0.0.1:{0}): no tokens, nothing leaves the computer.").format(port)
+                else:
+                    state = _("On this PC: no tokens, nothing leaves the computer.")
+                row = _row(helper["name"], state)
+                if helper["id"] == resolved:
+                    row.add_suffix(_value_label(_("In use")))
+                local_group.add(row)
+        else:
+            local_group.add(_dim_row(
+                _("No local LLM running"),
+                _("Start Ollama (:11434), llama-server (:8080) or LM Studio (:1234), then refresh to select a local "
+                  "model."),
+            ))
+        groups.append(local_group)
 
         omarchy = Adw.PreferencesGroup(title=escape(_("Omarchy and its plugins")))
         agent = str(data.get("omarchy_agent_name") or "")
