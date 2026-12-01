@@ -310,14 +310,35 @@ class ScanTests(Sandbox):
         self.assertIn("/usr/bin/my-app", procs["exes"])
         self.assertNotIn("/usr/bin/other-user-app", procs["exes"])
 
+    @staticmethod
+    def _png(width: int, height: int) -> bytes:
+        import struct
+        import zlib
+
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        rows = b"".join(b"\x00" + b"\x00\x00\x00" * width for _ in range(min(height, 4)))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    def test_icon_headers_are_checked_before_decoding(self):
+        ok = self.write(self.root / "icons/ok.png", self._png(4, 4))
+        huge = self.write(self.root / "icons/huge.png", self._png(32768, 32768))    # tiny file, huge canvas
+        xpm = self.write(self.root / "icons/x.xpm", b"/* XPM */ static char *x[] = {};")
+        fake = self.write(self.root / "icons/fake.png", b"\x89PNG not really")
+        svg_bad = self.write(self.root / "icons/bad.svg", b"<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>")
+        apps = [{"icon": str(path)} for path in (ok, huge, xpm, fake, svg_bad)]
+        got = ac.read_icon_files(apps)
+        self.assertEqual(list(got), [str(ok)])
+
     def test_icon_files_are_capped_and_links_refused(self):
-        small = self.write(self.root / "icons/a.png", b"\x89PNG small")
+        small = self.write(self.root / "icons/a.png", self._png(2, 2))
         big = self.write(self.root / "icons/big.png", b"x" * (ac.MAX_ICON_BYTES + 1))
         os.symlink(small, self.root / "icons/link.png")
         other = self.write(self.root / "icons/notes.txt", b"text")
         apps = [{"icon": str(small)}, {"icon": str(big)}, {"icon": str(self.root / "icons/link.png")},
                 {"icon": str(other)}, {"icon": "firefox"}, {"icon": "/dev/zero.png"}]
-        self.assertEqual(ac.read_icon_files(apps), {str(small): b"\x89PNG small"})
+        self.assertEqual(list(ac.read_icon_files(apps)), [str(small)])
 
     def test_parse_desktop_actions_and_open_action_argv(self):
         text = (
@@ -686,7 +707,7 @@ class ReleaseTests(Sandbox):
             self.assertNotIn("\n", ac.INSTALL_SCRIPT)
             self.assertEqual(cmd[4:], [str(self.applications),
                                        f"https://github.com/maprisma/theme/releases/download/{tag}/{name}", sha,
-                                       str(self.applications / name)])
+                                       str(self.applications / name), str(_size)])
             self.assertIsNotNone(ac.terminal_argv(cmd))
             self.assertIsNone(ac.install_command("maprisma/other"))                  # no pin
             self.assertIsNone(ac.install_command("maprisma/.."))

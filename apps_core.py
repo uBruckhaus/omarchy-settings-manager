@@ -27,8 +27,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import plugins_core as core
+import icons_core
 import release_pins
 import system_core
+import theme_core
 
 HOME = Path.home()
 USER_APPS = HOME / ".local/share/applications"
@@ -559,15 +561,31 @@ def scan_appimages(dirs: list[Path] | None = None) -> list[dict]:
 
 # --- icons ----------------------------------------------------------------------------------------
 
+MAX_ICON_SIDE = 2048                 # an app icon wider or taller than this is not decoded
+
+
+def icon_bytes_ok(path: str, data: bytes) -> bytes | None:
+    """The bytes to decode for an icon file, or None: PNG/JPEG/WebP whose header declares at most
+    MAX_ICON_SIDE per side (metadata dropped, theme_core.safe_image), or an SVG that passes the Icon
+    Picker's validator. The decoder never meets a huge canvas or another format (no XPM)."""
+    if path.lower().endswith(".svg"):
+        return data if icons_core.svg_problem(data) is None else None
+    checked = theme_core.safe_image(data)
+    if checked is None:
+        return None
+    cleaned, width, height = checked
+    return cleaned if width <= MAX_ICON_SIDE and height <= MAX_ICON_SIDE else None
+
+
 def read_icon_files(apps: list[dict]) -> dict:
-    """{path: bytes} for icons given as absolute file paths (regular, small, image types only)."""
+    """{path: bytes} for icons given as absolute file paths (regular, small, checked image types only)."""
     out: dict = {}
     total = 0
     for app in apps:
         icon = app.get("icon") or ""
         if not icon.startswith("/") or icon in out:
             continue
-        if not icon.lower().endswith((".png", ".svg", ".jpg", ".jpeg", ".xpm", ".webp")):
+        if not icon.lower().endswith((".png", ".svg", ".jpg", ".jpeg", ".webp")):
             continue
         st = _lstat(Path(icon))
         if st is None or not stat.S_ISREG(st.st_mode) or st.st_size > MAX_ICON_BYTES or total + st.st_size > MAX_ICON_TOTAL:
@@ -576,10 +594,16 @@ def read_icon_files(apps: list[dict]) -> dict:
         try:
             fd = os.open(icon, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW)
             with os.fdopen(fd, "rb") as handle:
+                opened = os.fstat(handle.fileno())        # the file actually opened, not the lstat'ed one
+                if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_ICON_BYTES:
+                    continue
                 text = handle.read(MAX_ICON_BYTES + 1)
         except OSError:
             continue
         if text is None or len(text) > MAX_ICON_BYTES:
+            continue
+        text = icon_bytes_ok(icon, text)
+        if text is None:
             continue
         out[icon] = text
         total += len(text)
@@ -1178,7 +1202,8 @@ INSTALL_SCRIPT = ("set -eu; "
                   'tmp=$(mktemp -d "$1/.settings-manager-download.XXXXXX"); '
                   "trap 'rm -rf -- \"$tmp\"' EXIT HUP INT TERM; "
                   "curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 "
-                  '--max-time 900 --max-filesize 2147483648 --output "$tmp/app" -- "$2"; '
+                  '--max-time 900 --max-filesize "$5" --output "$tmp/app" -- "$2"; '
+                  '[ "$(stat -c %s -- "$tmp/app")" = "$5" ] || { echo "Size differs from the pinned release" >&2; exit 1; }; '
                   "printf '%s  %s\\n' \"$3\" \"$tmp/app\" | sha256sum --check -; "
                   'chmod 755 "$tmp/app"; '
                   'ln -- "$tmp/app" "$4"; '
@@ -1200,15 +1225,17 @@ def install_command(repo: str) -> list[str] | None:
         return None
     if APPLICATIONS.is_symlink() or (APPLICATIONS.exists() and not APPLICATIONS.is_dir()):
         return None
-    name, url, sha = image.get("name"), image.get("url"), image.get("sha256")
+    name, url, sha, size = image.get("name"), image.get("url"), image.get("sha256"), image.get("size")
     if not isinstance(name, str) or not ASSET_RE.match(name) or not isinstance(sha, str) or not SHA256_RE.match(sha):
+        return None
+    if type(size) is not int or not 0 < size <= 2 * 1024 ** 3:      # the pinned exact size (bool is no int here)
         return None
     if url != f"https://github.com/{repo}/releases/download/{tag}/{name}":
         return None
     dest = APPLICATIONS / name
     if _lstat(dest) is not None:
         return None
-    return ["sh", "-c", INSTALL_SCRIPT, "settings-manager-install", str(APPLICATIONS), url, sha, str(dest)]
+    return ["sh", "-c", INSTALL_SCRIPT, "settings-manager-install", str(APPLICATIONS), url, sha, str(dest), str(size)]
 
 
 def maprisma_settings_argv(program: str) -> list[str] | None:

@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.5.4 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.5.5 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -59,7 +59,10 @@ automatically when at least one other user plugin is installed besides Settings 
   (`omarchy-pkg-drop`) and Update all / Update the system (`omarchy-update`, Omarchy's full update: Arch
   has no partial upgrades). Flatpak uninstall/update, web app and TUI removal (`omarchy-webapp-remove`,
   `omarchy-tui-remove`) run in the same visible terminal without a password; AppImages and local
-  launchers go to the trash (`gio trash`). Every action asks first. Each app's ⋮ menu also has
+  launchers go to the trash (`gio trash`). Every action asks first. An app icon given as a file is
+  read only when it is a regular file up to 512 KiB, a PNG/JPEG/WebP of at most 2048 px per side
+  (checked in its header before decoding) or an SVG that passes the Icon Picker's check, and is
+  decoded at 64 px. Each app's ⋮ menu also has
   **App actions** (the launcher's own Desktop Actions, such as a browser's Private Window, started like
   the app) and **Add shortcut** (opens the Shortcuts dialog with that app, or one of its actions,
   already chosen; nothing is saved until you assign a key there). The same two entries are on the
@@ -263,7 +266,7 @@ with its process group. Text from manifests and system tools is cleaned before i
   Maprisma Apps asks GitHub's releases API for each app's latest release (`curl`, unauthenticated, cached
   10 min) and Apps asks the update tools (`checkupdates`, `yay`/`paru -Qua`,
   `flatpak remote-ls --updates`). Everything else only when you click it: Update (Omarchy's `git pull`),
-  installing a Maprisma AppImage from GitHub (the pinned release, SHA-256 checked), system/Flatpak updates, dictation
+  installing a Maprisma AppImage from GitHub (the pinned release, size and SHA-256 checked), system/Flatpak updates, dictation
   installers and Voxtype model setup in a visible terminal, mirror ranking (on non-pinned systems),
   the DNS speed test (two small UDP queries per resolver), Network page connection actions, the Icon
   Picker's optional **Online gallery** tab (Iconify SVG packs from `cdn.jsdelivr.net`, allowlisted to

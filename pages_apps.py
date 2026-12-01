@@ -21,7 +21,8 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import apps_core  # noqa: E402
 import release_pins  # noqa: E402
@@ -222,14 +223,8 @@ class AppsPages(PageGroup):
         image = Gtk.Image(pixel_size=ICON_SIZE)
         if name and name.startswith("/"):
             if name not in self.textures:
-                texture = None
                 data = self.icon_bytes.get(name)
-                if data:
-                    try:
-                        texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
-                    except GLib.Error:
-                        texture = None
-                self.textures[name] = texture
+                self.textures[name] = _icon_texture(data, ICON_SIZE * 2) if data else None
             texture = self.textures.get(name)
             if texture is not None:
                 image.set_from_paintable(texture)
@@ -936,3 +931,14 @@ def _note_group(title: str, subtitle: str = "") -> Adw.PreferencesGroup:
 
 def _status_page(title: str) -> Adw.StatusPage:
     return Adw.StatusPage(icon_name="system-search-symbolic", title=title, description="")   # plain text
+
+
+def _icon_texture(data: bytes, px: int) -> Gdk.Texture | None:
+    """A texture of an icon file's bytes (already checked by apps_core.icon_bytes_ok: a bounded
+    canvas, PNG/JPEG/WebP or a validated SVG), decoded at px × px, not at its own size."""
+    try:
+        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
+        pixbuf = GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream, px, px, True, None)
+    except GLib.Error:
+        return None
+    return Gdk.Texture.new_for_pixbuf(pixbuf) if pixbuf is not None else None

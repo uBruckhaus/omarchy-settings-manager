@@ -36,10 +36,40 @@ class ReleasePinsTest(unittest.TestCase):
             name, sha, _size = files["x86_64"]
             self.assertEqual(argv[:3], ["sh", "-c", ac.INSTALL_SCRIPT])
             self.assertEqual(argv[5:7], [f"https://github.com/maprisma/theme/releases/download/{tag}/{name}", sha])
+            self.assertEqual(argv[8], str(_size))                     # the pinned exact size goes to the script
             self.assertIsNone(ac.install_command("maprisma/not-pinned"))
             self.assertIsNone(ac.install_command("../x"))
             (Path(tmp) / "Applications").mkdir()
             (Path(tmp) / "Applications" / name).write_text("")      # never replaces a file
+            self.assertIsNone(ac.install_command("maprisma/theme"))
+
+    def test_script_refuses_a_file_of_another_size(self):
+        import hashlib
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = b"pinned bytes"
+            sha = hashlib.sha256(payload).hexdigest()
+            fake = Path(tmp) / "bin"
+            fake.mkdir()
+            # a curl that serves the right bytes plus extra (a bloated asset): SHA and size differ
+            (fake / "curl").write_text('#!/bin/sh\nwhile [ "$1" != "--output" ]; do shift; done\n'
+                                       'printf "pinned bytesEXTRA" > "$2"\n')
+            (fake / "curl").chmod(0o755)
+            apps = Path(tmp) / "Applications"
+            dest = apps / "X-1.0-x86_64.AppImage"
+            env = {"PATH": f"{fake}:/usr/bin:/bin"}
+            res = subprocess.run(["sh", "-c", ac.INSTALL_SCRIPT, "t", str(apps), "https://x/y", sha, str(dest),
+                                  str(len(payload))], env=env, capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Size differs", res.stderr)
+            self.assertFalse(dest.exists())
+
+    def test_install_refuses_a_pin_without_a_size(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ac, "APPLICATIONS", Path(tmp) / "Applications"), \
+                mock.patch("platform.machine", return_value="x86_64"), \
+                mock.patch.dict(rp.RELEASE_PINS, {"maprisma/theme": ("v9.9.9", {"x86_64": (
+                    "Maprisma-Theme-9.9.9-x86_64.AppImage", "0" * 64, True)})}):
             self.assertIsNone(ac.install_command("maprisma/theme"))
 
     def test_no_pin_for_another_machine(self):
