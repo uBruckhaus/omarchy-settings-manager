@@ -806,3 +806,24 @@ class WsKeyUnicodeDigitsTest(__import__("unittest").TestCase):
         self.assertIsNone(presets_core._ws_key("²"))
         self.assertIsNone(presets_core._ws_key("٣"))
         self.assertEqual(presets_core._ws_key("3"), "3")
+
+
+class OmarchyModeWriteErrorsTest(__import__("unittest").TestCase):
+    def test_symlinked_modes_dir_returns_false(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        import presets_core
+        import plugins_core as core
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real"
+            real.mkdir()
+            link = Path(tmp) / "workspace-layouts"
+            os.symlink(real, link)
+            with mock.patch.object(presets_core, "OMARCHY_MODES_DIR", link), \
+                    mock.patch.object(presets_core, "omarchy_modes_supported", return_value=True), \
+                    mock.patch.object(presets_core, "omarchy_default_mode", return_value="dwindle"), \
+                    mock.patch.object(presets_core, "_hypr_eval", return_value=core.Result(0, "ok", "")):
+                self.assertFalse(presets_core._set_omarchy_mode(3, "scrolling"))
+            self.assertEqual(list(real.iterdir()), [])

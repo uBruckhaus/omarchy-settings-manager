@@ -280,7 +280,7 @@ def read_notifications() -> dict:
     if shell_ok:
         count = _shell_notifications("count")
         text = count.out.strip() if count.ok else ""
-        on_screen = int(text) if text.isdigit() and len(text) < 6 else None
+        on_screen = int(text) if text.isascii() and text.isdigit() and len(text) < 6 else None
     return {
         "ok": True,
         "shell": shell_ok,

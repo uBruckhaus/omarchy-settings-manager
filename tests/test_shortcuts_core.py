@@ -780,3 +780,25 @@ class ReviewR1HardeningTests(unittest.TestCase):
             (bad / "manifest.json").write_text('{"id": "--flag", "kinds": ["panel"]}', encoding="utf-8")
             targets = sc.list_plugin_targets(root)
             self.assertFalse(any("--flag" in str(t.get("action_value")) for t in targets))
+
+
+class ReviewR2HardeningTests(unittest.TestCase):
+    """agy review round 2 (1.5.3): Unicode digits, unlowered expressions."""
+
+    def test_natural_key_with_unicode_digits(self):
+        for text in ("²", "2²", "٣", "App 10", "app 9", "", None):
+            sc._natural_key(text)  # must not raise
+        self.assertLess(sc._natural_key("app 9"), sc._natural_key("App 10"))
+        self.assertEqual(sorted(["b2²", "b10", "b2"], key=sc._natural_key), ["b2", "b2²", "b10"])
+
+    def test_unlowered_expression_never_becomes_a_shell_command(self):
+        expr = '{ omarchy = "bad;cmd" }'
+        lua = sc._two_step_exec_lua("omarchy_expr", expr)
+        self.assertNotIn("exec_cmd", lua)
+        self.assertTrue(lua.strip().startswith("--"))
+        unsafe = 'os.execute("id")'
+        self.assertFalse(sc.is_safe_omarchy_expr(unsafe))
+        self.assertNotIn("os.execute", sc._dispatcher_lua("omarchy_expr", unsafe))
+        two = sc._two_step_exec_lua("omarchy_expr", unsafe)
+        self.assertNotIn("exec_cmd", two)
+        self.assertTrue(two.strip().startswith("--"))

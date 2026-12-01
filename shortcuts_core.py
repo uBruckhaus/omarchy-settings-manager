@@ -1125,7 +1125,7 @@ def parse_live_binds(text: str) -> list[dict]:
             "combo": combo,
             "mask": mask,
             "key": combo["key"].casefold(),
-            "keycode": int(keycode_str) if keycode_str.isdigit() else 0,
+            "keycode": int(keycode_str) if (keycode_str.isascii() and keycode_str.isdigit() and len(keycode_str) < 6) else 0,
             "description": desc,
             "dispatcher": dispatcher,
             "arg": arg,
@@ -1760,7 +1760,9 @@ def format_markdown_cheatsheet(
 
 
 def _natural_key(text: str) -> list:
-    return [int(tok) if tok.isdigit() else tok.casefold() for tok in re.split(r"(\d+)", str(text or ""))]
+    # ASCII digits only: "²" or "٣" pass str.isdigit() but int() refuses them
+    return [int(tok) if (i % 2 and tok) else tok.casefold()
+            for i, tok in enumerate(re.split(r"([0-9]+)", str(text or "")))]
 
 
 def load_snapshot() -> ShortcutSnapshot:
@@ -2076,8 +2078,10 @@ def _launch_target_arg(action_value: str) -> str:
 
 
 def _dispatcher_lua(action_kind: str, action_value: str) -> str:
-    if action_kind == "omarchy_expr" and is_safe_omarchy_expr(action_value):
-        return action_value.strip()
+    if action_kind == "omarchy_expr":
+        if is_safe_omarchy_expr(action_value):
+            return action_value.strip()
+        return hypr_core.escape_lua_string("true")  # unsupported expression: bound to a no-op, never run
     if action_kind == "launch":
         # Omarchy's o.launch runs "uwsm-app -- " .. target through a shell: quote it.
         target = shlex.quote(_launch_target_arg(action_value))
@@ -2144,6 +2148,9 @@ def _two_step_exec_lua(action_kind: str, action_value: str) -> str:
         cmd = _omarchy_expr_to_command(expr)
         if cmd:
             return f"    hl.exec_cmd({hypr_core.escape_lua_string(cmd)})"
+    if action_kind == "omarchy_expr":
+        # never hand an expression we cannot lower to the shell as if it were a command
+        return "    " + lua_comment(f"unsupported action skipped: {action_value}"[:200])
     if action_kind == "launch":
         target = _launch_target_arg(action_value)
         cmd = f"uwsm-app -- {shlex.quote(target)}"

@@ -591,7 +591,7 @@ class BarView:
             widget.remove_css_class("sm-drop")
             parts = str(value).split(" ")
             if (len(parts) != 4 or not core.valid_id(parts[0])
-                    or not parts[2].isdigit() or not parts[3].isdigit()):
+                    or not (parts[2].isascii() and parts[2].isdigit()) or not (parts[3].isascii() and parts[3].isdigit())):
                 return False
             pid, from_section, from_position, from_index = parts[0], parts[1], int(parts[2]), int(parts[3])
             if from_section == "out":
@@ -632,7 +632,7 @@ class BarView:
             parts = str(value).split(" ")
             if (len(parts) != 4 or not core.valid_id(parts[0])
                     or parts[1] not in core.SECTIONS
-                    or not parts[2].isdigit() or not parts[3].isdigit()):
+                    or not (parts[2].isascii() and parts[2].isdigit()) or not (parts[3].isascii() and parts[3].isdigit())):
                 return False
             pid, from_section, from_position, from_index = parts[0], parts[1], int(parts[2]), int(parts[3])
             entries = (self.app.data.get("layout") or {}).get(from_section, [])

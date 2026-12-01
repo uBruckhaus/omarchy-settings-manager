@@ -1350,6 +1350,14 @@ def omarchy_workspace_modes(ws_ids=SHOWN_WORKSPACES) -> dict[str, str]:
 
 
 def _set_omarchy_mode(ws: int, mode: str, *, dry_run: bool = False) -> bool:
+    """Set a workspace's Omarchy tiling mode; False (not an exception) when its file can't be written."""
+    try:
+        return _set_omarchy_mode_unchecked(ws, mode, dry_run=dry_run)
+    except OSError:
+        return False
+
+
+def _set_omarchy_mode_unchecked(ws: int, mode: str, *, dry_run: bool = False) -> bool:
     if not valid_ws(ws) or mode not in OMARCHY_MODES:
         raise ValueError("invalid workspace mode")
     if not omarchy_modes_supported():
