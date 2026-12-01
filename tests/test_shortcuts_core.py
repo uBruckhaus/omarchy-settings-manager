@@ -662,3 +662,121 @@ class PersistenceAndRollbackTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewR1HardeningTests(unittest.TestCase):
+    """agy review round 1 (1.5.2): hostile file names, hook markers, rollback, desktop-id aliases."""
+
+    HOSTILE = "/tmp/x y/App$(touch /tmp/pwned);`id`'\".AppImage"
+
+    def test_launch_target_is_shell_quoted_for_o_bind(self):
+        import shlex
+        lua = sc._dispatcher_lua("launch", self.HOSTILE)
+        self.assertTrue(lua.startswith("{ launch = "))
+        # the Lua string holds exactly one shell word: the quoted path
+        inner = lua[len("{ launch = "):-2]
+        import hypr_core
+        self.assertEqual(inner, hypr_core.escape_lua_string(shlex.quote(self.HOSTILE)))
+        self.assertEqual(shlex.split(shlex.quote(self.HOSTILE)), [self.HOSTILE])
+
+    def test_hook_markers_do_not_collide(self):
+        import hypr_core
+        shortcuts_line = sc.HOOK_LINE
+        self.assertFalse(hypr_core.has_hook_marker(shortcuts_line))
+        self.assertTrue(hypr_core.has_hook_marker(shortcuts_line, sc.HOOK_MARKER))
+        self.assertTrue(hypr_core.has_hook_marker(hypr_core.HOOK_LINE))
+        self.assertFalse(hypr_core.has_hook_marker(hypr_core.HOOK_LINE, sc.HOOK_MARKER))
+
+    def _hypr(self, tmp_path):
+        hypr_dir = tmp_path / "hypr"
+        hypr_dir.mkdir(mode=0o700)
+        main = hypr_dir / "hyprland.lua"
+        main.write_text('require("default.hypr.omarchy")\n', encoding="utf-8")
+        return hypr_dir, main
+
+    def test_failed_reload_removes_new_hook_and_new_lua(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hypr_dir, main = self._hypr(tmp_path)
+            before = main.read_text(encoding="utf-8")
+            state_file = tmp_path / "sm" / "shortcuts.json"
+            with mock.patch.object(sc, "HYPR_DIR", hypr_dir), \
+                    mock.patch.object(sc, "STATE_FILE", state_file), \
+                    mock.patch.object(core, "run") as run_mock:
+                run_mock.side_effect = [
+                    core.Result(0, "", ""),          # configerrors before
+                    core.Result(1, "", "boom"),      # reload fails
+                    core.Result(0, "ok", ""),        # reload after rollback
+                ]
+                s1, _ = sc.add_custom(sc._empty_state(), sc.make_combo(["SUPER", "ALT"], "T"), "T", "command", "true")
+                ok, _msg = sc.save_and_apply(s1)
+            self.assertFalse(ok)
+            self.assertEqual(main.read_text(encoding="utf-8"), before)
+            self.assertFalse((hypr_dir / sc.SHORTCUTS_LUA_NAME).exists())
+            self.assertFalse(state_file.exists())
+
+    def test_failed_configerrors_call_rolls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hypr_dir, main = self._hypr(tmp_path)
+            before = main.read_text(encoding="utf-8")
+            with mock.patch.object(sc, "HYPR_DIR", hypr_dir), \
+                    mock.patch.object(sc, "STATE_FILE", tmp_path / "sm" / "shortcuts.json"), \
+                    mock.patch.object(core, "run") as run_mock:
+                run_mock.side_effect = [
+                    core.Result(0, "", ""),          # configerrors before
+                    core.Result(0, "ok", ""),        # reload
+                    core.Result(1, "", "dead"),      # configerrors after fails
+                    core.Result(0, "ok", ""),        # reload after rollback
+                ]
+                s1, _ = sc.add_custom(sc._empty_state(), sc.make_combo(["SUPER", "ALT"], "T"), "T", "command", "true")
+                ok, _msg = sc.save_and_apply(s1)
+            self.assertFalse(ok)
+            self.assertEqual(main.read_text(encoding="utf-8"), before)
+
+    def test_unreadable_old_lua_stops_the_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hypr_dir, _main = self._hypr(tmp_path)
+            big = hypr_dir / sc.SHORTCUTS_LUA_NAME
+            big.write_text("-- an old shortcuts file larger than the (patched) read cap\n", encoding="utf-8")
+            content = big.read_text(encoding="utf-8")
+            with mock.patch.object(sc, "HYPR_DIR", hypr_dir), \
+                    mock.patch.object(sc, "STATE_FILE", tmp_path / "sm" / "shortcuts.json"), \
+                    mock.patch.object(sc.hypr_core._read_regular_text, "__defaults__", (16,)), \
+                    mock.patch.object(core, "run") as run_mock:
+                ok, _msg = sc.save_and_apply(sc._empty_state())
+                run_mock.assert_not_called()
+            self.assertFalse(ok)
+            self.assertEqual(big.read_text(encoding="utf-8"), content)
+
+    def test_desktop_alias_hash_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            alias_dir = tmp_path / "state" / "desktop-ids"
+            a = tmp_path / "a" / "My App!.desktop"
+            b = tmp_path / "b" / "My App!.desktop"
+            for p in (a, b):
+                p.parent.mkdir()
+                p.write_text("[Desktop Entry]\n", encoding="utf-8")
+            with mock.patch.object(sc, "DESKTOP_ALIAS_DIR", alias_dir):
+                ra, rb = sc.uwsm_desktop_arg(str(a)), sc.uwsm_desktop_arg(str(b))
+                self.assertNotEqual(ra, rb)
+                self.assertEqual(os.readlink(ra), str(a))
+                self.assertEqual(os.readlink(rb), str(b))
+                self.assertEqual(sc.uwsm_desktop_arg(str(a)), ra)  # stable
+                # a regular file planted at the alias name is never replaced
+                Path(ra).unlink()
+                Path(ra).write_text("planted", encoding="utf-8")
+                self.assertEqual(sc.uwsm_desktop_arg(str(a)), str(a))
+                self.assertEqual(Path(ra).read_text(encoding="utf-8"), "planted")
+                self.assertEqual(oct(alias_dir.stat().st_mode & 0o777), "0o700")
+
+    def test_plugin_ids_starting_with_dash_are_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad = root / "evil"
+            bad.mkdir()
+            (bad / "manifest.json").write_text('{"id": "--flag", "kinds": ["panel"]}', encoding="utf-8")
+            targets = sc.list_plugin_targets(root)
+            self.assertFalse(any("--flag" in str(t.get("action_value")) for t in targets))

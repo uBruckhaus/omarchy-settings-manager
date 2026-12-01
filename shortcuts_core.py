@@ -18,6 +18,7 @@ non-symlink file owned by the current user. Every save reloads Hyprland, checks
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -174,7 +175,7 @@ BUILTIN_ACTIONS: tuple[dict, ...] = (
     {"id": "files", "label": "File manager", "category": "apps",
      "kind": "omarchy_expr", "value": '{ omarchy = "files" }'},
     {"id": "settings_manager", "label": "Settings Manager", "category": "system",
-     "kind": "command", "value": str(Path(__file__).resolve().parent / "settings-manager") + " --toggle"},
+     "kind": "command", "value": shlex.quote(str(Path(__file__).resolve().parent / "settings-manager")) + " --toggle"},
 )
 
 _KEY_RE = re.compile(r"\A(?:code:\d{1,3}|mouse:\d{1,3}|mouse_(?:up|down)|[A-Za-z0-9_]{1,32})\Z")
@@ -2012,34 +2013,55 @@ def _submap_name(first: dict) -> str:
 
 
 def uwsm_desktop_arg(desktop_path: str) -> str:
-    """Return a valid Desktop Entry ID path for uwsm-app (symlinking non-standard filenames)."""
+    """Return a valid Desktop Entry ID path for uwsm-app (symlinking non-standard filenames).
+
+    The alias lives in DESKTOP_ALIAS_DIR (a private 0700 folder of ours), is named after the file
+    plus a short hash of its full path (two files never share one), and only ever replaces our own
+    symlink: a regular file or anything else already at that name is left alone.
+    """
     path = Path(desktop_path)
     if _DESKTOP_ID_RE.fullmatch(path.name):
         return str(path)
-    stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", path.name[:-len(".desktop")]).strip("-.") or "app"
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "-", path.name[:-len(".desktop")]).strip("-.")[:48] or "app"
     if not re.match(r"[A-Za-z0-9_]", stem):
         stem = f"app-{stem}"
-    alias = DESKTOP_ALIAS_DIR / f"{stem}.desktop"
+    digest = hashlib.sha256(str(path).encode("utf-8", "surrogateescape")).hexdigest()[:10]
+    name = f"{stem}-{digest}.desktop"
+    dfd = -1
     try:
-        DESKTOP_ALIAS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-        info = os.lstat(DESKTOP_ALIAS_DIR)
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-        ):
-            return str(path)
-        if alias.is_symlink() and os.readlink(alias) == str(path):
-            return str(alias)
-        tmp = DESKTOP_ALIAS_DIR / f".{stem}.{secrets.token_hex(8)}"
+        DESKTOP_ALIAS_DIR.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
-            tmp.symlink_to(path)
-            os.replace(tmp, alias)
+            os.mkdir(DESKTOP_ALIAS_DIR, 0o700)
+        except FileExistsError:
+            pass
+        dfd = os.open(DESKTOP_ALIAS_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        info = os.fstat(dfd)
+        if info.st_uid != os.getuid() or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return str(path)
+        try:
+            cur = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            cur = None
+        if cur is not None:
+            if not stat.S_ISLNK(cur.st_mode):
+                return str(path)
+            if os.readlink(name, dir_fd=dfd) == str(path):
+                return str(DESKTOP_ALIAS_DIR / name)
+        tmp = f".{stem}.{secrets.token_hex(8)}"
+        try:
+            os.symlink(str(path), tmp, dir_fd=dfd)
+            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
         finally:
-            tmp.unlink(missing_ok=True)
-        return str(alias)
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+        return str(DESKTOP_ALIAS_DIR / name)
     except OSError:
         return str(path)
+    finally:
+        if dfd >= 0:
+            os.close(dfd)
 
 
 def _launch_target_arg(action_value: str) -> str:
@@ -2057,7 +2079,8 @@ def _dispatcher_lua(action_kind: str, action_value: str) -> str:
     if action_kind == "omarchy_expr" and is_safe_omarchy_expr(action_value):
         return action_value.strip()
     if action_kind == "launch":
-        target = _launch_target_arg(action_value)
+        # Omarchy's o.launch runs "uwsm-app -- " .. target through a shell: quote it.
+        target = shlex.quote(_launch_target_arg(action_value))
         return f"{{ launch = {hypr_core.escape_lua_string(target)} }}"
     return hypr_core.escape_lua_string(action_value)
 
@@ -2285,7 +2308,7 @@ def ensure_hook() -> tuple[bool, bool, str]:
     if content is None:
         return True, False, "hyprland.lua not present; skipped hook"
 
-    if any(HOOK_MARKER in line for line in content.splitlines()):
+    if any(hypr_core.has_hook_marker(line, HOOK_MARKER) for line in content.splitlines()):
         return True, False, "Hook already present"
 
     sep = "" if (not content or content.endswith("\n")) else "\n"
@@ -2298,37 +2321,59 @@ def ensure_hook() -> tuple[bool, bool, str]:
     return True, True, "Added hook to hyprland.lua"
 
 
+def remove_hook() -> tuple[bool, str]:
+    """Remove our marked hook line from hyprland.lua (refusing symlinks; other lines kept)."""
+    try:
+        hypr_core._verify_safe_dir(HYPR_DIR, create=False)
+        target = hyprland_lua_path()
+        st = hypr_core._verify_safe_target(target)
+        if st is None:
+            return True, "hyprland.lua not present"
+        content = hypr_core._read_regular_text(target)
+        if content is None:
+            return True, "hyprland.lua not present"
+        lines = content.splitlines()
+        kept = [line for line in lines if not hypr_core.has_hook_marker(line, HOOK_MARKER)]
+        if len(kept) == len(lines):
+            return True, "Hook not present"
+        while kept and kept[-1] == "":
+            kept.pop()
+        hypr_core._atomic_write_text(target, ("\n".join(kept) + "\n") if kept else "",
+                                     mode=(st.st_mode & 0o666) or 0o600)
+    except OSError as exc:
+        return False, str(exc)
+    return True, "Removed hook from hyprland.lua"
+
+
 def save_and_apply(state: dict, *, reload_hypr: bool = True) -> tuple[bool, str]:
     """Persist shortcuts.json + settings-manager-shortcuts.lua, reload Hyprland, rollback on error."""
     clean = _normalize_state(state)
     lua_path = shortcuts_lua_path()
 
-    old_state_text: str | None = None
+    # Snapshot what is there now; a file that exists but cannot be read safely stops the save
+    # (a rollback would otherwise replace it with nothing).
     try:
         old_state_text = hypr_core._read_regular_text(STATE_FILE, max_bytes=256 * 1024)
-    except OSError:
-        old_state_text = None
-
-    old_lua_text: str | None = None
-    try:
         old_lua_text = hypr_core._read_regular_text(lua_path)
-    except OSError:
-        old_lua_text = None
+    except OSError as exc:
+        return False, str(exc)
 
     errors_before = ""
     if reload_hypr:
         pre = core.run(["hyprctl", "configerrors"], timeout=5.0)
-        if pre.ok:
-            errors_before = pre.out.strip()
+        if not pre.ok:
+            return False, pre.text() or "hyprctl configerrors failed"
+        errors_before = pre.out.strip()
 
+    hook_added = False
     try:
         hypr_core._atomic_write_text(lua_path, render_lua(clean), mode=0o600)
-        ok_hook, _added, hook_msg = ensure_hook()
+        ok_hook, hook_added, hook_msg = ensure_hook()
         if not ok_hook:
             raise OSError(hook_msg)
         core.write_private_json(STATE_FILE, clean)
     except OSError as exc:
-        _rollback(lua_path, old_lua_text, old_state_text)
+        _rollback(lua_path, old_lua_text, old_state_text, hook_added)
         return False, str(exc)
 
     if not reload_hypr:
@@ -2336,13 +2381,18 @@ def save_and_apply(state: dict, *, reload_hypr: bool = True) -> tuple[bool, str]
 
     reloaded = core.run(["hyprctl", "reload"], timeout=10.0)
     if not reloaded.ok:
-        _rollback(lua_path, old_lua_text, old_state_text)
+        _rollback(lua_path, old_lua_text, old_state_text, hook_added)
+        core.run(["hyprctl", "reload"], timeout=5.0)
         return False, reloaded.text() or "hyprctl reload failed"
 
     errors = core.run(["hyprctl", "configerrors"], timeout=5.0)
-    err_text = errors.out.strip() if errors.ok else ""
+    if not errors.ok:
+        _rollback(lua_path, old_lua_text, old_state_text, hook_added)
+        core.run(["hyprctl", "reload"], timeout=5.0)
+        return False, errors.text() or "hyprctl configerrors failed"
+    err_text = errors.out.strip()
     if err_text and err_text.lower() not in ("no errors", "none") and err_text != errors_before:
-        _rollback(lua_path, old_lua_text, old_state_text)
+        _rollback(lua_path, old_lua_text, old_state_text, hook_added)
         core.run(["hyprctl", "reload"], timeout=5.0)
         return False, f"Hyprland config errors: {err_text}"
     return True, "Applied and reloaded Hyprland"
@@ -2381,10 +2431,13 @@ def _safe_unlink_regular(path: Path) -> None:
                 pass
 
 
-def _rollback(lua_path: Path, old_lua: str | None, old_state: str | None) -> None:
+def _rollback(lua_path: Path, old_lua: str | None, old_state: str | None, hook_added: bool = False) -> None:
+    """Put back what save_and_apply found: the old files, or none where there was none, and no new hook."""
+    if hook_added:
+        remove_hook()
     try:
         if old_lua is None:
-            hypr_core._atomic_write_text(lua_path, "", mode=0o600)
+            _safe_unlink_regular(lua_path)
         else:
             hypr_core._atomic_write_text(lua_path, old_lua, mode=0o600)
     except OSError:
@@ -2579,7 +2632,7 @@ def list_plugin_targets(plugins_dir: Path | None = None) -> list[dict]:
         if not isinstance(manifest, dict):
             continue
         pid = str(manifest.get("id") or folder.name).strip()
-        if not _ID_RE.fullmatch(pid) or pid in seen:
+        if not core.valid_id(pid) or pid in seen:
             continue
         name = _clean_text(manifest.get("name") or pid, 100)
         kinds = manifest.get("kinds") if isinstance(manifest.get("kinds"), list) else []

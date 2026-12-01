@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.5.1 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.5.2 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -33,7 +33,12 @@ Its own files outside the plugin folder, deleted by hand if you want them gone:
 icons), `~/.cache/omarchy-settings-manager/` (cached Iconify gallery packs, only if you opened the
 Online gallery tab), `~/.config/hypr/settings-manager.lua` (only created if you save Hyprland
 overrides), `~/.config/hypr/settings-manager-shortcuts.lua` (only created if you add, rebind or
-disable shortcuts), and `~/Pictures/Settings Manager/` (F12 screenshots, only if you took any).
+disable shortcuts), `~/.local/state/omarchy/settings-manager/desktop-ids/` (links to launchers whose file
+names are not valid desktop IDs, only if a shortcut or Test needed one), and `~/Pictures/Settings Manager/`
+(F12 screenshots, only if you took any). The Presets page shares its files with Workspace Presets
+(`ubruckhaus.simple-tile`) and Omarchy, so they stay when Settings Manager is removed:
+`~/.config/omarchy/theme-manager/workspaces.json`, `~/.local/state/ubruckhaus.simple-tile/autostart.json`
+and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
 
 ## Pages
 
@@ -88,6 +93,15 @@ automatically when at least one other user plugin is installed besides Settings 
   shows them (both read only), and **More in Theme Manager…** opens it. Only JPEG, PNG and still WebP
   pictures are shown (checked, size-capped, metadata removed before decoding).
 - **Presets**: Workspace Presets (window limits 1–4, 9 tiling layouts with miniature previews, split ratios, bulk actions, undo) and App Presets (save/add/restore window sets, autostart toggle, conflict handling) — works standalone or alongside Workspace Presets (`ubruckhaus.simple-tile`).
+  Saving writes the shared store `~/.config/omarchy/theme-manager/workspaces.json` (`0600`, atomic,
+  links refused) and, when Workspace Presets is on the bar, the changed keys of its bar entry through
+  `omarchy-shell shell setBarWidget`. A workspace's tiling mode goes through Omarchy's own
+  `o.workspace_mode` (a fixed `hyprctl eval` template with checked numbers and names) and its file
+  `~/.local/state/omarchy/workspace-layouts/<n>.lua`; live layouts are applied with fixed `hyprctl eval`
+  templates (workspace 1–10, window addresses `0x…`, allowlisted preset names, split 0.20–0.80). The
+  autostart switch writes `~/.local/state/ubruckhaus.simple-tile/autostart.json` and is only set by
+  that switch. Restoring an App Preset happens only on click and starts installed `.desktop` entries
+  (`uwsm-app --` / `gio launch`, argv, no stored command lines).
 - **Bar**: Maprisma-style chip cards for Omarchy's six bar areas (Left, Before the centre, Centre,
   After the centre, Tray, Right) plus **Not in the bar** below. Drag chips between areas or slots to
   reorder, drag from *Not in the bar* into any area to add, or drop a removable chip onto *Not in the
@@ -148,7 +162,10 @@ automatically when at least one other user plugin is installed besides Settings 
   Manager pages), installed Maprisma apps, and built-in Hyprland/Omarchy actions. Opt-in: writes
   `~/.config/hypr/settings-manager-shortcuts.lua` + `~/.config/omarchy/settings-manager/shortcuts.json`
   and appends one marked line (`-- omarchy-settings-manager-shortcuts`) to `~/.config/hypr/hyprland.lua`
-  only when you save a change, rolling back automatically on any new `hyprctl configerrors`.
+  only when you save a change, rolling back automatically (files and a newly added hook line) when the
+  reload fails or `hyprctl configerrors` reports a new error. Launchers whose file name is not a valid
+  desktop ID are linked from `~/.local/state/omarchy/settings-manager/desktop-ids/` (private folder,
+  only our own links are replaced); program paths are shell-quoted in the generated bindings.
 - **Applications**: default applications (`xdg-mime`) for web, files, mail, media and text, plus
   user autostart entries in `~/.config/autostart`.
 - **About**: hardware, OS, kernel, Omarchy version, compositor and session facts with one-click copy.
@@ -253,7 +270,7 @@ with its process group. Text from manifests and system tools is cleaned before i
   dialog. It runs Omarchy's own `omarchy-plugin-update` and `-remove` (argv, never a shell). Settings
   Manager refuses to remove itself.
 - **Your files:** `shell.json` is changed through the shell's IPC, and only by your actions (move,
-  put in, take out, a setting you edit). The one exception is the Power page's idle timers: it rewrites
+  put in, take out, a setting you edit, a Presets change while Workspace Presets is on the bar). The one exception is the Power page's idle timers: it rewrites
   only the `idle` object of `shell.json` itself (atomically, every other key and its order kept,
   refused when the file changed meanwhile), since the shell has no IPC for them. The AI page writes two
   keys of `~/.config/maprisma-ai/settings.json` the way the Maprisma apps do. Right before a move or a setting change the running shell's

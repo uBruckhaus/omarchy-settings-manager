@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import os
+import shlex
 from typing import Callable
 
 import gi
@@ -597,7 +598,8 @@ class ShortcutDialog(Adw.Window):
                 "desktop_path": want_path,
                 "exec": str(want.get("exec") or target_path),
                 "action_kind": kind,
-                "action_value": target_path,
+                # a bare program path becomes a shell command: quote it (file names are data)
+                "action_value": target_path if kind == "launch" else shlex.quote(target_path),
                 "subtitle": want_id or os.path.basename(target_path),
                 "actions": [
                     {

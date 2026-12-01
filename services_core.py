@@ -731,7 +731,7 @@ def _local_http_get(port: int, path: str, *, timeout: float = LOCAL_LLM_TIMEOUT,
                             is_chunked = True
                         elif kl == "content-length":
                             raw_len = v.strip()
-                            if not raw_len.isdigit():
+                            if not (raw_len.isascii() and raw_len.isdigit()) or len(raw_len) > 12:
                                 return None
                             content_length = int(raw_len)
                             if content_length > max_bytes:
@@ -750,7 +750,7 @@ def _local_http_get(port: int, path: str, *, timeout: float = LOCAL_LLM_TIMEOUT,
         return None
     lines = reply[:header_end].decode("latin-1").split("\r\n")
     status = lines[0].split(" ")
-    if len(status) < 2 or not status[0].startswith("HTTP/1.") or not status[1].isdigit():
+    if len(status) < 2 or not status[0].startswith("HTTP/1.") or not (status[1].isascii() and status[1].isdigit()):
         return None
     code = int(status[1])
     if not 200 <= code < 300:

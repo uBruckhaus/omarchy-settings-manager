@@ -178,7 +178,7 @@ def _ws_key(key: object) -> str | None:
         return None
     if isinstance(key, int):
         ws = key
-    elif isinstance(key, str) and key.isdigit():
+    elif isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= 3:
         ws = int(key)
     else:
         return None

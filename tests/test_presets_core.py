@@ -798,3 +798,11 @@ class PresetsPageControllerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WsKeyUnicodeDigitsTest(__import__("unittest").TestCase):
+    def test_superscript_digit_key_is_ignored(self):
+        import presets_core
+        self.assertIsNone(presets_core._ws_key("²"))
+        self.assertIsNone(presets_core._ws_key("٣"))
+        self.assertEqual(presets_core._ws_key("3"), "3")

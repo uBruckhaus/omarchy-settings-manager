@@ -683,7 +683,7 @@ def ensure_hook() -> tuple[bool, bool, str]:
     if content is None:
         return True, False, "hyprland.lua not present; skipped hook"
 
-    if any(HOOK_MARKER in line for line in content.splitlines()):
+    if any(has_hook_marker(line) for line in content.splitlines()):
         return True, False, "Hook already present"
 
     sep = "" if (not content or content.endswith("\n")) else "\n"
@@ -694,6 +694,11 @@ def ensure_hook() -> tuple[bool, bool, str]:
     except OSError as exc:
         return False, False, str(exc)
     return True, True, "Added hook to hyprland.lua"
+
+
+def has_hook_marker(line: str, marker: str = HOOK_MARKER) -> bool:
+    """True when ``line`` ends with exactly this hook marker (other markers share its prefix)."""
+    return line.rstrip().endswith(marker)
 
 
 def remove_hook() -> tuple[bool, str]:
@@ -721,7 +726,7 @@ def remove_hook() -> tuple[bool, str]:
         return True, "hyprland.lua not present"
 
     orig_lines = content.splitlines()
-    kept = [line for line in orig_lines if HOOK_MARKER not in line]
+    kept = [line for line in orig_lines if not has_hook_marker(line)]
     if len(kept) == len(orig_lines):
         return True, "Hook not present"
 
