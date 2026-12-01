@@ -31,6 +31,7 @@ from i18n import N_, _, ngettext  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
 from ui_helpers import (  # noqa: E402
     clear,
+    copy_to_clipboard,
     escape,
     guard_text_fields,
     label,
@@ -89,6 +90,7 @@ CATEGORY_META: dict[str, tuple[str, str, str]] = {
 
 FILTER_PILLS: tuple[tuple[str, str], ...] = (
     ("all", N_("All")),
+    ("conflicts", N_("Conflicts")),
     ("custom_all", N_("Custom")),
     ("apps", N_("Apps")),
     ("navigation", N_("Navigation")),
@@ -1169,10 +1171,12 @@ class ShortcutsPages(PageGroup):
         self._mutating: bool = False
         self._css_provider: Gtk.CssProvider | None = None
         self._pill_buttons: dict[str, Gtk.ToggleButton] = {}
+        self._conflict_ids: set[str] = set()
         self._syncing_pills: bool = False
         self._cards_box: Gtk.Box | None = None
         self._filter_box: Gtk.FlowBox | None = None
         self._expand_btn: Gtk.Button | None = None
+        self._copy_btn: Gtk.Button | None = None
         self._dialog: ShortcutDialog | None = None
 
     def description(self, key: str) -> str:
@@ -1185,7 +1189,7 @@ class ShortcutsPages(PageGroup):
             return 8
 
     def _install_css(self) -> None:
-        colors = theme.read_colors()
+        colors = theme.effective_colors(theme.read_colors())
         radius = self._corner_radius()
         small = min(radius, 6)
         control = min(radius, 8)
@@ -1196,6 +1200,8 @@ class ShortcutsPages(PageGroup):
         yellow = colors["yellow"]
         red = colors["red"]
         muted = colors["muted"]
+        accent_fg = theme._on_color(accent)
+        yellow_fg = theme._on_color(yellow)
         card = f"color-mix(in srgb, {fg} 5%, {bg})"
 
         css = (
@@ -1213,8 +1219,8 @@ class ShortcutsPages(PageGroup):
             f".sm-sc-key.sm-sc-key-recording {{ border: 2px solid {accent}; padding: 5px 11px; "
             f"background: color-mix(in srgb, {accent} 10%, {card}); }}\n"
             f".sm-sc-placeholder {{ font-style: italic; font-size: 13px; color: {muted}; }}\n"
-            f".sm-sc-mod:checked {{ background: {accent}; color: {bg}; }}\n"
-            f".sm-sc-mod:checked label {{ color: {bg}; font-weight: 600; }}\n"
+            f".sm-sc-mod:checked {{ background: {accent}; color: {accent_fg}; }}\n"
+            f".sm-sc-mod:checked label {{ color: {accent_fg}; font-weight: 600; }}\n"
             f".sm-sc-small {{ font-size: 12px; padding: 2px 10px; min-height: 0; }}\n"
             f".sm-sc-default label {{ font-size: 12px; color: {muted}; }}\n"
             ".sm-sc-status { font-size: 12px; min-height: 18px; }\n"
@@ -1223,8 +1229,8 @@ class ShortcutsPages(PageGroup):
             f".sm-sc-hint-omarchy {{ color: {accent}; }}\n"
             f".sm-sc-danger {{ color: {red}; }}\n"
             f".sm-sc-info {{ color: {muted}; }}\n"
-            f"button.sm-sc-primary.sm-sc-warn-btn {{ background: {yellow}; color: {bg}; }}\n"
-            f"button.sm-sc-primary.sm-sc-omarchy-btn {{ background: {accent}; color: {bg}; }}\n"
+            f"button.sm-sc-primary.sm-sc-warn-btn {{ background: {yellow}; color: {yellow_fg}; }}\n"
+            f"button.sm-sc-primary.sm-sc-omarchy-btn {{ background: {accent}; color: {accent_fg}; }}\n"
             f".sm-sc-letter {{ font-size: 11px; border-radius: {control}px; padding: 3px 0; "
             f"min-height: 0; min-width: 26px; background: transparent; border: 1px solid; }}\n"
             f".sm-sc-other {{ font-size: 11px; border-radius: {control}px; padding: 3px 8px; "
@@ -1247,8 +1253,11 @@ class ShortcutsPages(PageGroup):
             f".sm-sc-legend-omarchy {{ color: {accent}; }}\n"
             f".sm-sc-pill {{ padding: 3px 10px; min-height: 0; font-size: 12px; border-radius: 999px; "
             f"background: {card}; border: 1px solid color-mix(in srgb, {fg} 14%, transparent); }}\n"
-            f".sm-sc-pill:checked {{ background: {accent}; color: {bg}; border-color: {accent}; }}\n"
-            f".sm-sc-pill:checked label {{ color: {bg}; font-weight: 600; }}\n"
+            f".sm-sc-pill:checked {{ background: {accent}; color: {accent_fg}; border-color: {accent}; }}\n"
+            f".sm-sc-pill:checked label {{ color: {accent_fg}; font-weight: 600; }}\n"
+            f".sm-sc-pill.sm-sc-pill-conflict {{ border-color: color-mix(in srgb, {yellow} 70%, transparent); color: {yellow}; }}\n"
+            f".sm-sc-pill.sm-sc-pill-conflict:checked {{ background: {yellow}; color: {yellow_fg}; border-color: {yellow}; }}\n"
+            f".sm-sc-pill.sm-sc-pill-conflict:checked label {{ color: {yellow_fg}; font-weight: 600; }}\n"
         )
         display = Gdk.Display.get_default()
         if display is None:
@@ -1275,6 +1284,14 @@ class ShortcutsPages(PageGroup):
         )
         self._new_btn.connect("clicked", lambda *_: self._open_dialog(None))
 
+        self._copy_btn = Gtk.Button(
+            label=_("Copy cheat sheet"),
+            tooltip_text=_("Copy active shortcuts as a Markdown table"),
+            valign=Gtk.Align.CENTER,
+            sensitive=False,
+        )
+        self._copy_btn.connect("clicked", lambda *_: self._copy_cheatsheet())
+
         self._undo_btn = Gtk.Button(
             icon_name="edit-undo-symbolic",
             tooltip_text=_("Undo last change"),
@@ -1286,7 +1303,7 @@ class ShortcutsPages(PageGroup):
         header = make_header_row(
             self.description(key),
             lambda k=key: self.refresh(k),
-            (self._new_btn, self._undo_btn),
+            (self._new_btn, self._copy_btn, self._undo_btn),
         )
         content = self.add_page(stack, key, header)
 
@@ -1361,10 +1378,38 @@ class ShortcutsPages(PageGroup):
 
     def _update_header_buttons(self) -> None:
         self._undo_btn.set_sensitive(self.undo.can_undo() and not self._mutating)
+        if self._copy_btn is not None:
+            has_active = self.snapshot is not None and any(
+                it.get("entry_type") != "disabled" for it in self.snapshot.items
+            )
+            self._copy_btn.set_sensitive(has_active)
         if self.undo.can_undo():
             self._undo_btn.set_tooltip_text(_("Undo: {0}").format(self.undo.peek_label()))
         else:
             self._undo_btn.set_tooltip_text(_("Undo last change"))
+
+    def _copy_cheatsheet(self) -> None:
+        if self.snapshot is None:
+            return
+        cat_titles = {cat: _(meta[0]) for cat, meta in CATEGORY_META.items()}
+        md = sc.format_markdown_cheatsheet(
+            self.snapshot,
+            cat_titles,
+            title=_("Hyprland & Omarchy Shortcuts"),
+            headers=(_("Shortcut"), _("Action"), _("Source")),
+        )
+        if not md:
+            self.app.toast(_("No active shortcuts to copy."))
+            return
+        active_cnt = sum(1 for it in self.snapshot.items if it.get("entry_type") != "disabled")
+        if copy_to_clipboard(md):
+            self.app.toast(ngettext(
+                "Copied {0} shortcut as Markdown.",
+                "Copied {0} shortcuts as Markdown.",
+                active_cnt,
+            ).format(active_cnt))
+        else:
+            self.app.toast(_("Could not copy to clipboard."))
 
     def _on_filter_toggled(self, btn: Gtk.ToggleButton, fid: str) -> None:
         if self._syncing_pills:
@@ -1404,12 +1449,14 @@ class ShortcutsPages(PageGroup):
         if self.snapshot is None:
             return
         grouped = self.snapshot.grouped()
+        self._conflict_ids = self.snapshot.conflict_ids()
         custom_cnt = sum(1 for it in self.snapshot.items if it["entry_type"] != "disabled" and not it.get("is_original"))
         orig_cnt = sum(1 for it in self.snapshot.items if it["entry_type"] != "disabled" and it.get("is_original"))
         total_cnt = sum(1 for it in self.snapshot.items if it["entry_type"] != "disabled")
 
         counts = {
             "all": total_cnt,
+            "conflicts": len(self._conflict_ids),
             "custom_all": custom_cnt,
             "originals_all": orig_cnt,
         }
@@ -1423,10 +1470,18 @@ class ShortcutsPages(PageGroup):
             cnt = counts.get(fid, 0)
             base = _(flabel)
             btn.set_label(f"{base} ({cnt})" if cnt > 0 else base)
+            if fid == "conflicts":
+                if cnt > 0:
+                    btn.add_css_class("sm-sc-pill-conflict")
+                else:
+                    btn.remove_css_class("sm-sc-pill-conflict")
 
     def _matches_filter_and_search(self, item: dict, query: str) -> bool:
         mode = self._filter_mode
-        if mode == "custom_all":
+        if mode == "conflicts":
+            if item["id"] not in self._conflict_ids:
+                return False
+        elif mode == "custom_all":
             if item["entry_type"] == "disabled" or item.get("is_original"):
                 return False
         elif mode == "originals_all":
@@ -1481,6 +1536,8 @@ class ShortcutsPages(PageGroup):
             empty = Adw.PreferencesGroup()
             if query:
                 msg = _("No shortcuts match “{0}”.").format(query)
+            elif self._filter_mode == "conflicts":
+                msg = _("No shortcut conflicts found.")
             elif self._filter_mode == "disabled":
                 msg = _("No disabled shortcuts.")
             else:
@@ -1538,6 +1595,8 @@ class ShortcutsPages(PageGroup):
             parts.append(_("replaces “{0}”").format(item["replaces"]))
         elif etype == "disabled":
             parts.append(_("disabled"))
+        if item["id"] in self._conflict_ids:
+            parts.append(_("conflict"))
         if item.get("summary"):
             parts.append(item["summary"])
 

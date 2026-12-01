@@ -292,6 +292,24 @@ class ScanTests(Sandbox):
         self.assertTrue(ac._is_running(procs, "", under="/usr/lib/firefox"))
         self.assertFalse(ac._is_running(procs, "/usr/bin/vlc"))
 
+    def test_running_processes_skips_other_uid_proc_dirs(self):
+        self.process(200, "/usr/bin/my-app", "/usr/bin/my-app")
+        self.process(201, "/usr/bin/other-user-app", "/usr/bin/other-user-app")
+        real_lstat = os.lstat
+
+        class FakeStat:
+            st_uid = os.getuid() + 1000
+
+        def fake_lstat(path):
+            if Path(path).name == "201":
+                return FakeStat()
+            return real_lstat(path)
+
+        with mock.patch.object(ac.os, "lstat", side_effect=fake_lstat):
+            procs = ac.running_processes()
+        self.assertIn("/usr/bin/my-app", procs["exes"])
+        self.assertNotIn("/usr/bin/other-user-app", procs["exes"])
+
     def test_icon_files_are_capped_and_links_refused(self):
         small = self.write(self.root / "icons/a.png", b"\x89PNG small")
         big = self.write(self.root / "icons/big.png", b"x" * (ac.MAX_ICON_BYTES + 1))

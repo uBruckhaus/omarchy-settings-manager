@@ -32,7 +32,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango, PangoC
 import theme_core  # noqa: E402
 from i18n import _, ngettext  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
-from ui_helpers import clear, escape, label, make_header_row, page_box, run_async, scrolled  # noqa: E402
+from ui_helpers import clear, escape, guard_text_fields, label, make_header_row, page_box, run_async, scrolled  # noqa: E402
 
 CARD_SIZE = (320, 180)          # decode size of a card's picture
 BIG_SIZE = (960, 540)           # decode size of the big preview
@@ -428,7 +428,10 @@ class ThemePages(PageGroup):
         self.selected = ""
         self.applying = ""
         self.mode = ""                      # "", "dark" or "light"
+        self.query = ""
+        self.only_favorites = False
         self.show_hidden = False
+        self.search: dict[str, Gtk.SearchEntry] = {}
         self.flip, self.auto_rotate, self.delay = True, True, 2.0
         self.big_slug = ""
         self.big_sources: list[str] = []
@@ -456,18 +459,38 @@ class ThemePages(PageGroup):
         for button, mode in ((self.all_btn, ""), (self.dark_btn, "dark"), (self.light_btn, "light")):
             button.connect("toggled", lambda b, m=mode: b.get_active() and self._set_mode(m))
             self.mode_box.append(button)
+        self.fav_btn = Gtk.ToggleButton(valign=Gtk.Align.CENTER, visible=False,
+                                        tooltip_text=_("Show only favourite themes"))
+        fav_box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+        fav_icon = Gtk.Image(icon_name="starred-symbolic", pixel_size=14)
+        fav_icon.add_css_class("sm-theme-star")
+        fav_box.append(fav_icon)
+        fav_box.append(Gtk.Label(label=_("Favorites")))
+        self.fav_btn.set_child(fav_box)
+        self.fav_btn.connect("toggled", lambda b: self._set_only_favorites(b.get_active()))
         self.hidden_btn = Gtk.ToggleButton(icon_name="view-reveal-symbolic", valign=Gtk.Align.CENTER, visible=False)
         self.hidden_btn.connect("toggled", lambda b: self._set_show_hidden(b.get_active()))
         self.more_btn = Gtk.Button(label=_("More in Theme Manager…"), valign=Gtk.Align.CENTER, visible=False,
                                    tooltip_text=_("Wallpapers, favourites, new themes and more"))
         self.more_btn.add_css_class("flat")
         self.more_btn.connect("clicked", lambda *_a: self._open_theme_manager())
-        header = make_header_row(_("Loading themes…"), lambda: self.refresh(key), (self.mode_box, self.hidden_btn))
+        header = make_header_row(_("Loading themes…"), lambda: self.refresh(key))
         self.status = header.get_first_child()
+
+        search_entry = Gtk.SearchEntry(placeholder_text=_("Search themes…"), hexpand=True)
+        search_entry.connect("search-changed", self._on_search_changed)
+        self.search[key] = search_entry
+        filter_bar = Gtk.Box(spacing=8)
+        filter_bar.append(search_entry)
+        filter_bar.append(self.mode_box)
+        filter_bar.append(self.fav_btn)
+        filter_bar.append(self.hidden_btn)
+        guard_text_fields(filter_bar, self.app)
 
         top = page_box()
         top.set_margin_bottom(6)
         top.append(header)
+        top.append(filter_bar)
         self.big_bin = self._build_big()
         self.big_bin.set_visible(False)
         top.append(self.big_bin)
@@ -652,6 +675,10 @@ class ThemePages(PageGroup):
         self.mode_box.set_visible(len(modes) > 1)
         if len(modes) <= 1 and self.mode:
             self.all_btn.set_active(True)
+        favorites = sum(1 for t in themes if t.get("favorite"))
+        self.fav_btn.set_visible(favorites > 0)
+        if favorites == 0 and self.only_favorites:
+            self.fav_btn.set_active(False)
         hidden = sum(1 for t in themes if t.get("hidden"))
         self.hidden_btn.set_visible(hidden > 0)
         self.hidden_btn.set_tooltip_text(ngettext("Show the {0} theme hidden in Theme Manager",
@@ -691,15 +718,34 @@ class ThemePages(PageGroup):
     def _visible(self, theme: dict) -> bool:
         if theme.get("hidden") and not self.show_hidden:
             return False
-        return not self.mode or theme.get("mode") == self.mode
+        if self.only_favorites and not theme.get("favorite"):
+            return False
+        if self.mode and theme.get("mode") != self.mode:
+            return False
+        if self.query:
+            hay = f"{theme.get('name', '')} {theme.get('slug', '')}".casefold()
+            if not all(tok in hay for tok in self.query.split()):
+                return False
+        return True
 
     def _visible_child(self, child) -> bool:
         theme = self.themes.get(getattr(child, "slug", ""))
         return bool(theme) and self._visible(theme)
 
+    def _on_search_changed(self, entry: Gtk.SearchEntry):
+        q = entry.get_text().strip().casefold()
+        if q != self.query:
+            self.query = q
+            self._refilter()
+
     def _set_mode(self, mode: str):
         if mode != self.mode:
             self.mode = mode
+            self._refilter()
+
+    def _set_only_favorites(self, on: bool):
+        if on != self.only_favorites:
+            self.only_favorites = on
             self._refilter()
 
     def _set_show_hidden(self, on: bool):
@@ -734,7 +780,12 @@ class ThemePages(PageGroup):
         if not empty:
             return
         hidden = sum(1 for t in self.themes.values() if t.get("hidden") and (not self.mode or t["mode"] == self.mode))
-        text = {"dark": _("No dark themes shown."), "light": _("No light themes shown.")}.get(self.mode, _("No themes shown."))
+        if self.query:
+            text = _("No themes match “{0}”.").format(self.query)
+        elif self.only_favorites:
+            text = _("No favourite themes shown.")
+        else:
+            text = {"dark": _("No dark themes shown."), "light": _("No light themes shown.")}.get(self.mode, _("No themes shown."))
         if hidden and not self.show_hidden:
             text += " " + ngettext("{0} is hidden in Theme Manager; the eye button shows it.",
                                    "{0} are hidden in Theme Manager; the eye button shows them.", hidden).format(hidden)

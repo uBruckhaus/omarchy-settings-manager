@@ -45,5 +45,10 @@
  "\u0004{0} wallpaper (‹ › on the picture)": [
   "{0} achtergrond (‹ › op de afbeelding)",
   "{0} achtergronden (‹ › op de afbeelding)"
- ]
+ ],
+ "Favorites": "Favorieten",
+ "Show only favourite themes": "Alleen favoriete thema's tonen",
+ "Search themes…": "Thema's zoeken…",
+ "No themes match “{0}”.": "Geen thema's gevonden voor ‘{0}’.",
+ "No favourite themes shown.": "Geen favoriete thema's weergegeven."
 }

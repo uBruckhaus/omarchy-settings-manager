@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 import i18n  # noqa: E402
 import settings_manager as sm  # noqa: E402
+import theme  # noqa: E402
 
 PLACEHOLDER_RE = re.compile(r"\{[0-9]+\}")
 
@@ -203,6 +204,71 @@ class PluginsSectionTests(unittest.TestCase):
             fake._plugins_found = found
             self.assertEqual(fake.page_hidden("plugins"), not visible, (show, found))
             self.assertEqual("plugins" in fake.sidebar_pages(), visible, (show, found))
+
+
+class VersionWindowSearchAndThemeTests(unittest.TestCase):
+    def test_version_matches_manifest(self):
+        manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(sm.VERSION, manifest["version"])
+
+    def test_window_size_normalization_and_persistence(self):
+        import tempfile
+        from unittest import mock
+        self.assertIsNone(sm.normalize_window_size(None))
+        self.assertIsNone(sm.normalize_window_size([1000]))
+        self.assertIsNone(sm.normalize_window_size([True, 800]))
+        self.assertIsNone(sm.normalize_window_size(["1080", "780"]))
+        self.assertEqual(sm.normalize_window_size([1200, 820]), (1200, 820))
+        self.assertEqual(sm.normalize_window_size([200, 200]), sm.WINDOW_MIN_SIZE)
+        self.assertEqual(sm.normalize_window_size([9999, 9999]), sm.WINDOW_MAX_SIZE)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / "settings.json"
+            with mock.patch.object(sm, "SETTINGS_FILE", settings_path):
+                self.assertIsNone(sm.load_settings()["window_size"])
+                sm.save_setting("window_size", [1240, 860])
+                self.assertEqual(sm.load_settings()["window_size"], (1240, 860))
+
+    def test_quick_search_indexes_all_pages_and_keywords(self):
+        self.assertEqual(set(sm.PAGE_SEARCH_META), set(sm.PAGE_KEYS))
+        all_keys = list(sm.PAGE_KEYS)
+        self.assertEqual(len(sm.search_pages("", all_keys)), len(all_keys))
+        self.assertEqual(sm.search_pages("DNS", all_keys)[0]["key"], "optimize")
+        self.assertEqual(sm.search_pages("BBR", all_keys)[0]["key"], "optimize")
+        self.assertEqual(sm.search_pages("HDR", all_keys)[0]["key"], "displays")
+        self.assertEqual(sm.search_pages("wallpapers", all_keys)[0]["key"], "theme")
+        self.assertEqual(sm.search_pages("shortcuts", all_keys)[0]["key"], "shortcuts")
+        self.assertEqual(sm.search_pages("voice", all_keys)[0]["key"], "voice")
+        # Hidden pages are excluded when not in visible_keys
+        visible_no_plugins = [k for k in all_keys if k != "plugins"]
+        self.assertNotIn("plugins", [h["key"] for h in sm.search_pages("plugins", visible_no_plugins)])
+
+    def test_theme_wcag_on_color_and_light_theme_contrast(self):
+        self.assertEqual(theme._on_color("#ffffff"), "#111116")
+        self.assertEqual(theme._on_color("#f9e2af"), "#111116")
+        self.assertEqual(theme._on_color("#000000"), "#ffffff")
+        self.assertEqual(theme._on_color("#1e66f5"), "#ffffff")
+
+        light_palette = {
+            "background": "#eff1f5",
+            "foreground": "#4c4f69",
+            "accent": "#1e66f5",
+            "selection": "#ccd0da",
+            "muted": "#888894",
+            "red": "#f04452",
+            "yellow": "#f9e2af",
+            "green": "#a6e3a1",
+        }
+        eff = theme.effective_colors(light_palette)
+        for key in ("green", "yellow", "red", "muted"):
+            self.assertGreaterEqual(
+                theme._contrast_ratio(eff[key], light_palette["background"]),
+                4.5,
+                f"Light theme {key}={eff[key]} failed 4.5:1 contrast",
+            )
+        rendered_css = theme.css(light_palette)
+        self.assertIn("--accent-fg-color: #ffffff;", rendered_css)
+        self.assertIn("--warning-fg-color: #ffffff;", rendered_css)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.settings-manager",
   "name": "Settings Manager",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
   "description": "Manage your Omarchy desktop settings, bar layout, shortcuts and shell plugins in one window, styled like Maprisma Settings: Apps, Maprisma Apps, Plugins, Network, Bluetooth, Appearance, Theme, Presets, drag-and-drop Bar with Icon Picker, Displays, Sound, Notifications, AI, Voice, Power, Optimize, Input, Shortcuts (grouped bindings, live key capture & app/plugin picker), Applications, Time & Language and About. Admin steps only on click.",

@@ -119,5 +119,18 @@
   "{0} — your binding “{1}”; click to rebind": "{0} — votre raccourci « {1} » ; cliquer pour réattribuer",
   "“{0}” works again.": "« {0} » fonctionne à nouveau.",
   "✓ Free.": "✓ Libre.",
-  "✓ Tested — ran “{0}”.": "✓ Testé — « {0} » exécuté."
+  "✓ Tested — ran “{0}”.": "✓ Testé — « {0} » exécuté.",
+  "Conflicts": "Conflits",
+  "conflict": "conflit",
+  "No shortcut conflicts found.": "Aucun conflit de raccourcis trouvé.",
+  "Copy cheat sheet": "Copier l'aide-mémoire",
+  "Copy active shortcuts as a Markdown table": "Copier les raccourcis actifs en tableau Markdown",
+  "Hyprland & Omarchy Shortcuts": "Raccourcis Hyprland & Omarchy",
+  "Shortcut": "Raccourci",
+  "No active shortcuts to copy.": "Aucun raccourci actif à copier.",
+  "Could not copy to clipboard.": "Impossible de copier dans le presse-papiers.",
+  "\u0004Copied {0} shortcut as Markdown.": [
+    "{0} raccourci copié en Markdown.",
+    "{0} raccourcis copiés en Markdown."
+  ]
 }

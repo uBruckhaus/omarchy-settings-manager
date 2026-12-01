@@ -182,27 +182,84 @@ _EDITABLE_KEY_RE = re.compile(r"\A(?:code:\d{1,3}|[A-Za-z0-9_]{1,32})\Z")
 _ID_RE = re.compile(r"\A[A-Za-z0-9_.-]{1,64}\Z")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
-# Parsing Lua binding files (Omarchy 4.0–4.6).
+# Parsing Lua binding files (Omarchy 4.0–4.6 & plain Hyprland Lua).
+# `o.bind("KEYS", "Description", action)` (Omarchy) and `hl.bind("KEYS", action, { description = … })`
+# (plain Hyprland Lua): the quoted description/nil in second place is optional.
 _BIND_RE = re.compile(
-    r'\b(o\.(?:re)?bind(?:_toggle|_hold)?|hl\.bind)\(\s*"([^"]+)"\s*,\s*(?:"([^"]*)"|nil)\s*,\s*(.*)'
+    r'\b(o\.(?:re)?bind(?:_toggle|_hold)?|hl\.bind)\(\s*"([^"]+)"\s*,\s*(?:(?:"([^"]*)"|nil)\s*,\s*)?(.*)'
 )
 _BIND_CONCAT_RE = re.compile(
     r'\b(o\.(?:re)?bind(?:_toggle)?)\(\s*"([^"]+)"\s*\.\.\s*([A-Za-z0-9_.(""\')]+)\s*,\s*"([^"]*)"\s*,\s*(.*)'
 )
 _UNBIND_RE = re.compile(r'\bhl\.unbind\(\s*"([^"]+)"\s*\)')
 
+# Strict argument grammar for safe Omarchy / Hyprland Lua expressions:
+# ONLY empty args, primitive literals (double-quoted strings without control chars or
+# unescaped quotes/backslashes, numbers, booleans), or a single flat `{ key = prim, ... }` table.
+_LUA_STR = r'"(?:\\["\\]|[^"\\\x00-\x1f\x7f]){0,200}"'
+_LUA_NUM = r'-?\d{1,6}(?:\.\d{1,4})?'
+_LUA_BOOL = r'(?:true|false)'
+_LUA_PRIM = rf'(?:{_LUA_STR}|{_LUA_NUM}|{_LUA_BOOL})'
+_LUA_IDENT = r'[A-Za-z_][A-Za-z0-9_]{0,31}'
+_LUA_FLAT_TABLE = (
+    rf'\{{\s*(?:{_LUA_IDENT}\s*=\s*{_LUA_PRIM}'
+    rf'(?:\s*,\s*{_LUA_IDENT}\s*=\s*{_LUA_PRIM}){{0,11}}\s*,?)?\s*\}}'
+)
+_LUA_CALL_ARGS = rf'\s*(?:{_LUA_FLAT_TABLE}|{_LUA_PRIM}(?:\s*,\s*{_LUA_PRIM}){{0,7}})?\s*'
+
 # Safe Omarchy / Hyprland Lua expression allowlist for rebinding built-ins.
 _SAFE_OMARCHY_EXPRS = (
-    re.compile(r'\Ahl\.dsp\.[A-Za-z0-9_.]{1,64}\([^;\r\n]{0,200}\)\Z'),
-    re.compile(r'\Ao\.workspaces\.[A-Za-z0-9_]{1,40}\([^;\r\n]{0,120}\)\Z'),
+    re.compile(
+        rf'\Ahl\.dsp\.[A-Za-z_][A-Za-z0-9_]{{0,31}}(?:\.[A-Za-z_][A-Za-z0-9_]{{0,31}}){{0,3}}'
+        rf'\({_LUA_CALL_ARGS}\)\Z'
+    ),
+    re.compile(rf'\Ao\.workspaces\.[A-Za-z_][A-Za-z0-9_]{{0,39}}\({_LUA_CALL_ARGS}\)\Z'),
     re.compile(r'\Ao\.launch_terminal\(\)\Z'),
     re.compile(r'\Ao\.universal_paste\Z'),
     re.compile(
         r'\A\{\s*(?:omarchy|menu|panel|ipc|audio|brightness|panel_at|tui|webapp|launch)\s*='
-        r'\s*"[^"\\\r\n]{1,300}"(?:\s*,\s*focus\s*=\s*(?:true|false|"[^"\\\r\n]{1,120}"))?\s*\}\Z'
+        r'\s*"[^"\\\x00-\x1f\x7f]{1,300}"(?:\s*,\s*focus\s*=\s*(?:true|false|"[^"\\\x00-\x1f\x7f]{1,120}"))?\s*\}\Z'
     ),
 )
-_FORBIDDEN_EXPR_TOKENS = ("os.", "io.", "dofile", "loadfile", "load(", "require", ";", "\n", "\r", "--")
+_FORBIDDEN_EXPR_TOKENS = (
+    "os.", "io.", "dofile", "loadfile", "load(", "require",
+    "..", "[", "]", ";", "\n", "\r", "--",
+)
+_FORBIDDEN_EXPR_WORDS_RE = re.compile(
+    r"\b(?:_g|debug|function|loadstring|pcall|xpcall|rawget|rawset|getfenv|setfenv)\b",
+    re.IGNORECASE,
+)
+
+# Readable names for media keys & direction/dispatcher fallbacks (Maprisma Settings v0.12.1 parity).
+_DIR_WORDS = {
+    "l": "left", "left": "left",
+    "r": "right", "right": "right",
+    "u": "above", "up": "above",
+    "d": "below", "down": "below",
+}
+_XF86_LABELS = {
+    "XF86AUDIORAISEVOLUME": "Volume up",
+    "XF86AUDIOLOWERVOLUME": "Volume down",
+    "XF86AUDIOMUTE": "Mute audio",
+    "XF86AUDIOMICMUTE": "Mute microphone",
+    "XF86AUDIOPLAY": "Play/pause media",
+    "XF86AUDIOPAUSE": "Play/pause media",
+    "XF86AUDIONEXT": "Next track",
+    "XF86AUDIOPREV": "Previous track",
+    "XF86AUDIOSTOP": "Stop media",
+    "XF86MONBRIGHTNESSUP": "Brightness up",
+    "XF86MONBRIGHTNESSDOWN": "Brightness down",
+    "XF86KBDBRIGHTNESSUP": "Keyboard brightness up",
+    "XF86KBDBRIGHTNESSDOWN": "Keyboard brightness down",
+    "XF86KBDLIGHTONOFF": "Toggle keyboard light",
+    "XF86CALCULATOR": "Calculator",
+    "XF86DISPLAY": "Display",
+    "XF86POWEROFF": "Power off",
+    "XF86EJECT": "Eject",
+    "XF86TOUCHPADTOGGLE": "Toggle touchpad",
+    "XF86TOUCHPADON": "Enable touchpad",
+    "XF86TOUCHPADOFF": "Disable touchpad",
+}
 
 # Fallback keycode labels when xkbcli is unavailable.
 _FALLBACK_KEYCODES = {
@@ -563,19 +620,19 @@ def _extract_action_from_lua(func_name: str, action_expr: str) -> tuple[str, str
     quoted = _unquote_lua(expr)
     if quoted is not None:
         return "command", quoted, quoted
-    if is_safe_omarchy_expr(expr):
-        return "omarchy_expr", expr, summarize_action("omarchy_expr", expr)
     if expr.startswith("hl.dsp.exec_cmd("):
         inner = _unquote_lua(expr[len("hl.dsp.exec_cmd("):-1]) if expr.endswith(")") else None
         if inner:
             return "command", inner, inner
+    if is_safe_omarchy_expr(expr):
+        return "omarchy_expr", expr, summarize_action("omarchy_expr", expr)
     # Non-portable local closure (e.g. clipboard.lua send_shortcut_once)
     return "builtin", expr, ""
 
 
 def _strip_quoted_strings(text: str) -> str:
     """Replace double-quoted string literals with empty quotes so token checks ignore CLI flags like --private."""
-    return re.sub(r'"(?:\\.|[^"\\])*"', '""', text)
+    return re.sub(r'"(?:\\["\\]|[^"\\\x00-\x1f\x7f])*"', '""', text)
 
 
 def is_safe_omarchy_expr(expr: object) -> bool:
@@ -584,12 +641,178 @@ def is_safe_omarchy_expr(expr: object) -> bool:
     text = expr.strip()
     if not text or len(text) > 360:
         return False
-    if "\n" in text or "\r" in text or "\x00" in text:
+    if _CTRL_RE.search(text):
         return False
-    unquoted = _strip_quoted_strings(text).casefold()
-    if any(tok in unquoted for tok in _FORBIDDEN_EXPR_TOKENS):
+    unquoted = _strip_quoted_strings(text)
+    unquoted_cf = unquoted.casefold()
+    if any(tok in unquoted_cf for tok in _FORBIDDEN_EXPR_TOKENS):
+        return False
+    if _FORBIDDEN_EXPR_WORDS_RE.search(unquoted_cf):
+        return False
+    # Reject unbalanced or nested parentheses outside string literals.
+    open_p = unquoted.count("(")
+    close_p = unquoted.count(")")
+    if open_p != close_p or open_p > 1:
+        return False
+    if open_p == 1 and unquoted.index("(") > unquoted.index(")"):
         return False
     return any(rx.fullmatch(text) for rx in _SAFE_OMARCHY_EXPRS)
+
+
+def _humanize_ident(name: str) -> str:
+    cleaned = re.sub(r"[._-]+", " ", str(name or "").strip())
+    cleaned = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return ""
+    return cleaned[0].upper() + cleaned[1:]
+
+
+def describe_dispatch(expr: str) -> str:
+    """Return a readable fallback description for a common `hl.dsp.*(...)` expression."""
+    e = str(expr or "").strip()
+    m = re.match(r"^hl\.dsp\.([\w.]+)\(", e)
+    if not m:
+        return ""
+    fn = m.group(1)
+
+    def _arg(name: str) -> str | None:
+        am = re.search(rf'\b{re.escape(name)}\s*=\s*(?:"([^"]*)"|(-?[\w.+:-]+))', e)
+        return (am.group(1) if am.group(1) is not None else am.group(2)) if am else None
+
+    dir_word = _DIR_WORDS.get((_arg("direction") or "").casefold())
+    ws = _arg("workspace")
+    mon = _arg("monitor")
+
+    def _ws_name(w: str) -> str:
+        if w in ("+1", "m+1", "e+1"):
+            return "next workspace"
+        if w in ("-1", "m-1", "e-1"):
+            return "previous workspace"
+        if w in ("previous", "previous_per_monitor"):
+            return "former workspace"
+        if w == "+10":
+            return "next workspace group"
+        if w == "-10":
+            return "previous workspace group"
+        if w == "e+0":
+            return "current workspace"
+        return "special workspace" if w.startswith("special") else f"workspace {w}"
+
+    def _mon_name(v: str) -> str:
+        dw = _DIR_WORDS.get(v.casefold())
+        if dw:
+            return f"monitor {dw}"
+        if v == "+1":
+            return "next monitor"
+        if v == "-1":
+            return "previous monitor"
+        return f"monitor {v}"
+
+    if fn == "focus":
+        if dir_word:
+            return f"Focus on {dir_word} window"
+        if ws:
+            return f"Go to {_ws_name(ws)}"
+        if mon:
+            return f"Focus {_mon_name(mon)}"
+    elif fn == "window.move":
+        if dir_word:
+            return f"Move window {dir_word}"
+        if ws:
+            return f"Move window to {_ws_name(ws)}"
+        if mon:
+            return f"Move window to {_mon_name(mon)}"
+        into = _DIR_WORDS.get((_arg("into_group") or "").casefold())
+        if into:
+            return f"Move window into group {into}"
+        if _arg("out_of_group") is not None:
+            return "Move window out of group"
+    elif fn == "window.swap":
+        if dir_word:
+            return f"Swap window {dir_word}"
+    elif fn == "workspace.move":
+        if mon:
+            return f"Move workspace to {_mon_name(mon)}"
+    elif fn == "window.resize":
+        rx, ry = _arg("x"), _arg("y")
+        try:
+            x, y = (int(rx) if rx is not None else None), (int(ry) if ry is not None else None)
+        except ValueError:
+            x, y = None, None
+        if x is not None and y is not None:
+            if x != 0:
+                return f"{'Shrink' if x < 0 else 'Expand'} window width by {abs(x)} px"
+            if y != 0:
+                return f"{'Shrink' if y < 0 else 'Expand'} window height by {abs(y)} px"
+        return "Resize window"
+    elif fn == "group.active":
+        idx = _arg("index")
+        if idx:
+            return f"Switch to group window {idx}"
+    elif fn == "group.next":
+        return "Next window in the group"
+    elif fn == "group.prev":
+        return "Previous window in the group"
+    elif fn == "group.toggle":
+        return "Toggle window group"
+    elif fn == "window.close":
+        return "Close window"
+    elif fn == "window.pseudo":
+        return "Pseudo window"
+    elif fn == "window.pin":
+        return "Pin window"
+    elif fn == "window.center":
+        return "Center window"
+    elif fn == "window.float":
+        return "Toggle window floating/tiling"
+    elif fn == "window.drag":
+        return "Move window with the mouse"
+    elif fn == "window.fullscreen":
+        return "Full width" if _arg("mode") == "maximized" else "Full screen"
+    elif fn == "window.fullscreen_state":
+        return "Fake full screen"
+    elif fn == "workspace.toggle_special":
+        nm = _arg("name")
+        if not nm:
+            sm = re.search(r'toggle_special\(\s*"([^"]+)"', e)
+            nm = sm.group(1) if sm else "scratchpad"
+        return f"Toggle {nm} workspace"
+    elif fn == "layout":
+        return "Toggle window split" if "togglesplit" in e else "Change layout"
+    elif fn == "send_shortcut":
+        return "Send a key to the window"
+    elif fn == "global":
+        gm = re.search(r'global\(\s*"([^"]+)"', e)
+        if gm:
+            g = gm.group(1)
+            return _humanize_ident(g.rsplit(":", 1)[-1] if ":" in g else g)
+    return ""
+
+
+def live_dispatcher_label(dispatcher: str, arg: str = "") -> str:
+    """Readable fallback label for a live `hyprctl binds` entry without a description."""
+    dsp = str(dispatcher or "").strip()
+    a = str(arg or "").strip()
+    m = re.match(r"^HL\.Dispatcher\(([\w.]+)\)$", dsp)
+    if m:
+        inner = m.group(1)
+        if inner == "exec_cmd":
+            return a if (a and not a.isdigit()) else "Run command"
+        return describe_dispatch(f"hl.dsp.{inner}()") or _humanize_ident(inner)
+    if dsp.startswith("function"):
+        return "Lua function"
+    if dsp == "exec" and a:
+        return a[:100]
+    if dsp == "killactive":
+        return "Close window"
+    if dsp == "togglefloating":
+        return "Toggle window floating/tiling"
+    if dsp == "fullscreen":
+        return "Full screen"
+    if not dsp or dsp == "__lua":
+        return ""
+    return f"{_humanize_ident(dsp)} {a}".strip() if a else _humanize_ident(dsp)
 
 
 def summarize_action(kind: str, value: str) -> str:
@@ -676,7 +899,16 @@ def _parse_lua_text(text: str, filename: str, *, expand_omarchy_loops: bool = Fa
             if not desc:
                 dm = re.search(r'description\s*=\s*"([^"]*)"', code)
                 desc = dm.group(1) if dm else ""
+            # The key-up half of a hold bind (`{ release = true }` on keys bound just before) is the same shortcut.
+            if opts_expr and re.search(r"\brelease\s*=\s*true\b", opts_expr):
+                cid = combo_id(combo)
+                if any(combo_id(b["combo"]) == cid for b in binds):
+                    continue
             kind, val, summary = _extract_action_from_lua(func_name, action_expr)
+            if not desc and action_expr:
+                desc = describe_dispatch(action_expr)
+            if not desc:
+                desc = _XF86_LABELS.get(combo["key"].upper(), "")
             unbinds.discard(combo_id(combo))
             binds.append({
                 "combo": combo,
@@ -883,9 +1115,11 @@ def parse_live_binds(text: str) -> list[dict]:
         desc = fields.get("description", "").strip()
         dispatcher = fields.get("dispatcher", "").strip()
         arg = fields.get("arg", "").strip()
-        # Skip internal unnamed Lua hooks (like selection layer bindings or lid switches)
-        if not desc and (dispatcher == "__lua" or dispatcher.startswith("HL.Dispatcher") or dispatcher.startswith("function:")):
-            continue
+        # Skip internal unnamed Lua hooks (like selection layer bindings or lid switches),
+        # while keeping unnamed HL.Dispatcher(...) and XF86* media binds so they get readable labels.
+        if not desc and (dispatcher == "__lua" or dispatcher.startswith("function:")):
+            if combo["key"].upper() not in _XF86_LABELS:
+                continue
         binds.append({
             "combo": combo,
             "mask": mask,
@@ -1270,9 +1504,17 @@ class ShortcutSnapshot:
         seen_live: set[tuple] = set()
         source_stream: list[dict] = []
         if self.live_ok and self.live_binds:
+            # A key-release bind next to a press bind on the same keys (hold-to-talk) is one shortcut.
+            press_chords = {
+                combo_id(lb["combo"])
+                for lb in self.live_binds
+                if "release" not in str(lb.get("flags") or "")
+            }
             for lb in self.live_binds:
                 combo = lb["combo"]
                 cid = combo_id(combo)
+                if "release" in str(lb.get("flags") or "") and cid in press_chords:
+                    continue
                 if cid in managed_chords or cid in disabled_chords:
                     continue
                 if lb["description"].startswith("Settings Manager, then:"):
@@ -1310,7 +1552,18 @@ class ShortcutSnapshot:
                     file_name = ""
                     raw_combo = combo
 
-                desc = lb["description"] or (src["description"] if src else "") or summary or combo_label(combo, self.keycode_map)
+                xf86_desc = _XF86_LABELS.get(combo["key"].upper(), "")
+                dsp_desc = live_dispatcher_label(lb.get("dispatcher", ""), lb.get("arg", ""))
+                expr_desc = describe_dispatch(action_value) if action_kind == "omarchy_expr" else ""
+                desc = (
+                    lb["description"]
+                    or (src["description"] if src else "")
+                    or expr_desc
+                    or xf86_desc
+                    or summary
+                    or dsp_desc
+                    or combo_label(combo, self.keycode_map)
+                )
                 can_rebind = action_kind in ("command", "launch", "omarchy_expr") and bool(action_value) and not is_mouse_combo(raw_combo)
                 source_stream.append({
                     "id": f"ext:{modmask(raw_combo)}:{raw_combo['key'].casefold()}:{len(source_stream)}",
@@ -1440,6 +1693,69 @@ class ShortcutSnapshot:
                 _natural_key(combo_label(x["combo"], self.keycode_map)),
             ))
         return groups
+
+    def conflict_ids(self) -> set[str]:
+        """Return IDs of active shortcuts that share a key chord (or single-step vs two-step leader)."""
+        active = [it for it in self.items if it.get("entry_type") != "disabled"]
+        by_cid: dict[tuple, list[str]] = {}
+        singles_by_cid: dict[tuple, list[str]] = {}
+        for it in active:
+            cid = combo_id(it["combo"])
+            by_cid.setdefault(cid, []).append(it["id"])
+            if not it["combo"].get("then"):
+                singles_by_cid.setdefault(cid, []).append(it["id"])
+        conflicts: set[str] = set()
+        for ids in by_cid.values():
+            if len(ids) > 1:
+                conflicts.update(ids)
+        for it in active:
+            if it["combo"].get("then"):
+                lead_cid = combo_id(leader(it["combo"]))
+                if lead_cid in singles_by_cid:
+                    conflicts.add(it["id"])
+                    conflicts.update(singles_by_cid[lead_cid])
+        return conflicts
+
+
+def _md_cell(text: object) -> str:
+    cleaned = _CTRL_RE.sub(" ", str(text or ""))
+    return " ".join(cleaned.split()).replace("|", r"\|")
+
+
+def format_markdown_cheatsheet(
+    snapshot: ShortcutSnapshot,
+    category_titles: dict[str, str] | None = None,
+    *,
+    title: str = "Hyprland & Omarchy Shortcuts",
+    headers: tuple[str, str, str] = ("Shortcut", "Action", "Source"),
+) -> str:
+    """Format active shortcuts grouped by category as a clean Markdown cheat sheet."""
+    grouped = snapshot.grouped()
+    kmap = snapshot.keycode_map
+    lines: list[str] = [f"# {_md_cell(title)}", ""]
+    h_key, h_act, h_src = (_md_cell(h) for h in headers)
+    any_rows = False
+    for cat in CATEGORIES:
+        if cat == "disabled":
+            continue
+        items = [it for it in grouped.get(cat, []) if it.get("entry_type") != "disabled"]
+        if not items:
+            continue
+        any_rows = True
+        heading = (category_titles or {}).get(cat) or _humanize_ident(cat)
+        lines.append(f"## {_md_cell(heading)}")
+        lines.append("")
+        lines.append(f"| {h_key} | {h_act} | {h_src} |")
+        lines.append("| --- | --- | --- |")
+        for it in items:
+            key_lbl = _md_cell(combo_label(it["combo"], kmap)).replace("`", "'")
+            desc = _md_cell(it.get("description") or it.get("summary") or "")
+            src = _md_cell(it.get("source_label") or "")
+            lines.append(f"| `{key_lbl}` | {desc} | {src} |")
+        lines.append("")
+    if not any_rows:
+        return ""
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def _natural_key(text: str) -> list:
@@ -2012,6 +2328,7 @@ def save_and_apply(state: dict, *, reload_hypr: bool = True) -> tuple[bool, str]
             raise OSError(hook_msg)
         core.write_private_json(STATE_FILE, clean)
     except OSError as exc:
+        _rollback(lua_path, old_lua_text, old_state_text)
         return False, str(exc)
 
     if not reload_hypr:
@@ -2031,6 +2348,39 @@ def save_and_apply(state: dict, *, reload_hypr: bool = True) -> tuple[bool, str]
     return True, "Applied and reloaded Hyprland"
 
 
+def _safe_unlink_regular(path: Path) -> None:
+    """Unlink ``path`` via ``dir_fd`` only after verifying it is a user-owned regular file (no symlink)."""
+    dir_fd = -1
+    try:
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        dir_st = os.fstat(dir_fd)
+        if dir_st.st_uid != os.getuid():
+            return
+        try:
+            file_fd = os.open(
+                path.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                dir_fd=dir_fd,
+            )
+        except OSError:
+            return
+        try:
+            file_st = os.fstat(file_fd)
+            if not stat.S_ISREG(file_st.st_mode) or file_st.st_uid != os.getuid():
+                return
+        finally:
+            os.close(file_fd)
+        os.unlink(path.name, dir_fd=dir_fd)
+    except OSError:
+        pass
+    finally:
+        if dir_fd >= 0:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+
 def _rollback(lua_path: Path, old_lua: str | None, old_state: str | None) -> None:
     try:
         if old_lua is None:
@@ -2041,8 +2391,7 @@ def _rollback(lua_path: Path, old_lua: str | None, old_state: str | None) -> Non
         pass
     try:
         if old_state is None:
-            if not STATE_FILE.is_symlink():
-                STATE_FILE.unlink(missing_ok=True)
+            _safe_unlink_regular(STATE_FILE)
         else:
             hypr_core._atomic_write_text(STATE_FILE, old_state, mode=0o600)
     except OSError:

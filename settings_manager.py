@@ -68,7 +68,20 @@ from ui_helpers import (  # noqa: E402, F401
 )
 
 APP_ID = "org.omarchy.settingsmanager"
-VERSION = "1.2.0"
+
+
+def _load_version() -> str:
+    try:
+        data = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
+        ver = data.get("version")
+        if isinstance(ver, str) and ver.strip():
+            return ver.strip()
+    except (OSError, ValueError):
+        pass
+    return "1.4.0"
+
+
+VERSION = _load_version()
 CONFIG_DIR = Path.home() / ".config/omarchy/settings-manager"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 i18n.SETTINGS_FILE = SETTINGS_FILE
@@ -132,14 +145,155 @@ def other_plugins_installed() -> bool:
 
 DEFAULT_SIDEBAR_ORDER = [*(key for key, _t, _i in PAGES if key != "settings"), SEPARATOR, "settings"]
 
+PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
+    "system_apps": (
+        N_("Packages, AUR, Flatpak, AppImages, web apps, updates, uninstall"),
+        ("pacman", "aur", "yay", "paru", "flatpak", "appimage", "webapp", "tui", "install", "remove"),
+    ),
+    "apps": (
+        N_("Maprisma apps, releases, updates, install"),
+        ("maprisma", "appimage", "github", "release"),
+    ),
+    "plugins": (
+        N_("Omarchy shell plugins, bar widgets, services, updates"),
+        ("plugin", "plugins", "widget", "marketplace", "git"),
+    ),
+    "network": (
+        N_("Wi-Fi, Ethernet, VPN, LAN devices, traffic monitor"),
+        ("wifi", "wi-fi", "wlan", "ethernet", "vpn", "lan", "ip", "sockets", "nmcli", "iwd"),
+    ),
+    "bluetooth": (
+        N_("Bluetooth adapter, scan, pair, connect, headphones"),
+        ("bt", "bluetooth", "pair", "headphones", "audio", "devices"),
+    ),
+    "appearance": (
+        N_("Hyprland animations, window & workspace styles, theme"),
+        ("animations", "popin", "slide", "fade", "look", "theme", "hyprland"),
+    ),
+    "theme": (
+        N_("Themes, wallpapers, dark & light mode, colors, favorites"),
+        ("theme", "themes", "wallpaper", "wallpapers", "dark", "light", "colors", "favorites", "favourites"),
+    ),
+    "presets": (
+        N_("Workspace presets, window limits, tiling layouts, app presets"),
+        ("presets", "tile", "tiling", "layout", "workspace", "split", "autostart"),
+    ),
+    "bar": (
+        N_("Top bar layout, tray, drag-and-drop widgets, icon picker"),
+        ("bar", "tray", "clock", "icon", "icons", "svg", "iconify", "panel"),
+    ),
+    "displays": (
+        N_("Monitors, resolution, refresh rate, HDR, VRR, scale, mirror"),
+        ("display", "displays", "monitor", "monitors", "hdr", "vrr", "hz", "scale", "resolution", "orientation"),
+    ),
+    "sound": (
+        N_("Audio output & input devices, volume, mute, microphone, apps"),
+        ("sound", "audio", "pipewire", "pulseaudio", "volume", "mute", "mic", "microphone", "speakers", "amplification"),
+    ),
+    "notifications": (
+        N_("Do not disturb, history, crash alerts, reminders"),
+        ("notifications", "dnd", "silencing", "crash", "reminders", "history"),
+    ),
+    "ai": (
+        N_("Maprisma AI helper, web search, local & coding agents"),
+        ("ai", "llm", "agent", "agents", "claude", "codex", "gemini", "search"),
+    ),
+    "voice": (
+        N_("Dictation, Superwhisper, Voxtype, speech to text, microphone"),
+        ("voice", "dictation", "superwhisper", "voxtype", "speech", "stt", "whisper"),
+    ),
+    "power": (
+        N_("Power profiles, screensaver, lock screen, stay awake, idle"),
+        ("power", "battery", "performance", "balanced", "screensaver", "lock", "idle", "awake"),
+    ),
+    "optimize": (
+        N_("DNS, TCP BBR, pacman mirrors, Wi-Fi power saving, BlueZ"),
+        ("optimize", "dns", "bbr", "tcp", "cloudflare", "google", "dhcp", "mirrors", "pacman", "bluez", "latency"),
+    ),
+    "input": (
+        N_("Keyboard layout, Caps Lock, Compose, mouse, touchpad, scroll"),
+        ("input", "keyboard", "layout", "caps", "compose", "mouse", "touchpad", "scroll", "sensitivity", "tap"),
+    ),
+    "shortcuts": (
+        N_("Keybindings, hotkeys, custom commands, conflicts, cheat sheet"),
+        ("shortcuts", "keybindings", "hotkeys", "keys", "submap", "conflicts", "markdown"),
+    ),
+    "applications": (
+        N_("Default browser, files, mail, media, text & autostart apps"),
+        ("applications", "default", "browser", "files", "mail", "editor", "mime", "xdg", "autostart"),
+    ),
+    "time": (
+        N_("Date & time, NTP, time zone, system language, regional formats"),
+        ("time", "timezone", "ntp", "clock", "date", "locale", "language", "formats"),
+    ),
+    "about": (
+        N_("Hardware, OS, kernel, Omarchy version, compositor, session"),
+        ("about", "hardware", "cpu", "gpu", "ram", "memory", "kernel", "os", "version", "hyprland"),
+    ),
+    "settings": (
+        N_("Interface language, corners, F12 screenshot, update checks"),
+        ("settings", "language", "corners", "screenshot", "f12", "sidebar", "updates"),
+    ),
+}
+
+
+def search_pages(query: str, visible_keys: list[str] | tuple[str, ...]) -> list[dict]:
+    """Return matching pages ordered by relevance for the Ctrl+K quick-search palette."""
+    tokens = [tok for tok in (query or "").strip().casefold().split() if tok]
+    scored: list[tuple[int, int, dict]] = []
+    for pos, key in enumerate(visible_keys):
+        entry = PAGE_MAP.get(key)
+        if entry is None:
+            continue
+        _k, title_en, icon = entry
+        title_loc = _(title_en)
+        desc_en, extra = PAGE_SEARCH_META.get(key, ("", ()))
+        desc_loc = _(desc_en) if desc_en else ""
+        title_cf = f"{title_loc} {title_en}".casefold()
+        hay = " ".join((title_loc, title_en, key, desc_loc, desc_en, *extra)).casefold()
+        if tokens and not all(tok in hay for tok in tokens):
+            continue
+        if not tokens:
+            rank = 0
+        elif title_loc.casefold().startswith(tokens[0]) or title_en.casefold().startswith(tokens[0]):
+            rank = 0
+        elif all(tok in title_cf for tok in tokens):
+            rank = 1
+        else:
+            rank = 2
+        scored.append((rank, pos, {
+            "key": key,
+            "title": title_loc,
+            "subtitle": desc_loc,
+            "icon": icon,
+        }))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
+
+
 SECTION_NAMES = {"left": N_("Left"), "centerBegin": N_("Before the centre"), "center": N_("Centre (clock box)"),
                  "centerEnd": N_("After the centre"), "tray": N_("Tray"), "right": N_("Right")}
 KIND_NAMES = {"bar": N_("Bar"), "bar-widget": N_("Bar widget"), "panel": N_("Panel"), "overlay": N_("Overlay"),
               "service": N_("Service"), "menu": N_("Menu"), "plugin": N_("Plugin")}
 WINDOW_SIZE = (1080, 780)
+WINDOW_MIN_SIZE = (540, 420)
+WINDOW_MAX_SIZE = (3840, 2160)
 FRONT_GRACE = 1.0
 LISTING_URL = "https://plugins.omarchy.org/plugin.html?id={}"
 FETCH_WORKERS = 4
+
+
+def normalize_window_size(raw: object) -> tuple[int, int] | None:
+    """Validate a persisted [width, height] pair for the main window."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None
+    w, h = raw[0], raw[1]
+    if isinstance(w, bool) or isinstance(h, bool) or not isinstance(w, int) or not isinstance(h, int):
+        return None
+    return (
+        max(WINDOW_MIN_SIZE[0], min(WINDOW_MAX_SIZE[0], w)),
+        max(WINDOW_MIN_SIZE[1], min(WINDOW_MAX_SIZE[1], h)),
+    )
 
 
 # --- settings file -------------------------------------------------------------------------------
@@ -191,7 +345,8 @@ def load_settings() -> dict:
             "show_maprisma": data.get("show_maprisma", True) is not False,
             "show_plugins": data.get("show_plugins", True) is not False,
             "sidebar_order": normalize_sidebar_order(data.get("sidebar_order")),
-            "shortcut_dialog_size": shortcuts_core.normalize_dialog_size(data.get("shortcut_dialog_size"))}
+            "shortcut_dialog_size": shortcuts_core.normalize_dialog_size(data.get("shortcut_dialog_size")),
+            "window_size": normalize_window_size(data.get("window_size"))}
 
 
 def save_setting(key: str, value) -> None:
@@ -259,6 +414,10 @@ class SettingsManager(Adw.Application):
         self.left_front = 0.0
         self.provider = None
         self.reload_pending = False
+        self._theme_reload_pending = False
+        self._save_window_size_timer = 0
+        self._last_saved_window_size = self.settings.get("window_size")
+        self._quick_search_dialog = None
         self.window_rounding = None        # Hyprland's decoration:rounding, read once at start
 
     # --- start ---------------------------------------------------------------------------------
@@ -304,9 +463,12 @@ class SettingsManager(Adw.Application):
         window = Adw.ApplicationWindow(application=self)
         window.set_name("settingsmanager-window")
         window.set_title(_("Settings Manager"))
-        window.set_default_size(*WINDOW_SIZE)
+        saved_size = self.settings.get("window_size") or WINDOW_SIZE
+        window.set_default_size(*saved_size)
         window.connect("notify::is-active", self.on_active)
-        window.connect("close-request", lambda *_: (shortcuts_core.leave_capture(), False)[1])
+        window.connect("notify::default-width", lambda *_: self._schedule_save_window_size())
+        window.connect("notify::default-height", lambda *_: self._schedule_save_window_size())
+        window.connect("close-request", self._on_window_close)
         self.window = window
         result = core.run(["hyprctl", "getoption", "decoration:rounding", "-j"], timeout=2)
         self.window_rounding = corners.parse_rounding(result.out) if result.ok else None
@@ -342,9 +504,30 @@ class SettingsManager(Adw.Application):
         self._attach_sidebar_bg_menu()
         self.rebuild_sidebar()
 
-        sidebar_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True,
-                                            css_classes=["sm-sidebar-scroll"])
+        sidebar_header = Gtk.Box(spacing=6)
+        sidebar_header.set_margin_top(8)
+        sidebar_header.set_margin_bottom(2)
+        sidebar_header.set_margin_start(14)
+        sidebar_header.set_margin_end(8)
+        sidebar_title = label(_("Pages"), ("sm-dim", "caption"))
+        sidebar_title.set_hexpand(True)
+        sidebar_title.set_valign(Gtk.Align.CENTER)
+        sidebar_header.append(sidebar_title)
+        quick_btn = Gtk.Button(
+            icon_name="system-search-symbolic",
+            tooltip_text=_("Quick search (Ctrl+K)"),
+            css_classes=["flat"],
+            valign=Gtk.Align.CENTER,
+        )
+        quick_btn.connect("clicked", lambda *_: self.open_quick_search())
+        sidebar_header.append(quick_btn)
+
+        sidebar_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
         sidebar_scroll.set_child(self.sidebar)
+
+        sidebar_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sm-sidebar-scroll"])
+        sidebar_pane.append(sidebar_header)
+        sidebar_pane.append(sidebar_scroll)
 
         self.split_view = Adw.OverlaySplitView(
             sidebar_position=Gtk.PackType.START,
@@ -352,7 +535,7 @@ class SettingsManager(Adw.Application):
             max_sidebar_width=240,
             show_sidebar=True,
         )
-        self.split_view.set_sidebar(sidebar_scroll)
+        self.split_view.set_sidebar(sidebar_pane)
         self.split_view.set_content(view)
         self.split_view.bind_property(
             "show-sidebar", self.sidebar_toggle, "active",
@@ -617,15 +800,141 @@ class SettingsManager(Adw.Application):
         if not window.is_active():
             self.left_front = time.monotonic()
 
+    def _schedule_save_window_size(self) -> None:
+        if self._save_window_size_timer:
+            GLib.source_remove(self._save_window_size_timer)
+        self._save_window_size_timer = GLib.timeout_add(500, self._save_window_size_later)
+
+    def _save_window_size_later(self) -> bool:
+        self._save_window_size_timer = 0
+        self._persist_window_size()
+        return False
+
+    def _persist_window_size(self) -> None:
+        if self._save_window_size_timer:
+            GLib.source_remove(self._save_window_size_timer)
+            self._save_window_size_timer = 0
+        window = self.window
+        if window is None or window.is_maximized() or window.is_fullscreen():
+            return
+        w, h = window.get_width(), window.get_height()
+        if w <= 0 or h <= 0:
+            w, h = window.get_default_size()
+        norm = normalize_window_size([w, h])
+        if norm is not None and norm != self._last_saved_window_size:
+            self._last_saved_window_size = norm
+            self.set_setting("window_size", list(norm))
+
+    def _on_window_close(self, *_args) -> bool:
+        self._persist_window_size()
+        shortcuts_core.leave_capture()
+        return False
+
+    def open_quick_search(self) -> None:
+        """Open a lightweight Ctrl+K quick-jump palette indexing all visible pages and keywords."""
+        if self.window is None or self.window.get_visible_dialog() is not None:
+            return
+        dialog = Adw.Dialog(title=_("Quick search"), content_width=460, content_height=420)
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(Adw.HeaderBar())
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(box, f"set_margin_{side}")(12)
+
+        entry = Gtk.SearchEntry(placeholder_text=_("Search pages or settings (e.g. DNS, HDR, Shortcuts)…"))
+        box.append(entry)
+
+        listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["boxed-list"])
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        scroll.set_child(listbox)
+        box.append(scroll)
+
+        empty_lbl = label(_("No matching pages."), ("sm-dim",), xalign=0.5, wrap=True)
+        empty_lbl.set_margin_top(24)
+        empty_lbl.set_visible(False)
+        box.append(empty_lbl)
+
+        toolbar.set_content(box)
+        dialog.set_child(toolbar)
+        guard_text_fields(box, self)
+
+        visible_keys = self.sidebar_pages()
+
+        def _jump(row: Gtk.ListBoxRow | None) -> None:
+            key = getattr(row, "page_key", "") if row is not None else ""
+            if not key:
+                return
+            dialog.close()
+            self.show_page(key)
+
+        def _populate() -> None:
+            clear(listbox)
+            hits = search_pages(entry.get_text(), visible_keys)
+            empty_lbl.set_visible(not hits)
+            scroll.set_visible(bool(hits))
+            first_row = None
+            for hit in hits:
+                row = Adw.ActionRow(title=hit["title"], subtitle=hit["subtitle"], activatable=True)
+                row.set_use_markup(False)
+                row.set_subtitle_lines(1)
+                row.add_prefix(Gtk.Image(icon_name=hit["icon"], pixel_size=16))
+                row.page_key = hit["key"]
+                listbox.append(row)
+                if first_row is None:
+                    first_row = row
+            if first_row is not None:
+                listbox.select_row(first_row)
+
+        def _move_selection(delta: int) -> bool:
+            sel = listbox.get_selected_row()
+            idx = sel.get_index() if sel is not None else -1
+            nxt = listbox.get_row_at_index(max(0, idx + delta))
+            if nxt is not None:
+                listbox.select_row(nxt)
+            return True
+
+        def _on_entry_key(_ctrl, keyval, _code, _state):
+            if keyval == Gdk.KEY_Down:
+                return _move_selection(1)
+            if keyval == Gdk.KEY_Up:
+                return _move_selection(-1)
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                sel = listbox.get_selected_row() or listbox.get_row_at_index(0)
+                if sel is not None:
+                    _jump(sel)
+                    return True
+            if keyval == Gdk.KEY_Escape:
+                dialog.close()
+                return True
+            return False
+
+        entry_keys = Gtk.EventControllerKey()
+        entry_keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        entry_keys.connect("key-pressed", _on_entry_key)
+        entry.add_controller(entry_keys)
+
+        entry.connect("search-changed", lambda *_: _populate())
+        listbox.connect("row-activated", lambda _lb, row: _jump(row))
+        _populate()
+
+        self._quick_search_dialog = dialog
+        dialog.connect("closed", lambda *_: setattr(self, "_quick_search_dialog", None))
+        dialog.present(self.window)
+        entry.grab_focus()
+
     def on_key(self, _ctrl, keyval, _code, state):
         if self.window.get_visible_dialog() is not None:
             return False                           # a confirm or output dialog handles its own keys
         ctrl = state & Gdk.ModifierType.CONTROL_MASK
         focus = self.window.get_focus()
-        typing = isinstance(focus, (Gtk.Text, Gtk.Entry, Gtk.TextView, Gtk.SearchEntry))
+        typing = isinstance(focus, (Gtk.Text, Gtk.Entry, Gtk.TextView, Gtk.SearchEntry, Gtk.Editable))
         if keyval == Gdk.KEY_Escape:
-            if typing and isinstance(focus, Gtk.Text) and focus.get_text():
-                return False                       # the search entry clears itself first
+            if typing:
+                if isinstance(focus, Gtk.Text) and isinstance(focus.get_parent(), Gtk.SearchEntry) and focus.get_text():
+                    return False                   # the search entry clears itself first
+                self.window.set_focus(None)
+                return True
             if self.split_view.get_collapsed() and self.split_view.get_show_sidebar():
                 self.split_view.set_show_sidebar(False)
                 return True
@@ -635,6 +944,9 @@ class SettingsManager(Adw.Application):
                 self.show_page("system_apps")
             else:
                 self.window.close()
+            return True
+        if ctrl and keyval in (Gdk.KEY_k, Gdk.KEY_K):
+            self.open_quick_search()
             return True
         if keyval == Gdk.KEY_F12 and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
             if self.settings["screenshot_key"]:
@@ -754,10 +1066,11 @@ class SettingsManager(Adw.Application):
     def watch_files(self):
         self.monitors = []
         self._presets_reload_pending = False
+        self._theme_reload_pending = False
         self._tm_monitor = None
         theme_parent = Gio.File.new_for_path(str(theme.THEME_DIR.parent))
         monitor = theme_parent.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
-        monitor.connect("changed", lambda *_: GLib.timeout_add(400, self._theme_changed))
+        monitor.connect("changed", self._on_theme_dir_changed)
         self.monitors.append(monitor)
         # shell.json changes (another tool, the bar's own menu) and theme-manager/ creation:
         config = Gio.File.new_for_path(str(core.SHELL_JSON.parent))
@@ -797,7 +1110,13 @@ class SettingsManager(Adw.Application):
             self.presets_pages.refresh("presets")
         return False
 
+    def _on_theme_dir_changed(self, *_args):
+        if not self._theme_reload_pending:
+            self._theme_reload_pending = True
+            GLib.timeout_add(400, self._theme_changed)
+
     def _theme_changed(self):
+        self._theme_reload_pending = False
         self.apply_theme()
         return False
 
@@ -1450,7 +1769,14 @@ class SettingsManager(Adw.Application):
                                 model=Gtk.StringList.new(names))
         current = i18n.language_setting()
         language.set_selected(codes.index(current) if current in codes else 0)
-        language.connect("notify::selected", lambda r, _p: i18n.save_language(codes[r.get_selected()]))
+
+        def on_language_selected(row, _param):
+            try:
+                i18n.save_language(codes[row.get_selected()])
+            except OSError as exc:
+                self.toast(_("Not saved: {0}").format(exc))
+
+        language.connect("notify::selected", on_language_selected)
         group.add(language)
         check = Adw.SwitchRow(title=_("Check for updates when opened"),
                               subtitle=_("Fetches each plugin's git remote (nothing is installed)."),
@@ -1491,7 +1817,7 @@ class SettingsManager(Adw.Application):
         about = Adw.PreferencesGroup(title=_("About"))
         about.add(Adw.ActionRow(title=_("Settings Manager {0}").format(VERSION),
                                 subtitle=_("Manage Omarchy plugins and Hyprland desktop settings in one window.")))
-        keys = Adw.ActionRow(title=_("Keys"), subtitle=_("Ctrl+1…9 pages · Ctrl+B bar · Ctrl+, settings · Ctrl+F filter · "
+        keys = Adw.ActionRow(title=_("Keys"), subtitle=_("Ctrl+K quick search · Ctrl+1…9 pages · Ctrl+B bar · Ctrl+, settings · Ctrl+F filter · "
                                                           "F5 reload · Backspace back · Esc back or close · F12 screenshot"))
         about.add(keys)
         folder = Adw.ActionRow(title=_("Folder"), subtitle=escape(str(HERE)), activatable=True)

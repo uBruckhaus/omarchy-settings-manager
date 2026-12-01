@@ -18,6 +18,9 @@ DEFAULTS = {
     "background": "#1e1e2e", "foreground": "#cdd6f4", "accent": "#89b4fa", "selection": "#45475a",
     "muted": "#888894", "red": "#f04452", "yellow": "#f9e2af", "green": "#a6e3a1",
 }
+LIGHT_DEFAULTS = {
+    "muted": "#5c5f77", "red": "#c01c28", "yellow": "#9a5b00", "green": "#1b7a3d",
+}
 
 
 def read_colors(path: Path = COLORS_TOML) -> dict:
@@ -42,12 +45,87 @@ def read_colors(path: Path = COLORS_TOML) -> dict:
             if isinstance(theme.get(alt), str) and _is_hex(theme[alt]):
                 colors["muted"] = theme[alt]
                 break
+    if is_light(colors["background"]):
+        for key, fallback in LIGHT_DEFAULTS.items():
+            if not (isinstance(theme.get(key), str) and _is_hex(theme[key])):
+                if key == "muted" and any(isinstance(theme.get(a), str) and _is_hex(theme[a]) for a in ("dark_foreground", "color8")):
+                    continue
+                colors[key] = fallback
     return colors
 
 
 def _is_hex(value: str) -> bool:
     text = value.lstrip("#")
     return value.startswith("#") and len(text) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in text)
+
+
+def _hex_to_rgb(value: str) -> tuple[float, float, float] | None:
+    if not isinstance(value, str) or not _is_hex(value):
+        return None
+    text = value.lstrip("#")
+    return (int(text[0:2], 16) / 255.0, int(text[2:4], 16) / 255.0, int(text[4:6], 16) / 255.0)
+
+
+def _srgb_linear(c: float) -> float:
+    return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _relative_luminance(hex_color: str) -> float:
+    rgb = _hex_to_rgb(hex_color)
+    if rgb is None:
+        return 0.0
+    r, g, b = (_srgb_linear(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast_ratio(c1: str, c2: str) -> float:
+    l1 = _relative_luminance(c1)
+    l2 = _relative_luminance(c2)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _on_color(hex_color: str) -> str:
+    """Choose '#111116' or '#ffffff' for highest WCAG luminance contrast on hex_color."""
+    dark, light = "#111116", "#ffffff"
+    return dark if _contrast_ratio(hex_color, dark) >= _contrast_ratio(hex_color, light) else light
+
+
+def _darken_for_light(hex_color: str, bg: str, min_ratio: float = 4.5, fallback: str = "#33333b") -> str:
+    """Darken hex_color if needed so it reaches at least min_ratio WCAG contrast against a light bg."""
+    rgb = _hex_to_rgb(hex_color)
+    if rgb is None:
+        return fallback
+    if _contrast_ratio(hex_color, bg) >= min_ratio:
+        return hex_color
+    lo, hi = 0.0, 1.0
+    best = fallback
+    for _ in range(12):
+        mid = (lo + hi) / 2.0
+        cand = "#{:02x}{:02x}{:02x}".format(
+            max(0, min(255, round(rgb[0] * mid * 255))),
+            max(0, min(255, round(rgb[1] * mid * 255))),
+            max(0, min(255, round(rgb[2] * mid * 255))),
+        )
+        if _contrast_ratio(cand, bg) >= min_ratio:
+            best = cand
+            lo = mid
+        else:
+            hi = mid
+    return best
+
+
+def effective_colors(colors: dict) -> dict:
+    """Return a copy of colors with light-theme contrast safety applied to green/yellow/red/muted."""
+    out = dict(colors)
+    bg = out.get("background", DEFAULTS["background"])
+    if is_light(bg):
+        for key, fallback in LIGHT_DEFAULTS.items():
+            val = out.get(key)
+            if not (isinstance(val, str) and _is_hex(val)) or val.casefold() == DEFAULTS[key].casefold():
+                val = fallback
+            out[key] = _darken_for_light(val, bg, min_ratio=4.5, fallback=fallback)
+    return out
 
 
 def is_light(background: str) -> bool:
@@ -59,18 +137,23 @@ def is_light(background: str) -> bool:
 
 
 def css(colors: dict, radius: int = 8) -> str:
-    bg, fg, accent = colors["background"], colors["foreground"], colors["accent"]
-    red, green, yellow, muted = colors["red"], colors["green"], colors["yellow"], colors["muted"]
+    eff = effective_colors(colors)
+    bg, fg, accent = eff["background"], eff["foreground"], eff["accent"]
+    red, green, yellow, muted = eff["red"], eff["green"], eff["yellow"], eff["muted"]
+    accent_fg = _on_color(accent)
+    red_fg = _on_color(red)
+    green_fg = _on_color(green)
+    yellow_fg = _on_color(yellow)
     card = f"color-mix(in srgb, {fg} 5%, {bg})"
     pairs = {
         "window-bg-color": bg, "window-fg-color": fg, "view-bg-color": bg, "view-fg-color": fg,
         "headerbar-bg-color": bg, "headerbar-fg-color": fg, "popover-bg-color": bg, "popover-fg-color": fg,
         "dialog-bg-color": bg, "dialog-fg-color": fg, "card-bg-color": card, "card-fg-color": fg,
         "sidebar-bg-color": bg, "sidebar-fg-color": fg, "accent-color": accent, "accent-bg-color": accent,
-        "accent-fg-color": bg, "destructive-color": red, "destructive-bg-color": red, "destructive-fg-color": bg,
-        "success-color": green, "success-bg-color": green, "success-fg-color": bg, "warning-color": yellow,
-        "warning-bg-color": yellow, "warning-fg-color": bg, "error-color": red, "error-bg-color": red,
-        "error-fg-color": bg,
+        "accent-fg-color": accent_fg, "destructive-color": red, "destructive-bg-color": red, "destructive-fg-color": red_fg,
+        "success-color": green, "success-bg-color": green, "success-fg-color": green_fg, "warning-color": yellow,
+        "warning-bg-color": yellow, "warning-fg-color": yellow_fg, "error-color": red, "error-bg-color": red,
+        "error-fg-color": red_fg,
     }
     return (":root { " + " ".join(f"--{k}: {v};" for k, v in pairs.items()) + " }\n"
             # Hyprland rounds (or not) the window itself.
@@ -83,12 +166,12 @@ def css(colors: dict, radius: int = 8) -> str:
             f".sm-sidebar row:selected {{ background: color-mix(in srgb, {fg} 12%, transparent); color: {accent}; }}\n"
             f".sm-sidebar row:selected label {{ color: {accent}; font-weight: 600; }}\n"
             f".sm-sidebar row:selected image {{ color: {accent}; }}\n"
-            f".sm-sidebar row:selected label.sm-pill {{ color: {bg}; }}\n"
+            f".sm-sidebar row:selected label.sm-pill {{ color: {accent_fg}; }}\n"
             f".sm-sidebar row.sm-sep {{ padding: 0 8px; min-height: 12px; margin-bottom: 6px; border-radius: {min(radius, 8)}px; }}\n"
             f".sm-sidebar row.sm-sep:hover {{ background: color-mix(in srgb, {fg} 6%, transparent); }}\n"
             f".sm-sidebar row.sm-sep separator {{ min-height: 1px; background: color-mix(in srgb, {fg} 18%, transparent); }}\n"
             f".sm-dim {{ color: {muted}; }}\n"
-            f".sm-pill {{ background: {accent}; color: {bg}; border-radius: 999px; padding: 1px 8px; font-size: 0.85em; }}\n"
+            f".sm-pill {{ background: {accent}; color: {accent_fg}; border-radius: 999px; padding: 1px 8px; font-size: 0.85em; }}\n"
             f".sm-pill-dim {{ background: color-mix(in srgb, {fg} 12%, transparent); color: {fg}; border-radius: 999px; padding: 1px 8px; font-size: 0.85em; }}\n"
             f".sm-warn {{ color: {yellow}; }}\n"
             f".sm-ok {{ color: {green}; }}\n"

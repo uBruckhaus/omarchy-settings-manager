@@ -49,5 +49,10 @@
   "{0} tapeta (‹ › na obrazie)",
   "{0} tapety (‹ › na obrazie)",
   "{0} tapet (‹ › na obrazie)"
- ]
+ ],
+ "Favorites": "Ulubione",
+ "Show only favourite themes": "Pokaż tylko ulubione motywy",
+ "Search themes…": "Szukaj motywów…",
+ "No themes match “{0}”.": "Żaden motyw nie pasuje do „{0}”.",
+ "No favourite themes shown.": "Brak wyświetlanych ulubionych motywów."
 }

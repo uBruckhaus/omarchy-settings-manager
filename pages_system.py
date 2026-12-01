@@ -68,6 +68,7 @@ def _combo_row(
     use_subtitle: bool = False,
 ) -> Adw.ComboRow:
     row = Adw.ComboRow(title=title, use_subtitle=use_subtitle)
+    row.set_use_markup(False)
     row.set_title_lines(2)
     row.set_subtitle_lines(2)
     if subtitle and not use_subtitle:
@@ -88,8 +89,9 @@ def _loading_group(message: str) -> Adw.PreferencesGroup:
 
 
 def _note_group(title: str, row_title: str, row_subtitle: str = "") -> Adw.PreferencesGroup:
-    group = Adw.PreferencesGroup(title=title) if title else Adw.PreferencesGroup()
+    group = Adw.PreferencesGroup(title=escape(title)) if title else Adw.PreferencesGroup()
     row = Adw.ActionRow(title=row_title)
+    row.set_use_markup(False)
     if row_subtitle:
         row.set_subtitle(row_subtitle)
     row.add_css_class("sm-dim")
@@ -251,7 +253,7 @@ class SystemPages:
                 box.append(_note_group(
                     "",
                     _("Could not load displays"),
-                    escape(err or _("Hyprland did not respond.")),
+                    str(err or _("Hyprland did not respond.")),
                 ))
                 return
             monitors = data.get("monitors") or []
@@ -574,7 +576,7 @@ class SystemPages:
                 box.append(_note_group(
                     "",
                     _("Could not load audio settings"),
-                    escape(err or _("Audio service did not respond.")),
+                    str(err or _("Audio service did not respond.")),
                 ))
                 return
 
@@ -782,7 +784,7 @@ class SystemPages:
             active_prof = str(card.get("active_profile") or "")
             sel_idx = next((i for i, p in enumerate(profiles) if p["name"] == active_prof), 0)
             row = _combo_row(
-                escape(card.get("description") or card_name),
+                str(card.get("description") or card_name),
                 [str(p.get("description") or p.get("name") or "") for p in profiles],
                 sel_idx,
                 use_subtitle=True,
@@ -891,7 +893,7 @@ class SystemPages:
                 box.append(_note_group(
                     "",
                     _("Could not load Bluetooth"),
-                    escape(err or _("Bluetooth service did not respond.")),
+                    str(err or _("Bluetooth service did not respond.")),
                 ))
                 return
 

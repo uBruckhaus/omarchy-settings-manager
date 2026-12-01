@@ -45,5 +45,10 @@
  "\u0004{0} wallpaper (‹ › on the picture)": [
   "{0} Hintergrundbild (‹ › auf dem Bild)",
   "{0} Hintergrundbilder (‹ › auf dem Bild)"
- ]
+ ],
+ "Favorites": "Favoriten",
+ "Show only favourite themes": "Nur Favoriten-Themes anzeigen",
+ "Search themes…": "Themes suchen…",
+ "No themes match “{0}”.": "Keine Themes passen zu „{0}“.",
+ "No favourite themes shown.": "Keine Favoriten-Themes angezeigt."
 }

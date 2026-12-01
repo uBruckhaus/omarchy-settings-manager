@@ -119,5 +119,18 @@
   "{0} — your binding “{1}”; click to rebind": "{0} — jouw sneltoets “{1}”; klik om opnieuw toe te wijzen",
   "“{0}” works again.": "“{0}” werkt weer.",
   "✓ Free.": "✓ Vrij.",
-  "✓ Tested — ran “{0}”.": "✓ Getest — “{0}” uitgevoerd."
+  "✓ Tested — ran “{0}”.": "✓ Getest — “{0}” uitgevoerd.",
+  "Conflicts": "Conflicten",
+  "conflict": "conflict",
+  "No shortcut conflicts found.": "Geen sneltoetsconflicten gevonden.",
+  "Copy cheat sheet": "Overzicht kopiëren",
+  "Copy active shortcuts as a Markdown table": "Actieve sneltoetsen als Markdown-tabel kopiëren",
+  "Hyprland & Omarchy Shortcuts": "Hyprland- & Omarchy-sneltoetsen",
+  "Shortcut": "Sneltoets",
+  "No active shortcuts to copy.": "Geen actieve sneltoetsen om te kopiëren.",
+  "Could not copy to clipboard.": "Kon niet naar het klembord kopiëren.",
+  "\u0004Copied {0} shortcut as Markdown.": [
+    "{0} sneltoets als Markdown gekopieerd.",
+    "{0} sneltoetsen als Markdown gekopieerd."
+  ]
 }

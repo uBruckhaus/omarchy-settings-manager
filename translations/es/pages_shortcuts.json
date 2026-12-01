@@ -119,5 +119,18 @@
   "{0} — your binding “{1}”; click to rebind": "{0} — tu atajo «{1}»; clic para reasignar",
   "“{0}” works again.": "«{0}» vuelve a funcionar.",
   "✓ Free.": "✓ Libre.",
-  "✓ Tested — ran “{0}”.": "✓ Probado — se ejecutó «{0}»."
+  "✓ Tested — ran “{0}”.": "✓ Probado — se ejecutó «{0}».",
+  "Conflicts": "Conflictos",
+  "conflict": "conflicto",
+  "No shortcut conflicts found.": "No se encontraron conflictos de atajos.",
+  "Copy cheat sheet": "Copiar referencia",
+  "Copy active shortcuts as a Markdown table": "Copiar atajos activos como tabla Markdown",
+  "Hyprland & Omarchy Shortcuts": "Atajos de Hyprland y Omarchy",
+  "Shortcut": "Atajo",
+  "No active shortcuts to copy.": "No hay atajos activos para copiar.",
+  "Could not copy to clipboard.": "No se pudo copiar al portapapeles.",
+  "\u0004Copied {0} shortcut as Markdown.": [
+    "{0} atajo copiado como Markdown.",
+    "{0} atajos copiados como Markdown."
+  ]
 }

@@ -70,11 +70,15 @@ class PageGroup:
             box.remove(child)
             child = nxt
         group = Adw.PreferencesGroup()
-        group.add(Adw.ActionRow(title=_("This page is not built yet.")))
+        row = Adw.ActionRow(title=_("This page is not built yet."))
+        row.set_use_markup(False)
+        group.add(row)
         box.append(group)
 
 
 def placeholder_group(text: str) -> Adw.PreferencesGroup:
     group = Adw.PreferencesGroup()
-    group.add(Adw.ActionRow(title=text))
+    row = Adw.ActionRow(title=text)
+    row.set_use_markup(False)
+    group.add(row)
     return group

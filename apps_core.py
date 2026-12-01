@@ -205,6 +205,7 @@ def running_processes() -> dict:
         names = os.listdir(PROC)
     except OSError:
         names = []
+    uid = os.getuid()
     count = 0
     for name in names:
         if not name.isdigit():
@@ -214,6 +215,8 @@ def running_processes() -> dict:
             break
         base = PROC / name
         try:
+            if os.lstat(base).st_uid != uid:
+                continue
             exe = os.readlink(base / "exe")
             exes.add(exe.removesuffix(" (deleted)"))
         except OSError:

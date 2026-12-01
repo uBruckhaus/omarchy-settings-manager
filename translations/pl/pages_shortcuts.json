@@ -120,5 +120,19 @@
   "{0} — your binding “{1}”; click to rebind": "{0} — twój skrót „{1}”; kliknij, aby zmienić",
   "“{0}” works again.": "„{0}” znowu działa.",
   "✓ Free.": "✓ Wolny.",
-  "✓ Tested — ran “{0}”.": "✓ Przetestowano — uruchomiono „{0}”."
+  "✓ Tested — ran “{0}”.": "✓ Przetestowano — uruchomiono „{0}”.",
+  "Conflicts": "Konflikty",
+  "conflict": "konflikt",
+  "No shortcut conflicts found.": "Nie znaleziono konfliktów skrótów.",
+  "Copy cheat sheet": "Kopiuj ściągawkę",
+  "Copy active shortcuts as a Markdown table": "Kopiuj aktywne skróty jako tabelę Markdown",
+  "Hyprland & Omarchy Shortcuts": "Skróty Hyprland i Omarchy",
+  "Shortcut": "Skrót",
+  "No active shortcuts to copy.": "Brak aktywnych skrótów do skopiowania.",
+  "Could not copy to clipboard.": "Nie udało się skopiować do schowka.",
+  "\u0004Copied {0} shortcut as Markdown.": [
+    "Skopiowano {0} skrót jako Markdown.",
+    "Skopiowano {0} skróty jako Markdown.",
+    "Skopiowano {0} skrótów jako Markdown."
+  ]
 }

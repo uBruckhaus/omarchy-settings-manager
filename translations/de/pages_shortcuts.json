@@ -119,5 +119,18 @@
   "{0} — your binding “{1}”; click to rebind": "{0} — Ihr Tastenkürzel „{1}“; zum Neubelegen klicken",
   "“{0}” works again.": "„{0}“ funktioniert wieder.",
   "✓ Free.": "✓ Frei.",
-  "✓ Tested — ran “{0}”.": "✓ Getestet — „{0}“ ausgeführt."
+  "✓ Tested — ran “{0}”.": "✓ Getestet — „{0}“ ausgeführt.",
+  "Conflicts": "Konflikte",
+  "conflict": "Konflikt",
+  "No shortcut conflicts found.": "Keine Tastenkürzel-Konflikte gefunden.",
+  "Copy cheat sheet": "Übersicht kopieren",
+  "Copy active shortcuts as a Markdown table": "Aktive Tastenkürzel als Markdown-Tabelle kopieren",
+  "Hyprland & Omarchy Shortcuts": "Hyprland- & Omarchy-Tastenkürzel",
+  "Shortcut": "Tastenkürzel",
+  "No active shortcuts to copy.": "Keine aktiven Tastenkürzel zum Kopieren.",
+  "Could not copy to clipboard.": "Konnte nicht in die Zwischenablage kopiert werden.",
+  "\u0004Copied {0} shortcut as Markdown.": [
+    "{0} Tastenkürzel als Markdown kopiert.",
+    "{0} Tastenkürzel als Markdown kopiert."
+  ]
 }

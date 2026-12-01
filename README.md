@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.3.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.4.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -153,8 +153,8 @@ automatically when at least one other user plugin is installed besides Settings 
 - **Settings**: language (8 built in), update check on opening, Omarchy's own plugins in the list,
   the Maprisma pages, the Plugins page, Corners (like the windows, slightly rounded, rounded, square), F12 screenshot key, and app details.
 
-Keys: `Ctrl+1…9` first nine visible pages in current sidebar order · `Ctrl+B` Bar · `Ctrl+,` Settings · `Ctrl+F` filter
-(the open page's own filter, else Apps) · `F5` / `Ctrl+R` reload current page · `Backspace` back from plugin details · `Esc` close
+Keys: `Ctrl+K` quick search across all pages and settings · `Ctrl+1…9` first nine visible pages in current sidebar order · `Ctrl+B` Bar · `Ctrl+,` Settings · `Ctrl+F` filter
+(the open page's own filter, else Apps) · `F5` / `Ctrl+R` reload current page · `Backspace` back from plugin details · `Esc` unfocus input, close
 overlay sidebar, go back to Apps, or close window · `F12` save a screenshot of the window into
 `~/Pictures/Settings Manager/` (private folder, never over an older file) with an optional note
 beside it.

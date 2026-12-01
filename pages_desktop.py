@@ -87,6 +87,7 @@ def _combo_row(title: str, items: list[str], *, sensitive: bool = True) -> Adw.C
         title_lines=2,
         sensitive=sensitive,
     )
+    row.set_use_markup(False)
     return row
 
 
@@ -1219,6 +1220,11 @@ class DesktopPages:
             subtitle=_("Themes are managed by Omarchy and Theme Manager (omarchy-theme-manager)."),
         )
 
+        suffix = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        theme_btn = Gtk.Button(label=_("Open Theme page"), valign=Gtk.Align.CENTER)
+        theme_btn.connect("clicked", lambda *_: self.app.show_page("theme"))
+        suffix.append(theme_btn)
+
         plugins = (self.app.data.get("plugins") if isinstance(getattr(self.app, "data", None), dict) else []) or []
         tm_installed = any(
             isinstance(p, dict) and p.get("id") == THEME_MANAGER_ID and p.get("installed")
@@ -1227,8 +1233,9 @@ class DesktopPages:
         if tm_installed:
             open_btn = Gtk.Button(label=_("Open Theme Manager"), valign=Gtk.Align.CENTER)
             open_btn.connect("clicked", lambda *_: self._act_open_theme_manager())
-            row.add_suffix(open_btn)
+            suffix.append(open_btn)
 
+        row.add_suffix(suffix)
         group.add(row)
         self._theme_container.append(group)
 
@@ -1746,7 +1753,7 @@ class DesktopPages:
                 ))
                 continue
 
-            combo = _combo_row(escape(cat_title), labels, sensitive=xdg_ok)
+            combo = _combo_row(cat_title, labels, sensitive=xdg_ok)
             sel_idx = ids.index(current_id) if current_id in ids else 0
             combo.set_selected(sel_idx)
             state = {"last": sel_idx}

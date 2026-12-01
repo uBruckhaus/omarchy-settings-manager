@@ -61,6 +61,10 @@ class SafeExprTests(unittest.TestCase):
         good = [
             "hl.dsp.window.close()",
             'hl.dsp.window.fullscreen({ mode = "fullscreen" })',
+            'hl.dsp.window.move({ into_group = "l" })',
+            'hl.dsp.window.move({ out_of_group = true })',
+            'hl.dsp.window.resize({ x = -40, y = 0 })',
+            'hl.dsp.layout("togglesplit")',
             "o.workspaces.focus(3)",
             "o.workspaces.move_window(5, false)",
             "o.launch_terminal()",
@@ -82,6 +86,23 @@ class SafeExprTests(unittest.TestCase):
             'hl.dsp.window.close(); os.execute("id")',
             'hl.dsp.window.close() -- comment',
             'hl.dsp.window.close()\nos.execute("id")',
+            'hl.dsp.window.close() or _G["o".."s"].execute("id")',
+            'hl.dsp.window.close(os.execute("id"))',
+            'hl.dsp.window.close(debug.getinfo(1))',
+            'hl.dsp.window.close(loadstring("return 1")())',
+            'hl.dsp.window.close(pcall(print))',
+            'hl.dsp.window.close(xpcall(print, print))',
+            'hl.dsp.window.close(rawget(_G, "os"))',
+            'hl.dsp.window.close(rawset(_G, "x", 1))',
+            'hl.dsp.window.close(getfenv(0))',
+            'hl.dsp.window.close(setfenv(1, {}))',
+            'hl.dsp.window.close("a" .. "b")',
+            'hl.dsp.window.close({ a = { nested = 1 } })',
+            'hl.dsp.window.close((1))',
+            'hl.dsp.window.close({ a = foo() })',
+            'hl.dsp.window.close({ [1] = "x" })',
+            'o.workspaces.focus(1) or _G.os.execute("id")',
+            'hl.dsp.window.close("bad\x07ctrl")',
             'function() return 1 end',
             'dofile("/tmp/x.lua")',
             'require("evil")',
@@ -169,6 +190,97 @@ hl.unbind("SUPER + F")
         self.assertEqual(sc.categorize_binding({"origin": "omarchy", "file": "clipboard.lua", "description": "Universal copy"}), "clipboard")
         self.assertEqual(sc.categorize_binding({"origin": "app_manager", "file": "simple-launcher-shortcuts.lua", "description": "Antigravity"}), "apps")
         self.assertEqual(sc.categorize_binding({"origin": "user", "file": "bindings.lua", "description": "Toggle HDR", "action_value": "omarchy-toggle-hdr"}), "custom")
+
+    def test_plain_hl_bind_release_dedupe_and_fallback_labels(self):
+        lua_src = """
+hl.bind("SUPER + W", hl.dsp.window.close(), { description = "Close active window" })
+hl.bind("SUPER + J", hl.dsp.window.float({ action = "toggle" }))
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+"))
+o.bind("SUPER + ALT + D", "Dictation", "omarchy-dictation")
+hl.bind("SUPER + ALT + D", hl.dsp.exec_cmd("omarchy-dictation --release"), { release = true })
+"""
+        binds, _unbinds = sc._parse_lua_text(lua_src, "bindings.lua")
+        by_key = {(b["combo"]["key"], tuple(b["combo"]["mods"])): b for b in binds}
+        self.assertEqual(by_key[("W", ("SUPER",))]["description"], "Close active window")
+        self.assertEqual(by_key[("W", ("SUPER",))]["action_kind"], "omarchy_expr")
+        self.assertEqual(by_key[("J", ("SUPER",))]["description"], "Toggle window floating/tiling")
+        self.assertEqual(by_key[("XF86AudioRaiseVolume", ())]["description"], "Volume up")
+        self.assertEqual(by_key[("XF86AudioRaiseVolume", ())]["action_kind"], "command")
+        # Hold bind release half deduplicated (only 1 bind for SUPER + ALT + D, without --release)
+        d_binds = [b for b in binds if b["combo"]["key"] == "D"]
+        self.assertEqual(len(d_binds), 1)
+        self.assertEqual(d_binds[0]["description"], "Dictation")
+        self.assertEqual(d_binds[0]["action_value"], "omarchy-dictation")
+
+        # Live binds: release half deduplicated, unnamed HL.Dispatcher & XF86 get clean labels
+        live_sample = """
+bind
+\tflags: 
+\tmodmask: 72
+\tsubmap: 
+\tkey: D
+\tkeycode: 0
+\tdescription: Dictation
+\tdispatcher: exec
+\targ: omarchy-dictation
+
+bind
+\tflags: release
+\tmodmask: 72
+\tsubmap: 
+\tkey: D
+\tkeycode: 0
+\tdescription: Dictation --release
+\tdispatcher: exec
+\targ: omarchy-dictation --release
+
+bind
+\tflags: 
+\tmodmask: 64
+\tsubmap: 
+\tkey: W
+\tkeycode: 0
+\tdescription: 
+\tdispatcher: HL.Dispatcher(window.close)
+\targ: 0
+
+bind
+\tflags: 
+\tmodmask: 0
+\tsubmap: 
+\tkey: XF86AudioMute
+\tkeycode: 0
+\tdescription: 
+\tdispatcher: exec
+\targ: wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+"""
+        live = sc.parse_live_binds(live_sample)
+        snap = sc.ShortcutSnapshot(sc._empty_state(), live_ok=True, live_binds=live)
+        by_desc = {it["description"]: it for it in snap.items}
+        self.assertIn("Dictation", by_desc)
+        self.assertNotIn("Dictation --release", by_desc)
+        self.assertIn("Close window", by_desc)
+        self.assertIn("Mute audio", by_desc)
+
+    def test_conflicts_detection_and_markdown_cheatsheet(self):
+        live = [
+            {"combo": sc.make_combo(["SUPER"], "F"), "mask": 64, "key": "f", "keycode": 0,
+             "description": "Full screen A", "dispatcher": "exec", "arg": "cmd-a", "flags": ""},
+            {"combo": sc.make_combo(["SUPER"], "F"), "mask": 64, "key": "f", "keycode": 0,
+             "description": "Full screen B", "dispatcher": "exec", "arg": "cmd-b", "flags": ""},
+            {"combo": sc.make_combo(["SUPER"], "RETURN"), "mask": 64, "key": "return", "keycode": 0,
+             "description": "Terminal | Shell", "dispatcher": "exec", "arg": "foot", "flags": ""},
+        ]
+        snap = sc.ShortcutSnapshot(sc._empty_state(), live_ok=True, live_binds=live)
+        cids = snap.conflict_ids()
+        self.assertEqual(len(cids), 2)
+        conflict_descs = {it["description"] for it in snap.items if it["id"] in cids}
+        self.assertEqual(conflict_descs, {"Full screen A", "Full screen B"})
+
+        md = sc.format_markdown_cheatsheet(snap, {"apps": "Apps", "windows": "Windows & Tiling"})
+        self.assertIn("# Hyprland & Omarchy Shortcuts", md)
+        self.assertIn("| `Super + Enter` | Terminal \\| Shell | Hyprland |", md)
+        self.assertIn("| `Super + F` | Full screen A | Hyprland |", md)
 
 
 class SnapshotAndMutationTests(unittest.TestCase):
@@ -338,6 +450,39 @@ class PersistenceAndRollbackTests(unittest.TestCase):
                 reloaded_state = sc.load_state()
                 self.assertEqual(len(reloaded_state["custom"]), 1)
                 self.assertEqual(reloaded_state["custom"][0]["key"], "T")
+
+    def test_partial_write_failure_rolls_back_and_symlink_safe_unlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            hypr_dir = tmp_path / "hypr"
+            hypr_dir.mkdir(mode=0o700)
+            hypr_main = hypr_dir / "hyprland.lua"
+            hypr_main.write_text('require("default.hypr.omarchy")\n', encoding="utf-8")
+            lua_file = hypr_dir / sc.SHORTCUTS_LUA_NAME
+            lua_file.write_text("-- original lua\n", encoding="utf-8")
+            state_file = tmp_path / "sm" / "shortcuts.json"
+
+            # 1. Partial write failure when write_private_json raises OSError rolls back lua_file
+            with mock.patch.object(sc, "HYPR_DIR", hypr_dir), \
+                    mock.patch.object(sc, "STATE_FILE", state_file), \
+                    mock.patch.object(core, "write_private_json", side_effect=OSError("disk full")):
+                s1, _ = sc.add_custom(sc._empty_state(), sc.make_combo(["SUPER", "ALT"], "T"), "Test", "command", "true")
+                ok, msg = sc.save_and_apply(s1, reload_hypr=False)
+                self.assertFalse(ok)
+                self.assertIn("disk full", msg)
+                self.assertEqual(lua_file.read_text(encoding="utf-8"), "-- original lua\n")
+
+            # 2. _rollback refuses to unlink a symlinked STATE_FILE
+            sm_dir = tmp_path / "sm"
+            sm_dir.mkdir(mode=0o700, exist_ok=True)
+            victim = tmp_path / "victim.json"
+            victim.write_text("keep me", encoding="utf-8")
+            state_file.symlink_to(victim)
+            with mock.patch.object(sc, "STATE_FILE", state_file):
+                sc._rollback(lua_file, "-- original lua\n", None)
+            self.assertTrue(state_file.is_symlink())
+            self.assertTrue(victim.is_file())
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep me")
 
     def test_refuses_symlink_hyprland_lua(self):
         with tempfile.TemporaryDirectory() as tmp:

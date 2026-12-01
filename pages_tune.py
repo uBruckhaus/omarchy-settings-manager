@@ -61,8 +61,8 @@ def _combo_row(
     selected: int = 0,
     subtitle: str = "",
 ) -> Adw.ComboRow:
-    # Adw.ComboRow sets use_markup=False by default (plain text, not Pango markup).
     row = Adw.ComboRow(title=title, use_subtitle=False)
+    row.set_use_markup(False)
     row.set_title_lines(2)
     row.set_subtitle_lines(3)
     if subtitle:

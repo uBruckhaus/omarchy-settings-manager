@@ -119,5 +119,18 @@
   "{0} — your binding “{1}”; click to rebind": "{0} — tua scorciatoia «{1}»; fai clic per riassegnare",
   "“{0}” works again.": "«{0}» funziona di nuovo.",
   "✓ Free.": "✓ Libero.",
-  "✓ Tested — ran “{0}”.": "✓ Testato — eseguito «{0}»."
+  "✓ Tested — ran “{0}”.": "✓ Testato — eseguito «{0}».",
+  "Conflicts": "Conflitti",
+  "conflict": "conflitto",
+  "No shortcut conflicts found.": "Nessun conflitto di scorciatoie trovato.",
+  "Copy cheat sheet": "Copia riepilogo",
+  "Copy active shortcuts as a Markdown table": "Copia le scorciatoie attive come tabella Markdown",
+  "Hyprland & Omarchy Shortcuts": "Scorciatoie Hyprland e Omarchy",
+  "Shortcut": "Scorciatoia",
+  "No active shortcuts to copy.": "Nessuna scorciatoia attiva da copiare.",
+  "Could not copy to clipboard.": "Impossibile copiare negli appunti.",
+  "\u0004Copied {0} shortcut as Markdown.": [
+    "{0} scorciatoia copiata come Markdown.",
+    "{0} scorciatoie copiate come Markdown."
+  ]
 }
