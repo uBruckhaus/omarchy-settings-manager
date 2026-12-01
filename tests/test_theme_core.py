@@ -370,6 +370,9 @@ class SafeImageTests(unittest.TestCase):
         self.assertIsNone(tc.safe_image(no_ihdr))
         huge_len = good[:8] + struct.pack(">I", 2**31) + good[12:]
         self.assertIsNone(tc.safe_image(huge_len))
+        # A small first IHDR followed by a second, huge one is refused, not passed on to the decoder.
+        second_ihdr = png_chunk(b"IHDR", struct.pack(">IIBBBBB", 30000, 30000, 8, 2, 0, 0, 0))
+        self.assertIsNone(tc.safe_image(make_png(extra=(second_ihdr,))))
 
     def test_jpeg_drops_app1_and_reads_sof(self):
         cleaned, width, height = tc.safe_image(make_jpeg())

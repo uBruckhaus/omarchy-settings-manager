@@ -43,6 +43,20 @@ MAX_OUTPUT = 4 * 1024 * 1024
 MAX_SETTING_TEXT = 4096
 
 
+def xdg_home(name: str, default: Path) -> Path:
+    """An XDG base directory variable ($XDG_STATE_HOME, $XDG_DATA_HOME, …) when it is an absolute
+    path; else `default` (the XDG spec: a relative value is invalid and is ignored)."""
+    value = os.environ.get(name, "")
+    return Path(value) if value and os.path.isabs(value) else default
+
+
+def xdg_dirs(name: str, default: list) -> list:
+    """The absolute entries of a colon-separated XDG list ($XDG_DATA_DIRS); relative ones are
+    ignored, and `default` is used when none is left."""
+    parts = [p for p in os.environ.get(name, "").split(":") if p and os.path.isabs(p)]
+    return [Path(p) for p in (parts or default)]
+
+
 def valid_id(value) -> bool:
     return isinstance(value, str) and bool(ID_RE.match(value)) and ".." not in value
 

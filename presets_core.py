@@ -497,7 +497,7 @@ def _atomic_write_json(
 
 def get_runtime_dir() -> Path:
     runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if runtime:
+    if runtime and os.path.isabs(runtime):         # a relative value is ignored (XDG spec)
         rpath = Path(runtime)
         try:
             st = os.lstat(rpath)
@@ -659,8 +659,8 @@ def autostart_path() -> Path:
     """Shared autostart approvals path: ``${XDG_STATE_HOME:-~/.local/state}/ubruckhaus.simple-tile/autostart.json``."""
     if AUTOSTART_FILE != _DEFAULT_AUTOSTART_FILE:
         return AUTOSTART_FILE
-    state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
-    return Path(state_home) / WP_PLUGIN_ID / "autostart.json"
+    state_home = core.xdg_home("XDG_STATE_HOME", Path.home() / ".local/state")   # a relative value is ignored
+    return state_home / WP_PLUGIN_ID / "autostart.json"
 
 
 def snapshot_of(layout: object) -> dict | None:
@@ -1349,6 +1349,16 @@ def omarchy_workspace_modes(ws_ids=SHOWN_WORKSPACES) -> dict[str, str]:
     return modes
 
 
+def _write_all(fd: int, raw: bytes) -> None:
+    """os.write until every byte is written (a short write continues; none at all is an error)."""
+    view = memoryview(raw)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("Short write")
+        view = view[written:]
+
+
 def _set_omarchy_mode(ws: int, mode: str, *, dry_run: bool = False) -> bool:
     """Set a workspace's Omarchy tiling mode; False (not an exception) when its file can't be written."""
     try:
@@ -1381,7 +1391,7 @@ def _set_omarchy_mode_unchecked(ws: int, mode: str, *, dry_run: bool = False) ->
             tmp = f".{ws}.{os.urandom(6).hex()}.tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=dfd)
             try:
-                os.write(fd, raw)
+                _write_all(fd, raw)
                 os.fsync(fd)
                 os.close(fd)
                 fd = -1
@@ -1436,19 +1446,49 @@ def read_live_state() -> dict:
 
 # --- Fixed Lua generation & live preset application ----------------------------------------------
 
+MAX_MONITOR_PX = 65536             # hyprctl geometry outside these ranges is not used
+MAX_MONITOR_POS = 1_000_000
+MAX_MONITOR_SCALE = 10.0
+
+
+def _hypr_num(value: object, low: float, high: float) -> float | None:
+    """A finite number (not a bool) in low..high from hyprctl JSON, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) and low <= number <= high else None
+
+
+def _hypr_pair(value: object) -> tuple[float, float]:
+    """A client's `at`/`size` as two finite numbers; (0, 0) when hyprctl sent something else."""
+    return (float(value[0]), float(value[1])) if _valid_pair(value) else (0.0, 0.0)
+
+
+def _valid_monitor(monitor: object) -> bool:
+    return (isinstance(monitor, dict) and _hypr_num(monitor.get("width"), 1, MAX_MONITOR_PX) is not None
+            and _hypr_num(monitor.get("height"), 1, MAX_MONITOR_PX) is not None)
+
+
+def _usable_client(client: object) -> bool:
+    """A hyprctl client whose fields build_preset_lua reads have the expected types."""
+    return (isinstance(client, dict) and isinstance(client.get("workspace") or {}, dict)
+            and isinstance(client.get("tags") or [], list))
+
+
 def _floating_geometry(monitor: dict, index: int) -> tuple[int, int, int, int]:
-    scale = float(monitor.get("scale") or 1.0)
-    if not math.isfinite(scale) or scale <= 0:
-        scale = 1.0
-    reserved = list(monitor.get("reserved") or []) + [0, 0, 0, 0]
-    left, top, right, bottom = [int(v) if isinstance(v, (int, float)) else 0 for v in reserved[:4]]
+    """Centered floating box on `monitor` (checked by _valid_monitor); every hyprctl number is
+    range-checked, so the result is four bounded ints."""
+    scale = _hypr_num(monitor.get("scale"), 0.1, MAX_MONITOR_SCALE) or 1.0
+    reserved = list(monitor.get("reserved") or []) if isinstance(monitor.get("reserved"), list) else []
+    reserved += [0, 0, 0, 0]
+    left, top, right, bottom = [int(_hypr_num(v, 0, MAX_MONITOR_PX) or 0) for v in reserved[:4]]
     width = float(monitor["width"]) / scale - left - right
     height = float(monitor["height"]) / scale - top - bottom
     w = max(200, round(width * FLOAT_WIDTH))
     h = max(160, round(height * FLOAT_HEIGHT))
     step = FLOAT_CASCADE * (index % 6)
-    mx = int(monitor.get("x") or 0)
-    my = int(monitor.get("y") or 0)
+    mx = int(_hypr_num(monitor.get("x"), -MAX_MONITOR_POS, MAX_MONITOR_POS) or 0)
+    my = int(_hypr_num(monitor.get("y"), -MAX_MONITOR_POS, MAX_MONITOR_POS) or 0)
     x = mx + left + round((width - w) / 2) - FLOAT_CASCADE * 2 + step
     y = my + top + round((height - h) / 2) - FLOAT_CASCADE * 2 + step
     return int(w), int(h), int(x), int(y)
@@ -1468,7 +1508,8 @@ def build_preset_lua(
     """Generate the deterministic list of fixed Lua snippets to apply ``preset`` on ``ws``.
 
     Pure function: only validated ints, validated hex addresses, whitelisted preset names,
-    and formatted finite doubles enter the returned Lua code.
+    and formatted finite doubles enter the returned Lua code. hyprctl's monitor and client
+    geometry is type- and range-checked first (malformed entries are skipped or read as 0).
     """
     if not valid_ws(ws):
         raise ValueError("invalid workspace id")
@@ -1480,7 +1521,7 @@ def build_preset_lua(
     if original_ws is not None and not valid_ws(original_ws):
         original_ws = None
 
-    all_clients = [c for c in (clients or []) if isinstance(c, dict)]
+    all_clients = [c for c in (clients or []) if _usable_client(c)]
     lua_cmds: list[str] = []
 
     def _unfloat_cmds() -> list[str]:
@@ -1514,8 +1555,8 @@ def build_preset_lua(
             if (c.get("workspace") or {}).get("id") == ws and c.get("floating")
         )
         by_id = {
-            m.get("id"): m for m in (monitors or [])
-            if isinstance(m, dict) and isinstance(m.get("width"), (int, float)) and isinstance(m.get("height"), (int, float))
+            m["id"]: m for m in (monitors or [])
+            if _valid_monitor(m) and isinstance(m.get("id"), int) and not isinstance(m.get("id"), bool)
         }
         tiled = [c for c in all_clients if (c.get("workspace") or {}).get("id") == ws and _is_tiled(c)]
         for idx, c in enumerate(tiled):
@@ -1524,7 +1565,8 @@ def build_preset_lua(
             addr = normalize_addr(c["address"])
             lua_cmds.append(f'hl.dispatch(hl.dsp.window.float({{window="address:{addr}", action="on"}}))')
             lua_cmds.append(f'hl.dispatch(hl.dsp.window.tag({{window="address:{addr}", tag="+{FLOAT_TAG}"}}))')
-            mon = by_id.get(c.get("monitor"))
+            mon_id = c.get("monitor")
+            mon = by_id.get(mon_id) if isinstance(mon_id, int) and not isinstance(mon_id, bool) else None
             if mon:
                 w, h, x, y = _floating_geometry(mon, already + idx)
                 lua_cmds.append(f'hl.dispatch(hl.dsp.window.resize({{window="address:{addr}", x={w}, y={h}, relative=false}}))')
@@ -1585,9 +1627,9 @@ def build_preset_lua(
         if preset in ("side-by-side", "stacked", "columns"):
             lua_cmds.append(f'hl.workspace_rule({{ workspace = "{ws}", layout = "dwindle" }})')
             c1, c2 = ws_clients[0], ws_clients[1]
-            at1, at2 = c1.get("at") or [0, 0], c2.get("at") or [0, 0]
-            dx = abs(float(at1[0]) - float(at2[0]))
-            dy = abs(float(at1[1]) - float(at2[1]))
+            at1, at2 = _hypr_pair(c1.get("at")), _hypr_pair(c2.get("at"))
+            dx = abs(at1[0] - at2[0])
+            dy = abs(at1[1] - at2[1])
             if preset in ("side-by-side", "columns") and not (dx > dy):
                 lua_cmds.append('hl.dispatch(hl.dsp.layout("togglesplit"))')
             elif preset == "stacked" and not (dy > dx):
@@ -1616,11 +1658,11 @@ def build_preset_lua(
     elif n >= 4:
         if preset == "columns":
             lua_cmds.append(f'hl.workspace_rule({{ workspace = "{ws}", layout = "dwindle" }})')
-            stacked = [c for c in ws_clients if (c.get("size") or [0, 0])[1] < 900]
+            stacked = [c for c in ws_clients if _hypr_pair(c.get("size"))[1] < 900]
             if stacked:
                 seen_x: list[float] = []
                 for s in stacked:
-                    sx = float((s.get("at") or [0, 0])[0])
+                    sx = _hypr_pair(s.get("at"))[0]
                     if not any(abs(sx - px) < 30 for px in seen_x):
                         seen_x.append(sx)
                         if valid_addr(s.get("address")):

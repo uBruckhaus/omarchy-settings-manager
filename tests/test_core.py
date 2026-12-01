@@ -338,3 +338,20 @@ class RoundSixTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class XdgTest(unittest.TestCase):
+    def test_relative_xdg_values_are_ignored(self):
+        import os
+        import icons_core as ic
+        default = Path("/home/someone/.local/state")
+        for value, want in (("/abs/state", Path("/abs/state")), ("rel/state", default), ("./x", default),
+                            ("", default)):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"XDG_STATE_HOME": value}):
+                self.assertEqual(core.xdg_home("XDG_STATE_HOME", default), want)
+        with mock.patch.dict(os.environ, {"XDG_DATA_DIRS": "rel:/usr/share::./x:/opt/share"}):
+            self.assertEqual(core.xdg_dirs("XDG_DATA_DIRS", ["/d"]), [Path("/usr/share"), Path("/opt/share")])
+        with mock.patch.dict(os.environ, {"XDG_DATA_DIRS": "rel:./x"}):
+            self.assertEqual(core.xdg_dirs("XDG_DATA_DIRS", ["/d"]), [Path("/d")])
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": "rel/share", "XDG_DATA_DIRS": "rel"}):
+            self.assertTrue(all(p.is_absolute() for p in ic.icon_base_dirs()))

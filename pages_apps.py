@@ -78,8 +78,7 @@ class AppsPages(PageGroup):
         self.search: dict[str, Gtk.SearchEntry] = {}
         self.status: dict[str, Gtk.Label] = {}
         self.lists: dict[str, Gtk.Box] = {}
-        self.textures: dict = {}           # icon file path -> Gdk.Texture (or None: unusable)
-        self.icon_bytes: dict = {}
+        self.icons = apps_core.IconCache()  # icon file bytes per page -> Gdk.Texture (or None: unusable)
         self.updates: dict | None = None   # check_system_updates() answer
         self.updates_at = 0.0
         self.checking_updates = False
@@ -128,12 +127,13 @@ class AppsPages(PageGroup):
                 return
             if not isinstance(result, dict) or not result.get("ok"):
                 self.data[key] = None
+                self.icons.set_page(key, {})
                 clear(box)
                 error = result.get("error") if isinstance(result, dict) else ""
                 box.append(_note_group(_("The apps could not be read."), str(error or "")))
                 return
             self.data[key] = result
-            self.icon_bytes.update(result.get("icons") or {})
+            self.icons.set_page(key, result.get("icons") or {})
             self.render(key)
             if key == "apps":
                 self.check_releases()
@@ -164,8 +164,9 @@ class AppsPages(PageGroup):
 
     def check_releases(self) -> None:
         data = self.data.get("apps") or {}
+        # A pinned app shows its pinned release, so GitHub is asked only about apps without a pin.
         repos = [a["repo"] for a in [*data.get("installed", []), *data.get("available", [])]
-                 if a.get("release") and a.get("repo")]
+                 if a.get("release") and a.get("repo") and release_pins.pinned_tag(a["repo"]) is None]
         if self.checking_releases or not repos:
             return
         self.checking_releases = True
@@ -219,13 +220,10 @@ class AppsPages(PageGroup):
 
     def icon(self, name: str) -> Gtk.Image:
         """A 32 px icon: a theme icon by name, or an icon file read (size-capped) by the backend and
-        turned into a texture once."""
+        turned into a texture once per file content (a changed file gets a new one on reload)."""
         image = Gtk.Image(pixel_size=ICON_SIZE)
         if name and name.startswith("/"):
-            if name not in self.textures:
-                data = self.icon_bytes.get(name)
-                self.textures[name] = _icon_texture(data, ICON_SIZE * 2) if data else None
-            texture = self.textures.get(name)
+            texture = self.icons.get(name, lambda data: _icon_texture(data, ICON_SIZE * 2))
             if texture is not None:
                 image.set_from_paintable(texture)
             else:
@@ -259,13 +257,11 @@ class AppsPages(PageGroup):
     # ===== Maprisma apps =====================================================================
 
     def _release_of(self, app: dict) -> dict | None:
-        return self.releases.get(app.get("repo")) if app.get("release") else None
+        # The pinned release for a pinned app (never GitHub's current "latest"), else GitHub's answer.
+        return apps_core.offered_release(app, self.releases)
 
     def _maprisma_update(self, app: dict) -> str:
-        release = self._release_of(app)
-        if not release or not app.get("version") or app.get("how") not in ("tarball", "appimage", "pacman"):
-            return ""
-        return release["version"] if apps_core.newer(release.get("version", ""), app["version"]) else ""
+        return apps_core.maprisma_update(app, self.releases)
 
     def render_maprisma(self) -> None:
         box = self.lists["apps"]
@@ -281,7 +277,8 @@ class AppsPages(PageGroup):
             self._set_status("apps", _("Asking GitHub for the latest releases…"))
         elif self.releases_at:
             pending = sum(1 for a in data.get("installed", []) if self._maprisma_update(a))
-            asked = [a for a in [*data.get("installed", []), *data.get("available", [])] if a.get("release")]
+            asked = [a for a in [*data.get("installed", []), *data.get("available", [])]
+                     if a.get("release") and release_pins.pinned_tag(a.get("repo") or "") is None]
             unanswered = sum(1 for a in asked if self.releases.get(a["repo"]) is None)
             text = (ngettext("{0} app has an update.", "{0} apps have updates.", pending).format(pending)
                     if pending else _("Everything is up to date."))
@@ -397,10 +394,12 @@ class AppsPages(PageGroup):
             latest = release["tag"]
         else:
             latest = _("not checked") if app.get("release") else _("no release")
+        # A pinned app names the release reviewed with this version, not GitHub's current "latest".
+        release_label = _("Reviewed release") if (release or {}).get("pinned") else _("Latest release")
         facts = [
             (_("Installed as"), _(HOW_NAMES.get(app.get("how"), "launcher only"))),
             (_("Version"), app.get("version") or _("unknown")),
-            (_("Latest release"), latest),
+            (release_label, latest),
             (_("GitHub"), _github(app["repo"]) if app.get("repo") else ""),
             (_("Folder"), app.get("folder") or ""),
             (_("Program"), app.get("program") or ""),

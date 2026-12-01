@@ -76,6 +76,30 @@ class ReleasePinsTest(unittest.TestCase):
         self.assertIsNone(rp.pinned_release("maprisma/theme", arch="riscv64"))
         self.assertIsNone(rp.pinned_release("maprisma/theme", arch="aarch64"))   # no arm build pinned yet
 
+    def test_update_mark_and_details_name_the_pin_not_github_latest(self):
+        tag = rp.RELEASE_PINS["maprisma/theme"][0]
+        pinned = tag.lstrip("v")
+        # GitHub (mutable) says a much newer release is "latest": it is never shown for a pinned app.
+        github = {"maprisma/theme": {"tag": "v99.0.0", "version": "99.0.0", "page": "https://example.invalid/",
+                                     "appimage": None},
+                  "someone/unpinned": {"tag": "v2.0.0", "version": "2.0.0", "page": "https://example.invalid/",
+                                       "appimage": None}}
+        old = {"repo": "maprisma/theme", "release": True, "version": "0.0.1", "how": "appimage"}
+        current = dict(old, version=pinned)
+        for arch in ("x86_64", "riscv64"):                   # also where no file is pinned for the machine
+            with self.subTest(arch=arch), mock.patch("platform.machine", return_value=arch):
+                release = ac.offered_release(old, github)
+                self.assertEqual(release["tag"], tag)
+                self.assertTrue(release["pinned"])
+                self.assertEqual(ac.maprisma_update(old, github), pinned)
+                self.assertEqual(ac.maprisma_update(current, github), "")   # up to date with the pin
+        unpinned = {"repo": "someone/unpinned", "release": True, "version": "1.0.0", "how": "tarball"}
+        self.assertEqual(ac.maprisma_update(unpinned, github), "2.0.0")
+        self.assertEqual(ac.maprisma_update(unpinned, {"someone/unpinned": "junk"}), "")
+        self.assertIsNone(ac.offered_release(dict(old, release=False), github))
+        self.assertEqual(ac.maprisma_update(dict(old, how="source"), github), "")
+        self.assertIsNone(rp.pinned_tag("someone/unpinned"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,6 +62,7 @@
   "Installed with pacman and kept current by Omarchy's update.": "Zainstalowane przez pacman i aktualizowane przez aktualizację Omarchy.",
   "It didn't start: {0}": "Nie uruchomiło się: {0}",
   "Latest release": "Najnowsze wydanie",
+  "Reviewed release": "Sprawdzone wydanie",
   "Launchers in ~/.local/share/applications and other apps without a package.": "Skróty w ~/.local/share/applications i inne aplikacje bez pakietu.",
   "Local apps": "Aplikacje lokalne",
   "Move to trash": "Przenieś do kosza",

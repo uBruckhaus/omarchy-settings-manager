@@ -14,6 +14,7 @@ removed or trashed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -59,6 +60,7 @@ MAX_DESKTOP_BYTES = 64 * 1024
 MAX_APPIMAGES = 500
 MAX_ICON_BYTES = 512 * 1024
 MAX_ICON_TOTAL = 16 * 1024 * 1024
+MAX_ICON_TEXTURES = 1024          # decoded icons kept by the Apps pages
 MAX_PROCS = 5000
 MAX_CMDLINE = 8192
 MAX_LIST_OUTPUT = 4 * 1024 * 1024
@@ -142,10 +144,34 @@ def newer(available: str, installed: str) -> bool:
     return bool(a) and bool(b) and a > b
 
 
+def offered_release(app: dict, releases: dict) -> dict | None:
+    """The release the Apps page names for a Maprisma app (update pill, Details, Release page): the
+    one pinned with this plugin version when there is one, never GitHub's current "latest" then;
+    GitHub's answer (`releases[repo]`) only for an app without a pin."""
+    if not isinstance(app, dict) or not app.get("release"):
+        return None
+    repo = app.get("repo") or ""
+    pinned = release_pins.pinned_tag(repo)
+    if pinned is not None:
+        return pinned
+    answer = releases.get(repo) if isinstance(releases, dict) else None
+    return answer if isinstance(answer, dict) else None
+
+
+def maprisma_update(app: dict, releases: dict) -> str:
+    """The version an installed Maprisma app could update to ("" for none): the offered release
+    when it is newer than the installed version."""
+    release = offered_release(app, releases)
+    if not release or not app.get("version") or app.get("how") not in ("tarball", "appimage", "pacman"):
+        return ""
+    version = str(release.get("version") or "")
+    return version if newer(version, str(app["version"])) else ""
+
+
 def _lstat(path: Path):
     try:
         return os.lstat(path)
-    except OSError:
+    except (OSError, ValueError):                   # ValueError: a NUL byte in the path
         return None
 
 
@@ -595,19 +621,61 @@ def read_icon_files(apps: list[dict]) -> dict:
             fd = os.open(icon, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW)
             with os.fdopen(fd, "rb") as handle:
                 opened = os.fstat(handle.fileno())        # the file actually opened, not the lstat'ed one
-                if not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_ICON_BYTES:
+                if (not stat.S_ISREG(opened.st_mode) or opened.st_size > MAX_ICON_BYTES
+                        or total + opened.st_size > MAX_ICON_TOTAL):
                     continue
                 text = handle.read(MAX_ICON_BYTES + 1)
-        except OSError:
+        except (OSError, ValueError):
             continue
         if text is None or len(text) > MAX_ICON_BYTES:
             continue
         text = icon_bytes_ok(icon, text)
-        if text is None:
+        # The total is checked before an icon is added, on what is kept: never above MAX_ICON_TOTAL,
+        # even when a file grew between the checks above and the read.
+        if text is None or total + len(text) > MAX_ICON_TOTAL:
             continue
         out[icon] = text
         total += len(text)
     return out
+
+
+class IconCache:
+    """The icon file bytes each Apps page got on its last load and the textures made from them.
+
+    A texture is keyed by (path, size, content digest), so an icon file that changed on disk gets
+    a new texture on the next load; textures for icons no page returns any more are dropped, and
+    at most ``limit`` are kept (the oldest goes first). ``make`` may return None (unusable bytes),
+    which is cached too."""
+
+    def __init__(self, limit: int = MAX_ICON_TEXTURES):
+        self.limit = max(1, int(limit))
+        self.pages: dict = {}             # page key -> {path: ((path, size, digest), bytes)}
+        self.made: dict = {}              # (path, size, digest) -> texture | None
+
+    def set_page(self, page: str, icons) -> None:
+        entries: dict = {}
+        for path, data in (icons.items() if isinstance(icons, dict) else ()):
+            if isinstance(path, str) and path.startswith("/") and isinstance(data, (bytes, bytearray)) and data:
+                data = bytes(data)
+                digest = hashlib.blake2b(data, digest_size=16).digest()
+                entries[path] = ((path, len(data), digest), data)
+        self.pages[page] = entries
+        live = {key for page_entries in self.pages.values() for key, _data in page_entries.values()}
+        self.made = {key: value for key, value in self.made.items() if key in live}
+
+    def get(self, path: str, make):
+        for page_entries in self.pages.values():
+            entry = page_entries.get(path)
+            if entry is not None:
+                break
+        else:
+            return None
+        key, data = entry
+        if key not in self.made:
+            while len(self.made) >= self.limit:
+                self.made.pop(next(iter(self.made)))
+            self.made[key] = make(data)
+        return self.made[key]
 
 
 # --- System apps ----------------------------------------------------------------------------------

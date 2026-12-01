@@ -337,6 +337,43 @@ class LuaGenerationGoldenTests(unittest.TestCase):
         cmds = pc.build_preset_lua(2, "floating", 2, None, clients=hostile_clients)
         self.assertEqual(cmds, [])
 
+    def test_build_preset_lua_survives_malformed_hyprctl_geometry(self):
+        inf, nan = float("inf"), float("nan")
+        weird_values = [inf, -inf, nan, True, "1920", None, [1], {"a": 1}, 10**30, -5]
+        clients = [
+            {"address": "0x1", "workspace": {"id": 2}, "mapped": True, "monitor": 0, "at": [inf, 0], "size": [nan, 1]},
+            {"address": "0x2", "workspace": {"id": 2}, "mapped": True, "monitor": [0], "at": [1], "size": "big"},
+            {"address": "0x3", "workspace": {"id": 2}, "mapped": True, "monitor": 1, "at": ["0", None]},
+            {"address": "0x4", "workspace": {"id": 2}, "mapped": True, "monitor": 2, "at": None, "size": [True, 5]},
+            {"address": "0x5", "workspace": "2", "mapped": True},             # wrong type: skipped
+            {"address": "0x6", "workspace": {"id": 2}, "mapped": True, "tags": 7},
+        ]
+        monitors = [
+            {"id": 0, "width": inf, "height": 1080},                           # not a usable monitor
+            {"id": [1], "width": 1920, "height": 1080},                        # unhashable id
+            {"id": 1, "width": 1920, "height": 1080, "scale": nan, "x": 10**30, "y": "0",
+             "reserved": [inf, -3, "x", 10**12]},
+            {"id": 2, "width": 1920, "height": 1080, "scale": 0, "x": True, "y": nan, "reserved": "junk"},
+            {"id": True, "width": 10**9, "height": 1080},
+        ]
+        for preset in pc.LAYOUT_PRESETS:
+            for subset in (clients[:2], clients[:4], clients):
+                with self.subTest(preset=preset, n=len(subset)):
+                    cmds = pc.build_preset_lua(2, preset, 4, None, clients=subset, monitors=monitors, original_ws=1)
+                    self.assertTrue(all(isinstance(c, str) for c in cmds))
+                    for c in cmds:
+                        self.assertNotIn("nan", c.lower())
+                        self.assertNotIn("inf", c.lower())
+        for value in weird_values:
+            mon = {"id": 0, "width": 1920, "height": 1080, "scale": value, "x": value, "y": value,
+                   "reserved": [value] * 4}
+            w, h, x, y = pc._floating_geometry(mon, 3)
+            for number in (w, h, x, y):
+                self.assertIsInstance(number, int)
+                self.assertLess(abs(number), 2 * pc.MAX_MONITOR_POS)
+        floated = pc.build_preset_lua(2, "floating", 2, None, clients=clients[2:4], monitors=monitors)
+        self.assertEqual(sum("window.resize" in c for c in floated), 2)       # sane monitors still used
+
 
 class PreviewGeometryTests(unittest.TestCase):
     def test_preset_rects_all_nine_presets_normalized(self):
@@ -827,3 +864,48 @@ class OmarchyModeWriteErrorsTest(__import__("unittest").TestCase):
                     mock.patch.object(presets_core, "_hypr_eval", return_value=core.Result(0, "ok", "")):
                 self.assertFalse(presets_core._set_omarchy_mode(3, "scrolling"))
             self.assertEqual(list(real.iterdir()), [])
+
+
+class XdgAndShortWriteTest(unittest.TestCase):
+    def test_relative_xdg_state_home_is_ignored(self):
+        with tempfile.TemporaryDirectory() as home:
+            for value in ("relative/state", "./state", "state", ""):
+                with self.subTest(value=value), mock.patch.dict(os.environ, {"XDG_STATE_HOME": value, "HOME": home}):
+                    self.assertEqual(pc.autostart_path(),
+                                     Path(home) / ".local/state" / pc.WP_PLUGIN_ID / "autostart.json")
+            # A relative XDG_RUNTIME_DIR naming a private folder in the working directory is not used.
+            (Path(home) / "rt").mkdir(mode=0o700)
+            cwd = os.getcwd()
+            try:
+                os.chdir(home)
+                with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": "rt"}), \
+                        mock.patch.object(pc.os, "mkdir"):                # no real /tmp folder made
+                    runtime = pc.get_runtime_dir()
+            finally:
+                os.chdir(cwd)
+            self.assertTrue(runtime.is_absolute())
+            self.assertNotEqual(runtime, Path("rt"))
+
+    def test_workspace_mode_file_survives_short_writes(self):
+        real_write = os.write
+        calls = []
+
+        def one_byte_at_a_time(fd, data):
+            calls.append(len(data))
+            return real_write(fd, bytes(data[:1]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            modes = Path(tmp) / "workspace-layouts"
+            with mock.patch.object(pc, "OMARCHY_MODES_DIR", modes), \
+                    mock.patch.object(pc, "omarchy_modes_supported", return_value=True), \
+                    mock.patch.object(pc, "omarchy_default_mode", return_value="dwindle"), \
+                    mock.patch.object(pc, "_hypr_eval", return_value=core.Result(0, "ok", "")), \
+                    mock.patch.object(core, "run", return_value=core.Result(0, "", "")), \
+                    mock.patch.object(pc.os, "write", side_effect=one_byte_at_a_time):
+                self.assertTrue(pc._set_omarchy_mode(3, "scrolling"))
+            self.assertEqual((modes / "3.lua").read_text(),
+                             'o.workspace_mode({ workspace = "3", mode = "scrolling" })\n')
+            self.assertGreater(len(calls), 1)
+            with mock.patch.object(pc.os, "write", return_value=0), \
+                    self.assertRaises(OSError):
+                pc._write_all(0, b"x")

@@ -38,7 +38,7 @@ MAX_INDEX_THEME_BYTES = 256 * 1024
 HICOLOR_APPS_DIR = Path.home() / ".local/share/icons/hicolor/scalable/apps"
 ICONS_STATE_DIR = Path.home() / ".config/omarchy/settings-manager/icons"
 GALLERY_CACHE_DIR = (
-    Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    core.xdg_home("XDG_CACHE_HOME", Path.home() / ".cache")        # a relative value is ignored
     / "omarchy-settings-manager/icon-gallery"
 )
 GTK_SETTINGS_INI = Path.home() / ".config/gtk-3.0/settings.ini"
@@ -492,7 +492,7 @@ def _atomic_write_bytes(path: Path, data: bytes, *, mode: int = 0o600, private_d
 def icon_base_dirs() -> list[Path]:
     """XDG icon base directories in lookup order, user directories first."""
     home = Path.home()
-    xdg_data_home = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local/share"))
+    xdg_data_home = core.xdg_home("XDG_DATA_HOME", home / ".local/share")   # a relative value is ignored
     raw_xdg = os.environ.get("XDG_DATA_DIRS", "")
     xdg_dirs = [d for d in raw_xdg.split(":") if d and os.path.isabs(d)]
     if not xdg_dirs:

@@ -57,6 +57,7 @@
   "Installed with pacman and kept current by Omarchy's update.": "Geïnstalleerd met pacman en bijgehouden door de update van Omarchy.",
   "It didn't start: {0}": "Het startte niet: {0}",
   "Latest release": "Nieuwste release",
+  "Reviewed release": "Gecontroleerde release",
   "Launchers in ~/.local/share/applications and other apps without a package.": "Starters in ~/.local/share/applications en andere apps zonder pakket.",
   "Local apps": "Lokale apps",
   "Move to trash": "Naar prullenbak",

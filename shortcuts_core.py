@@ -50,6 +50,9 @@ CAPTURE_LUA = (
 
 MAX_LUA_BYTES = 512 * 1024
 MAX_DESKTOP_BYTES = 64 * 1024
+MAX_DESKTOP_FILES = 4000          # .desktop files read by list_desktop_apps, all folders together
+MAX_DESKTOP_SCAN = 20000          # directory entries looked at per folder
+MAX_DESKTOP_ACTIONS = 20          # [Desktop Action …] entries kept per app
 MAX_DESC_LEN = 120
 MAX_CMD_LEN = 512
 
@@ -2507,25 +2510,43 @@ _SETTINGS_MANAGER_PAGES: tuple[tuple[str, str], ...] = (
 )
 
 
+def _desktop_files_in(folder: Path) -> list[Path]:
+    """The *.desktop files directly in `folder`, sorted; at most MAX_DESKTOP_SCAN directory entries
+    are looked at and the first MAX_DESKTOP_FILES names (sorted) kept, so a huge folder can't stall
+    the dialog."""
+    names: list[str] = []
+    try:
+        with os.scandir(folder) as it:
+            for count, entry in enumerate(it):
+                if count >= MAX_DESKTOP_SCAN:
+                    break
+                if entry.name.endswith(".desktop") and not entry.name.startswith("."):   # as glob did
+                    names.append(entry.name)
+    except (OSError, ValueError):
+        return []
+    return [folder / name for name in sorted(names)[:MAX_DESKTOP_FILES]]
+
+
 def list_desktop_apps(dirs: list[Path] | None = None) -> list[dict]:
     """Return sorted visible desktop apps with optional [Desktop Action ...] entries."""
     if dirs is None:
-        data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
-        data_dirs = [Path(d) for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if d.strip()]
+        data_home = core.xdg_home("XDG_DATA_HOME", Path.home() / ".local/share")   # relative values ignored
+        data_dirs = core.xdg_dirs("XDG_DATA_DIRS", ["/usr/local/share", "/usr/share"])
         dirs = [data_home / "applications", *(d / "applications" for d in data_dirs)]
 
     seen_ids: set[str] = set()
     apps: list[dict] = []
+    files_read = 0
     for folder in dirs:
-        if not folder.is_dir():
-            continue
-        try:
-            entries = sorted(folder.glob("*.desktop"))
-        except OSError:
-            continue
+        if files_read >= MAX_DESKTOP_FILES:
+            break
+        entries = _desktop_files_in(folder)
         for path in entries:
             if path.name in seen_ids:
                 continue
+            if files_read >= MAX_DESKTOP_FILES:
+                break
+            files_read += 1
             text = _read_bounded_text(path, MAX_DESKTOP_BYTES)
             if not text:
                 continue
@@ -2558,10 +2579,11 @@ def list_desktop_apps(dirs: list[Path] | None = None) -> list[dict]:
                     elif k == "Type":
                         app_type = v
                     elif k == "Actions":
-                        action_order = [a.strip() for a in v.split(";") if a.strip()]
+                        action_order = [a.strip() for a in v.split(";") if a.strip()][:MAX_DESKTOP_ACTIONS]
                 elif section.startswith("Desktop Action "):
                     act_id = section[len("Desktop Action "):].strip()
-                    if act_id and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", act_id) and k == "Name" and act_id not in action_names:
+                    if (act_id and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", act_id) and k == "Name"
+                            and act_id not in action_names and len(action_names) < MAX_DESKTOP_ACTIONS):
                         action_names[act_id] = _clean_text(v, 100)
             if hidden or app_type != "Application" or not name or not exec_cmd:
                 continue
@@ -2569,6 +2591,8 @@ def list_desktop_apps(dirs: list[Path] | None = None) -> list[dict]:
             actions = []
             ordered_ids = action_order or list(action_names.keys())
             for aid in ordered_ids:
+                if len(actions) >= MAX_DESKTOP_ACTIONS:
+                    break
                 if aid in action_names and action_names[aid]:
                     actions.append({
                         "id": aid,

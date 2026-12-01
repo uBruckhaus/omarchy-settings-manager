@@ -340,6 +340,52 @@ class ScanTests(Sandbox):
                 {"icon": str(other)}, {"icon": "firefox"}, {"icon": "/dev/zero.png"}]
         self.assertEqual(list(ac.read_icon_files(apps)), [str(small)])
 
+    def test_icon_total_is_never_overshot(self):
+        one = self.write(self.root / "icons/one.png", self._png(4, 4))
+        two = self.write(self.root / "icons/two.png", self._png(4, 5))
+        apps = [{"icon": str(one)}, {"icon": str(two)}, {"icon": str(self.root / "icons/nul\0.png")}]
+        real_lstat = ac._lstat
+
+        def grown_later(path):                   # lstat saw an empty file; it grew before the open
+            st = real_lstat(path)
+            return None if st is None else os.stat_result((st.st_mode, *st[1:6], 0, *st[7:10]))
+
+        cap = one.stat().st_size + two.stat().st_size - 1
+        with mock.patch.object(ac, "MAX_ICON_TOTAL", cap), mock.patch.object(ac, "_lstat", side_effect=grown_later):
+            got = ac.read_icon_files(apps)
+        self.assertEqual(list(got), [str(one)])
+        self.assertLessEqual(sum(len(v) for v in got.values()), cap)
+        self.assertEqual(ac.read_icon_files([{"icon": "/tmp/nul\0.png"}]), {})
+
+    def test_icon_cache_refreshes_prunes_and_is_bounded(self):
+        made = []
+
+        def make(data):
+            made.append(data)
+            return None if data == b"bad" else ("tex", data)
+
+        cache = ac.IconCache(limit=3)
+        cache.set_page("apps", {"/i/a.png": b"one", "/i/bad.png": b"bad", "relative.png": b"x", "/i/s": "str"})
+        self.assertEqual(cache.get("/i/a.png", make), ("tex", b"one"))
+        self.assertEqual(cache.get("/i/a.png", make), ("tex", b"one"))
+        self.assertIsNone(cache.get("/i/bad.png", make))
+        self.assertIsNone(cache.get("/i/bad.png", make))           # unusable bytes cached as None
+        self.assertIsNone(cache.get("relative.png", make))
+        self.assertEqual(made, [b"one", b"bad"])
+        # The file changed on disk: the next load gives new bytes, so a new texture.
+        cache.set_page("apps", {"/i/a.png": b"two"})
+        self.assertEqual(cache.get("/i/a.png", make), ("tex", b"two"))
+        self.assertEqual(len(cache.made), 1)                       # old texture and bad.png pruned
+        # Removed from the page: no texture any more.
+        cache.set_page("apps", {})
+        self.assertIsNone(cache.get("/i/a.png", make))
+        self.assertEqual(cache.made, {})
+        # Bounded even when the pages return more icons than the limit.
+        cache.set_page("system_apps", {f"/i/{n}.png": bytes([n + 1]) for n in range(10)})
+        for n in range(10):
+            cache.get(f"/i/{n}.png", make)
+        self.assertLessEqual(len(cache.made), 3)
+
     def test_parse_desktop_actions_and_open_action_argv(self):
         text = (
             "[Desktop Entry]\n"

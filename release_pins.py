@@ -49,3 +49,17 @@ def pinned_release(repo: str, arch: str | None = None) -> dict | None:
             "appimage": {"name": name, "url": f"https://github.com/{repo}/releases/download/{tag}/{name}",
                          "sha256": sha256, "size": size},
             "pinned": True}
+
+
+def pinned_tag(repo: str) -> dict | None:
+    """The pinned release of `repo` named by its tag only, for any machine (appimage None when this
+    machine has no pinned file): what the Apps page shows as the release it offers. None when unpinned."""
+    pin = RELEASE_PINS.get(repo)
+    if pin is None:
+        return None
+    full = pinned_release(repo)
+    if full is not None:
+        return full
+    tag = pin[0]
+    return {"tag": tag, "version": tag.lstrip("v"), "page": f"https://github.com/{repo}/releases/tag/{tag}",
+            "appimage": None, "pinned": True}

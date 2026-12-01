@@ -181,6 +181,8 @@ def _clean_png(data: bytes) -> tuple[bytes, int, int]:
             if kind != b"IHDR" or length != 13:
                 raise ValueError("PNG without IHDR")
             size = (int.from_bytes(data[pos + 8:pos + 12], "big"), int.from_bytes(data[pos + 12:pos + 16], "big"))
+        elif kind == b"IHDR":
+            raise ValueError("second IHDR")
         if kind in _PNG_KEEP:
             out.append(data[pos:end])
         pos = end

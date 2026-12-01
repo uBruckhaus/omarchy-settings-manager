@@ -517,6 +517,32 @@ class PersistenceAndRollbackTests(unittest.TestCase):
             self.assertEqual(apps[0]["actions"][0]["name"], "App Settings")
             self.assertTrue(apps[0]["actions"][0]["action_value"].endswith("demo.desktop:settings"))
 
+        # Hostile folders: more files than the cap, an app with 200 actions, and relative XDG values.
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / "a", Path(tmp) / "b"
+            first.mkdir()
+            second.mkdir()
+            for n in range(12):
+                (first / f"app{n:02}.desktop").write_text(
+                    f"[Desktop Entry]\nType=Application\nName=App {n:02}\nExec=app{n}\n", encoding="utf-8")
+            (first / ".dot.desktop").write_text("[Desktop Entry]\nType=Application\nName=Dot\nExec=d\n",
+                                                encoding="utf-8")
+            many = "".join(f"[Desktop Action a{n}]\nName=Action {n}\nExec=x\n" for n in range(200))
+            (second / "many.desktop").write_text(
+                "[Desktop Entry]\nType=Application\nName=Many\nExec=many\nActions="
+                + ";".join(f"a{n}" for n in range(200)) + ";\n" + many, encoding="utf-8")
+            with mock.patch.object(sc, "MAX_DESKTOP_FILES", 10):
+                capped = sc.list_desktop_apps([first, second])
+            self.assertEqual([a["name"] for a in capped], [f"App {n:02}" for n in range(10)])
+            many_app = sc.list_desktop_apps([second])[0]
+            self.assertEqual(len(many_app["actions"]), sc.MAX_DESKTOP_ACTIONS)
+            with mock.patch.dict(os.environ, {"XDG_DATA_HOME": "rel/share", "XDG_DATA_DIRS": "rel:" + tmp}), \
+                    mock.patch.object(sc, "_desktop_files_in", return_value=[]) as scanned:
+                sc.list_desktop_apps()
+            looked = [call.args[0] for call in scanned.call_args_list]
+            self.assertTrue(all(p.is_absolute() for p in looked), looked)
+            self.assertIn(Path(tmp) / "applications", looked)
+
         plugins = sc.list_plugin_targets(Path("/nonexistent-plugins-dir"))
         self.assertTrue(any(p["desktop_id"] == "ubruckhaus.settings-manager" for p in plugins))
         sm_entry = next(p for p in plugins if p["desktop_id"] == "ubruckhaus.settings-manager")
