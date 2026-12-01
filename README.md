@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.5.3 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.5.4 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -59,7 +59,11 @@ automatically when at least one other user plugin is installed besides Settings 
   (`omarchy-pkg-drop`) and Update all / Update the system (`omarchy-update`, Omarchy's full update: Arch
   has no partial upgrades). Flatpak uninstall/update, web app and TUI removal (`omarchy-webapp-remove`,
   `omarchy-tui-remove`) run in the same visible terminal without a password; AppImages and local
-  launchers go to the trash (`gio trash`). Every action asks first.
+  launchers go to the trash (`gio trash`). Every action asks first. Each app's ⋮ menu also has
+  **App actions** (the launcher's own Desktop Actions, such as a browser's Private Window, started like
+  the app) and **Add shortcut** (opens the Shortcuts dialog with that app, or one of its actions,
+  already chosen; nothing is saved until you assign a key there). The same two entries are on the
+  Maprisma Apps page.
 - **Maprisma Apps**: the Maprisma apps on this computer (release archive in `~/.local/lib`, AppImage in
   `~/Applications`, pacman package, or built from source), with version, a *running* mark and an update
   mark from each app's latest GitHub release (asked on page load / Refresh only, unauthenticated, cached
