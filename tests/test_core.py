@@ -336,10 +336,6 @@ class RoundSixTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["max_bytes"], 64 * 1024)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class XdgTest(unittest.TestCase):
     def test_relative_xdg_values_are_ignored(self):
         import os
@@ -355,3 +351,7 @@ class XdgTest(unittest.TestCase):
             self.assertEqual(core.xdg_dirs("XDG_DATA_DIRS", ["/d"]), [Path("/d")])
         with mock.patch.dict(os.environ, {"XDG_DATA_HOME": "rel/share", "XDG_DATA_DIRS": "rel"}):
             self.assertTrue(all(p.is_absolute() for p in ic.icon_base_dirs()))
+
+
+if __name__ == "__main__":
+    unittest.main()

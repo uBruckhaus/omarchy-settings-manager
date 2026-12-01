@@ -659,12 +659,13 @@ class IconCache:
                 data = bytes(data)
                 digest = hashlib.blake2b(data, digest_size=16).digest()
                 entries[path] = ((path, len(data), digest), data)
+        self.pages.pop(page, None)        # the page loaded last is looked up first
         self.pages[page] = entries
         live = {key for page_entries in self.pages.values() for key, _data in page_entries.values()}
         self.made = {key: value for key, value in self.made.items() if key in live}
 
     def get(self, path: str, make):
-        for page_entries in self.pages.values():
+        for page_entries in reversed(list(self.pages.values())):
             entry = page_entries.get(path)
             if entry is not None:
                 break

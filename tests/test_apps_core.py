@@ -386,6 +386,14 @@ class ScanTests(Sandbox):
             cache.get(f"/i/{n}.png", make)
         self.assertLessEqual(len(cache.made), 3)
 
+    def test_icon_cache_prefers_the_page_loaded_last(self):
+        cache = ac.IconCache()
+        cache.set_page("apps", {"/i/shared.png": b"old"})
+        cache.set_page("system_apps", {"/i/shared.png": b"new"})   # the file changed, only this page reloaded
+        self.assertEqual(cache.get("/i/shared.png", lambda data: data), b"new")
+        cache.set_page("apps", {"/i/shared.png": b"newest"})
+        self.assertEqual(cache.get("/i/shared.png", lambda data: data), b"newest")
+
     def test_parse_desktop_actions_and_open_action_argv(self):
         text = (
             "[Desktop Entry]\n"

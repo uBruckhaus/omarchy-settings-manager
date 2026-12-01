@@ -833,6 +833,42 @@ class PresetsPageControllerTests(unittest.TestCase):
         self.assertTrue(any("disk full" in t for t in app.toasts))
 
 
+class MalformedWorkspaceEntryTest(unittest.TestCase):
+    """A hyprctl client whose "workspace" is not an object never raises in the client loops."""
+
+    BAD = [{"address": "0x1", "workspace": w, "mapped": True, "class": "x"}
+           for w in ("2", 2, [2], True, {"id": [2]})] + [
+           {"address": "0x9", "workspace": {"id": 2}, "mapped": True, "class": "ok"}, "junk", None]
+
+    def test_ws_id_helper(self):
+        for value in ("2", 2, [2], True, None, "junk", {"id": [2]}, {"id": True}, {"id": "2"}):
+            self.assertIsNone(pc._ws_id({"workspace": value}))
+        self.assertEqual(pc._ws_id({"workspace": "2"}, 0), 0)
+        self.assertIsNone(pc._ws_id("not a dict"))
+        self.assertEqual(pc._ws_id({"workspace": {"id": 4}}), 4)
+        self.assertFalse(pc._is_tiled({"workspace": "3", "mapped": True}))
+
+    def test_client_loops_survive_malformed_workspace(self):
+        def fake(args, timeout=pc.HYPR_TIMEOUT):
+            if args == ["clients"]:
+                return True, list(self.BAD), ""
+            if args == ["workspaces"]:
+                return True, [{"id": 2}], ""
+            return True, {"id": 2}, ""
+
+        with mock.patch.object(pc, "_hypr_json", side_effect=fake):
+            state = pc.read_live_state()
+            self.assertTrue(state["ok"])
+            captured = pc.capture_workspace(2, desktop_apps=[])
+            self.assertTrue(captured["ok"])
+            self.assertEqual(captured["workspace"], 2)
+            store = {"workspaces": {"2": {"apps": [{"id": "ok.desktop", "class": "ok"}]}}}
+            result = pc.restore_workspace(2, store, conflict_action="keep", dry_run=True, desktop_apps=[])
+            self.assertIn("status", result)
+        dicts = [c for c in self.BAD if isinstance(c, dict)]
+        self.assertIsNotNone(pc._find_next_free_workspace(dicts, 1))
+
+
 if __name__ == "__main__":
     unittest.main()
 

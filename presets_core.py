@@ -1295,8 +1295,16 @@ def _hypr_eval(lua: str, timeout: float = HYPR_TIMEOUT) -> core.Result:
     return core.run(["hyprctl", "eval", lua], timeout=timeout)
 
 
+def _ws_id(client: object, default=None):
+    """The integer workspace id of a hyprctl client, or ``default`` when the client, its workspace
+    entry or the id has another type (a malformed reply never raises here or downstream)."""
+    workspace = client.get("workspace") if isinstance(client, dict) else None
+    wid = workspace.get("id") if isinstance(workspace, dict) else None
+    return wid if type(wid) is int else default
+
+
 def _is_tiled(client: dict) -> bool:
-    ws = (client.get("workspace") or {}).get("id", 0)
+    ws = _ws_id(client, 0)
     return (
         valid_ws(ws)
         and bool(client.get("mapped", False))
@@ -1429,7 +1437,7 @@ def read_live_state() -> dict:
     ws_counts: dict[int, int] = {}
     for c in clients:
         if isinstance(c, dict) and c.get("mapped") and not c.get("hidden"):
-            wid = (c.get("workspace") or {}).get("id")
+            wid = _ws_id(c)
             if valid_ws(wid):
                 ws_counts[wid] = ws_counts.get(wid, 0) + 1
     return {
@@ -1528,7 +1536,7 @@ def build_preset_lua(
         cmds: list[str] = []
         for c in all_clients:
             if (
-                (c.get("workspace") or {}).get("id") == ws
+                _ws_id(c) == ws
                 and c.get("floating")
                 and FLOAT_TAG in (c.get("tags") or [])
                 and valid_addr(c.get("address"))
@@ -1552,13 +1560,13 @@ def build_preset_lua(
             return lua_cmds
         already = sum(
             1 for c in all_clients
-            if (c.get("workspace") or {}).get("id") == ws and c.get("floating")
+            if _ws_id(c) == ws and c.get("floating")
         )
         by_id = {
             m["id"]: m for m in (monitors or [])
             if _valid_monitor(m) and isinstance(m.get("id"), int) and not isinstance(m.get("id"), bool)
         }
-        tiled = [c for c in all_clients if (c.get("workspace") or {}).get("id") == ws and _is_tiled(c)]
+        tiled = [c for c in all_clients if _ws_id(c) == ws and _is_tiled(c)]
         for idx, c in enumerate(tiled):
             if not valid_addr(c.get("address")):
                 continue
@@ -1576,7 +1584,7 @@ def build_preset_lua(
     # Tiling presets & "none"
     unfloated = _unfloat_cmds()
     lua_cmds.extend(unfloated)
-    ws_clients = [c for c in all_clients if (c.get("workspace") or {}).get("id") == ws and _is_tiled(c)]
+    ws_clients = [c for c in all_clients if _ws_id(c) == ws and _is_tiled(c)]
     if unfloated:
         floated_addrs = {
             normalize_addr(c["address"]) for c in all_clients
@@ -1586,7 +1594,7 @@ def build_preset_lua(
             if (
                 valid_addr(c.get("address"))
                 and normalize_addr(c["address"]) in floated_addrs
-                and (c.get("workspace") or {}).get("id") == ws
+                and _ws_id(c) == ws
                 and c.get("mapped")
                 and not c.get("fullscreen")
                 and not c.get("hidden")
@@ -1968,7 +1976,7 @@ def capture_workspace(ws: int, *, desktop_apps: list[dict] | None = None) -> dic
     ws_clients = [
         c for c in clients_data
         if isinstance(c, dict)
-        and (c.get("workspace") or {}).get("id") == ws
+        and _ws_id(c) == ws
         and c.get("mapped", False)
         and not c.get("hidden", False)
     ][:MAX_SLOTS]
@@ -2066,7 +2074,7 @@ def _find_next_free_workspace(
     exclude_ws: int | None = None,
 ) -> int | None:
     occupied = {
-        (c.get("workspace") or {}).get("id")
+        _ws_id(c)
         for c in clients
         if isinstance(c, dict) and c.get("mapped") and not c.get("hidden")
     }
@@ -2128,7 +2136,7 @@ def restore_workspace(
 
     ws_clients = [
         c for c in clients
-        if c.get("mapped") and not c.get("hidden") and (c.get("workspace") or {}).get("id") == ws
+        if c.get("mapped") and not c.get("hidden") and _ws_id(c) == ws
     ]
     matched_addrs: set[str] = set()
     for saved in slots:
