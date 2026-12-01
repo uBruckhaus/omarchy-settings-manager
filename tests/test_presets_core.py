@@ -862,15 +862,14 @@ class MalformedWorkspaceEntryTest(unittest.TestCase):
             captured = pc.capture_workspace(2, desktop_apps=[])
             self.assertTrue(captured["ok"])
             self.assertEqual(captured["workspace"], 2)
-            store = {"workspaces": {"2": {"apps": [{"id": "ok.desktop", "class": "ok"}]}}}
+            store = {"workspaceLayouts": {"2": {"mode": "manual", "saveApps": True, "autostart": False,
+                                                  "apps": [{"name": "Ok", "class": "ok", "desktop_id": "ok"}]}}}
             result = pc.restore_workspace(2, store, conflict_action="keep", dry_run=True, desktop_apps=[])
-            self.assertIn("status", result)
+            self.assertNotIn(result["status"], ("no_layout", "no_apps", "error"))
+            self.assertEqual(len(result["already_running"]), 1)            # only the well-formed client
         dicts = [c for c in self.BAD if isinstance(c, dict)]
         self.assertIsNotNone(pc._find_next_free_workspace(dicts, 1))
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class WsKeyUnicodeDigitsTest(__import__("unittest").TestCase):
@@ -945,3 +944,7 @@ class XdgAndShortWriteTest(unittest.TestCase):
             with mock.patch.object(pc.os, "write", return_value=0), \
                     self.assertRaises(OSError):
                 pc._write_all(0, b"x")
+
+
+if __name__ == "__main__":
+    unittest.main()

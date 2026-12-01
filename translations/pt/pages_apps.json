@@ -105,7 +105,7 @@
   "Starts at login": "Inicia ao entrar na sessão",
   "System packages": "Pacotes do sistema",
   "That didn't work: {0}": "Isso não funcionou: {0}",
-  "The Maprisma apps on this computer, how each is installed and whether GitHub has a newer release.": "As aplicações Maprisma neste computador, como cada uma está instalada e se o GitHub tem uma versão mais recente.",
+  "The Maprisma apps on this computer, how each is installed and whether a newer reviewed release is available.": "As aplicações Maprisma neste computador, como cada uma está instalada e se há uma versão revista mais recente.",
   "The apps could not be read.": "Não foi possível ler as aplicações.",
   "The older copies are in the trash.": "As cópias antigas estão no lixo.",
   "The terminal didn't open: {0}": "O terminal não abriu: {0}",

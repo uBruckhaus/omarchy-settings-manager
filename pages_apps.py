@@ -1,7 +1,7 @@
 """Settings Manager: the Maprisma apps and System apps pages (port of Maprisma Settings' pages).
 
 Maprisma apps: the Maprisma apps on this computer (how each is installed, its version, whether
-it runs, whether GitHub has a newer release) and the catalog apps that aren't installed, with an
+it runs, whether a newer reviewed release is available) and the catalog apps that aren't installed, with an
 Install that downloads the release AppImage in a visible terminal (as Maprisma Launcher does).
 
 System apps: every app with a launcher, by where it comes from (pacman, AUR, Flatpak, AppImages,
@@ -90,8 +90,8 @@ class AppsPages(PageGroup):
 
     def description(self, key: str) -> str:
         if key == "apps":
-            return _("The Maprisma apps on this computer, how each is installed and whether GitHub has a newer "
-                     "release.")
+            return _("The Maprisma apps on this computer, how each is installed and whether a newer reviewed "
+                     "release is available.")
         return _("Every app with a launcher, by where it comes from. Updates and removals open a terminal "
                  "with Omarchy's own command, so you see what runs and give the password there.")
 

@@ -105,7 +105,7 @@
   "Starts at login": "Start bij het aanmelden",
   "System packages": "Systeempakketten",
   "That didn't work: {0}": "Dat lukte niet: {0}",
-  "The Maprisma apps on this computer, how each is installed and whether GitHub has a newer release.": "De Maprisma-apps op deze computer, hoe elk is geïnstalleerd en of GitHub een nieuwere release heeft.",
+  "The Maprisma apps on this computer, how each is installed and whether a newer reviewed release is available.": "De Maprisma-apps op deze computer, hoe elk is geïnstalleerd en of er een nieuwere gecontroleerde release beschikbaar is.",
   "The apps could not be read.": "De apps konden niet worden gelezen.",
   "The older copies are in the trash.": "De oudere kopieën staan in de prullenbak.",
   "The terminal didn't open: {0}": "De terminal opende niet: {0}",
