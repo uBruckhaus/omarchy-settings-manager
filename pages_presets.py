@@ -395,10 +395,11 @@ class PresetsPages(PageGroup):
         # A flow box: 6 cards side by side when there is room, wrapped onto two lines otherwise.
         grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, min_children_per_line=3,
                            max_children_per_line=6, column_spacing=8, row_spacing=8)
-        grid.append(self._workspace_card(0))
+        # Keyboard focus goes straight to each card's button (no extra stop on the flow box child).
+        grid.append(Gtk.FlowBoxChild(child=self._workspace_card(0), focusable=False))
         start = 1 if self.ws_group == 0 else 6
         for ws in range(start, start + 5):
-            grid.append(self._workspace_card(ws))
+            grid.append(Gtk.FlowBoxChild(child=self._workspace_card(ws), focusable=False))
         grp.add(grid)
         return grp
 

@@ -553,7 +553,7 @@ class SettingsManager(Adw.Application):
         )
 
         # Below this width the page list becomes an overlay (Toggle sidebar button in the header), so a
-        # page always keeps at least ~480 sp next to the 240 sp sidebar.
+        # page always keeps at least ~408 sp next to the 240 sp sidebar (tests/test_layout_width.py).
         cond = Adw.BreakpointCondition.parse(f"max-width: {COLLAPSE_BELOW_SP}sp")
         bp = Adw.Breakpoint.new(cond)
         bp.add_setter(self.split_view, "collapsed", True)
@@ -1507,7 +1507,6 @@ class SettingsManager(Adw.Application):
                 button.set_sensitive(not plugin.get("dirty"))
                 if plugin.get("dirty"):
                     # A greyed-out button alone left it unclear why the update never happens.
-                    button.set_tooltip_text(DIRTY_UPDATE_HINT())
                     row.set_subtitle(row.get_subtitle() + "\n" + escape(DIRTY_UPDATE_HINT()))
                 button.connect("clicked", lambda _b, p=plugin: self.act_update(p))
                 row.add_suffix(button)

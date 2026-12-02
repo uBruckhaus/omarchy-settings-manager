@@ -11,7 +11,7 @@ os.chdir(REPO)
 import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 import settings_manager as sm  # noqa: E402
 
@@ -32,6 +32,7 @@ def min_width(widget) -> int:
 
 
 app = sm.SettingsManager()
+app.set_flags(app.get_flags() | Gio.ApplicationFlags.NON_UNIQUE)   # never registers on any bus
 app.settings["window_size"] = [WIDTH, 760]
 Gtk.Settings.get_default().set_property("gtk-xft-dpi", int(96 * SCALE * 1024))
 result = {}
@@ -49,6 +50,12 @@ def probe():
         "stack_min": min_width(app.stack),
         "pages": {page.get_name(): min_width(page.get_child()) for page in app.stack.get_pages()},
     })
+    from ui_helpers import make_header_row
+    buttons = tuple(Gtk.Button(label="A rather long button label %d" % i) for i in range(4))
+    widths = [min_width(b) for b in buttons]
+    header = make_header_row("Some description that wraps", lambda: None, extra_widgets=buttons)
+    result["header_row"] = {"row": min_width(header), "widest": max(widths), "sum": sum(widths),
+                            "first_is_description": isinstance(header.get_first_child(), Gtk.Label)}
     print("PROBE " + json.dumps(result), flush=True)
     app.quit()
     return False

@@ -49,7 +49,7 @@ All 22 pages live in a scrollable, floating, reorderable sidebar modelled on Map
 single default separator sits above Settings). Drag any page row or separator to reorder it;
 right-click a row, separator or the empty area below to add or remove separators or restore the
 default order. On narrow windows (under 648 sp), the sidebar automatically collapses into an overlay
-drawer toggled from the header bar. Every page fits the window down to that width at any text size:
+drawer toggled from the header bar. Pages are checked to fit the window down to that width, also with large text (1.36×):
 rows of buttons (page headers, filters, workspace cards) wrap onto a second line instead of widening
 the page, and the page shown sets the width, not the widest page. **Maprisma Apps** and **AI** appear automatically when a Maprisma
 app is installed (Settings › "Show the Maprisma pages", on by default); **Plugins** appears
@@ -368,6 +368,8 @@ python3 -m unittest discover -s tests
 omarchy plugin validate "$PWD"
 ```
 
-`tests/test_layout_width.py` builds the window on a private, offscreen GTK Broadway display
-(`gtk4-broadwayd`, its own runtime folder and HOME, nothing saved; skipped when it is missing) through
-`tests/layout_probe.py` and checks that no page is wider than the window.
+`tests/test_layout_width.py` builds the window through `tests/layout_probe.py` on a private,
+offscreen GTK Broadway display (`gtk4-broadwayd` with its HTTP endpoint as a unix socket in its own
+0700 runtime folder, its own HOME, no session D-Bus, settings in memory, nothing saved; skipped when
+it is missing) and checks that no page, as built before its data loads, is wider than the window at
+917 px and 560 px with 1.36× text and at 660 px with normal text.
