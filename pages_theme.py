@@ -827,6 +827,17 @@ class ThemePages(PageGroup):
                 self.auto_timer = GLib.timeout_add(int(self.delay * 1000), self._auto_step)
         self._update_big()
 
+    def _big_wallpaper(self, slug: str) -> str | None:
+        if slug != self.big_slug or not (0 <= self.big_index < len(self.big_sources)):
+            return None
+        theme = self.themes.get(slug)
+        if theme is None:
+            return None
+        if theme.get("preview") and self.big_index == 0:
+            return None
+        path = self.big_sources[self.big_index]
+        return path if path in (theme.get("wallpapers") or ()) else None
+
     def _update_big(self):
         theme = self.themes.get(self.big_slug)
         if theme is None:
@@ -855,16 +866,25 @@ class ThemePages(PageGroup):
         self.big_spinner.set_visible(busy)
         self.big_spinner.set_spinning(busy)
         can = bool(self.data.get("can_apply"))
-        if current:
+        can_bg = bool(self.data.get("can_set_wallpaper", can))
+        wp = self._big_wallpaper(self.big_slug)
+        pinned = theme.get("pinned_wallpaper")
+        wallpaper_change = current and wp is not None and wp != pinned and can_bg
+        if current and not wallpaper_change:
             self.apply_content.set_icon_name("object-select-symbolic")
             self.apply_content.set_label(_("In use"))
             self.apply_btn.remove_css_class("suggested-action")
         else:
             self.apply_content.set_icon_name("media-playback-start-symbolic")
-            self.apply_content.set_label(_("Applying…") if busy else _("Apply theme"))
+            if busy:
+                self.apply_content.set_label(_("Applying…"))
+            elif wallpaper_change:
+                self.apply_content.set_label(_("Apply"))
+            else:
+                self.apply_content.set_label(_("Apply theme"))
             self.apply_btn.add_css_class("suggested-action")
-        self.apply_btn.set_sensitive(can and not current and not self.applying)
-        self.apply_btn.set_tooltip_text(None if can else _("The omarchy command was not found."))
+        self.apply_btn.set_sensitive(((can and not current) or wallpaper_change) and not self.applying)
+        self.apply_btn.set_tooltip_text(None if (can or wallpaper_change) else _("The omarchy command was not found."))
 
     def _show_source(self, new_theme: bool = False):
         count = len(self.big_sources)
@@ -902,6 +922,7 @@ class ThemePages(PageGroup):
         if count > 1:
             self.big_index = (self.big_index + step) % count
             self._show_source()
+            self._update_big()
 
     def _auto_step(self):
         self.auto_timer = 0
@@ -925,12 +946,17 @@ class ThemePages(PageGroup):
         shown = ngettext("{0} theme", "{0} themes", count).format(count)
         self.status.set_text(_("In use: {0}").format(current["name"]) + " · " + shown if current else shown)
 
-    def _set_current(self, slug: str):
+    def _set_current(self, slug: str, bg_name: str = ""):
         self.data["current"] = slug
         for theme in self.themes.values():
-            theme["current"] = theme["slug"] == slug
-            if theme["current"]:
+            is_cur = theme["slug"] == slug
+            theme["current"] = is_cur
+            if is_cur:
                 theme["hidden"] = False
+                walls = theme.get("wallpapers") or ()
+                theme["pinned_wallpaper"] = next((w for w in walls if os.path.basename(w) == bg_name), None) if bg_name else None
+            else:
+                theme["pinned_wallpaper"] = None
         for card in self.cards.values():
             card.update()
         if self.flow is not None:
@@ -940,7 +966,30 @@ class ThemePages(PageGroup):
 
     def apply(self, slug: str):
         theme = self.themes.get(slug)
-        if theme is None or self.applying or theme.get("current") or not self.data.get("can_apply"):
+        if theme is None or self.applying:
+            return
+        wp = self._big_wallpaper(slug)
+        if theme.get("current"):
+            if wp is None or wp == theme.get("pinned_wallpaper") or not self.data.get("can_set_wallpaper", True):
+                return
+            self.applying = slug
+            self._cancel_auto()
+            self._busy_changed()
+            name = theme["name"]
+
+            def done_bg(result):
+                self.applying = ""
+                if isinstance(result, dict) and result.get("ok"):
+                    theme["pinned_wallpaper"] = wp
+                else:
+                    error = (result.get("error") if isinstance(result, dict) else "") or _("unknown error")
+                    self.app.toast(_("Could not apply {0}: {1}").format(name, error))
+                self._busy_changed()
+                self._refresh_current()
+
+            run_async(self.app, lambda: theme_core.set_wallpaper(slug, wp), done_bg, busy_text=_("Applying {0}…").format(name))
+            return
+        if not self.data.get("can_apply"):
             return
         self.applying = slug
         self._cancel_auto()
@@ -957,7 +1006,7 @@ class ThemePages(PageGroup):
             self._busy_changed()
             self._refresh_current()
 
-        run_async(self.app, lambda: theme_core.apply_theme(slug), done, busy_text=_("Applying {0}…").format(name))
+        run_async(self.app, lambda: theme_core.apply_theme(slug, wp), done, busy_text=_("Applying {0}…").format(name))
 
     def _busy_changed(self):
         for card in self.cards.values():
@@ -969,11 +1018,13 @@ class ThemePages(PageGroup):
         self.current_gen += 1
         gen = self.current_gen
 
-        def done(slug):
-            if gen == self.current_gen and not self.applying and isinstance(slug, str):
-                self._set_current(slug)
+        def done(state):
+            if gen == self.current_gen and not self.applying and isinstance(state, tuple) and len(state) == 2:
+                slug, bg_name = state
+                if isinstance(slug, str) and isinstance(bg_name, str):
+                    self._set_current(slug, bg_name)
 
-        run_async(self.app, theme_core.current_slug, done)
+        run_async(self.app, lambda: (theme_core.current_slug(), theme_core.current_background_name()), done)
 
     def _watch(self):
         """Follow `omarchy theme set` from elsewhere (menu, switcher, Theme Manager): the mark moves."""
@@ -989,7 +1040,7 @@ class ThemePages(PageGroup):
 
     def _state_changed(self, _monitor, file, other, _event):
         names = {f.get_basename() for f in (file, other) if f is not None}
-        if "theme.name" not in names or self.watch_timer:
+        if not ({"theme.name", "background"} & names) or self.watch_timer:
             return
         self.watch_timer = GLib.timeout_add(500, self._state_settled)
 

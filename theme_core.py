@@ -500,15 +500,55 @@ def theme_manager_state() -> dict:
     }
 
 
+def current_background_name() -> str:
+    """Base name of the active desktop wallpaper (`~/.local/state/omarchy/current/background`), or ''."""
+    link = STATE_CURRENT / "background"
+    try:
+        info = os.lstat(link)
+    except OSError:
+        return ""
+    if not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        return ""
+    target = _real(link)
+    if not target:
+        return ""
+    try:
+        if not stat.S_ISREG(os.stat(target).st_mode):
+            return ""
+    except OSError:
+        return ""
+    roots = list(trusted_roots())
+    staged_theme = STATE_CURRENT / "theme"
+    try:
+        if not stat.S_ISLNK(os.lstat(staged_theme).st_mode):
+            real_staged = _real(staged_theme)
+            if real_staged:
+                roots.append(real_staged)
+    except OSError:
+        pass
+    if not inside_roots(Path(target), roots):
+        return ""
+    name = os.path.basename(target)
+    if not name or name.startswith(".") or "\n" in name or not name.lower().endswith(IMAGE_EXTS):
+        return ""
+    return name
+
+
 def can_apply() -> bool:
     return shutil.which("omarchy-theme-set") is not None
 
 
+def can_set_wallpaper() -> bool:
+    return shutil.which("omarchy-theme-bg-set") is not None
+
+
 def list_themes() -> dict:
     """Everything the page shows: {"themes": […], "current": slug, "can_apply": bool,
-    "theme_manager": bool, "flip": bool, "auto_rotate": bool, "delay": seconds}."""
+    "can_set_wallpaper": bool, "theme_manager": bool, "flip": bool, "auto_rotate": bool,
+    "delay": seconds}."""
     roots = trusted_roots()
     current = current_slug()
+    active_bg = current_background_name()
     tm = theme_manager_state()
     favorites, hidden = set(tm["favorites"]), set(tm["hidden"])
     themes = []
@@ -522,6 +562,8 @@ def list_themes() -> dict:
             colors = colors or read_colors(folder, roots)
             preview = preview or find_preview(folder, roots)
         main = readable[0] if readable else folders[0][1]
+        walls = list_wallpapers(slug, readable, roots) if readable else []
+        pinned = next((w for w in walls if os.path.basename(w) == active_bg), None) if (slug == current and active_bg) else None
         themes.append({
             "slug": slug,
             "name": display_name(slug),
@@ -529,7 +571,8 @@ def list_themes() -> dict:
             "dir": str(folders[0][1]),
             "linked": not readable,
             "preview": preview,
-            "wallpapers": list_wallpapers(slug, readable, roots) if readable else [],
+            "wallpapers": walls,
+            "pinned_wallpaper": pinned,
             "colors": {k: v for k, v in colors.items() if k != "mode"},
             "mode": theme_mode(main, colors) if readable else "dark",
             "current": slug == current,
@@ -541,6 +584,7 @@ def list_themes() -> dict:
         "themes": themes,
         "current": current,
         "can_apply": can_apply(),
+        "can_set_wallpaper": can_set_wallpaper(),
         "theme_manager": theme_manager_toggle() is not None,
         "flip": tm["flip"],
         "auto_rotate": tm["auto_rotate"],
@@ -558,23 +602,72 @@ def _short(text: str, limit: int = 240) -> str:
     return ""
 
 
-def apply_theme(slug: str) -> dict:
-    """`omarchy-theme-set <slug>` (only on the user's click). {"ok": bool, "error": str}.
+def _resolve_theme_wallpaper(slug: str, wallpaper: str) -> str | None:
+    """Resolve `wallpaper` strictly against the theme's own verified regular wallpaper files."""
+    if not valid_slug(slug) or not isinstance(wallpaper, str) or not wallpaper.startswith("/") or "\x00" in wallpaper or "\n" in wallpaper:
+        return None
+    roots = trusted_roots()
+    folders = theme_folders().get(slug)
+    if not folders:
+        return None
+    readable = [folder for _scope, folder in folders if inside_roots(folder, roots)]
+    if not readable:
+        return None
+    for candidate in list_wallpapers(slug, readable, roots):
+        if candidate == wallpaper and candidate.startswith("/") and _usable_image(Path(candidate), roots):
+            return candidate
+    return None
+
+
+def _run_error(result: core.Result) -> str:
+    reason = _short(result.err) or _short(result.out)
+    if result.code is None and not reason:
+        return "command failed"
+    return reason or f"exit {result.code}"
+
+
+def set_wallpaper(slug: str, wallpaper: str) -> dict:
+    """`omarchy-theme-bg-set <path>` for a verified wallpaper of the active theme (only on click)."""
+    if not valid_slug(slug):
+        return {"ok": False, "error": "invalid theme name"}
+    if slug != current_slug():
+        return {"ok": False, "error": "theme is not active"}
+    target = _resolve_theme_wallpaper(slug, wallpaper)
+    if target is None:
+        return {"ok": False, "error": "wallpaper not found"}
+    if not can_set_wallpaper():
+        return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
+    result = core.run(["omarchy-theme-bg-set", target], timeout=30, max_bytes=64 * 1024)
+    if result.ok:
+        return {"ok": True, "error": ""}
+    return {"ok": False, "error": _run_error(result)}
+
+
+def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
+    """`omarchy-theme-set <slug>` (and optional `omarchy-theme-bg-set <path>`, only on click).
     Called directly: the `omarchy` dispatcher routes by the longest matching command name, so
     `omarchy theme set gnome` would run omarchy-theme-set-gnome instead of applying a theme."""
     if not valid_slug(slug):
         return {"ok": False, "error": "invalid theme name"}
     if slug not in theme_folders():
         return {"ok": False, "error": "theme not found"}
+    target = None
+    if wallpaper is not None:
+        target = _resolve_theme_wallpaper(slug, wallpaper)
+        if target is None:
+            return {"ok": False, "error": "wallpaper not found"}
+        if not can_set_wallpaper():
+            return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
     if not can_apply():
         return {"ok": False, "error": "omarchy-theme-set: not found"}
     result = core.run(["omarchy-theme-set", slug], timeout=APPLY_TIMEOUT, max_bytes=256 * 1024)
-    if result.ok:
-        return {"ok": True, "error": ""}
-    reason = _short(result.err) or _short(result.out)
-    if result.code is None and not reason:
-        reason = "command failed"
-    return {"ok": False, "error": reason or f"exit {result.code}"}
+    if not result.ok:
+        return {"ok": False, "error": _run_error(result)}
+    if target is not None:
+        bg = core.run(["omarchy-theme-bg-set", target], timeout=30, max_bytes=64 * 1024)
+        if not bg.ok:
+            return {"ok": False, "error": _run_error(bg)}
+    return {"ok": True, "error": ""}
 
 
 def theme_manager_toggle() -> Path | None:

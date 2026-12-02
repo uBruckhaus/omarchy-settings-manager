@@ -553,9 +553,73 @@ class ApplyTests(ThemeTestCase):
         self.make_theme(self.system, "nord")
         with mock.patch.object(tc.shutil, "which", return_value=None):
             self.assertFalse(tc.can_apply())
+            self.assertFalse(tc.can_set_wallpaper())
             self.assertFalse(tc.list_themes()["can_apply"])
             self.assertEqual(tc.apply_theme("nord"), {"ok": False, "error": "omarchy-theme-set: not found"})
         self.run.assert_not_called()
+
+    def test_apply_with_wallpaper_runs_theme_set_then_bg_set(self):
+        folder = self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png"))
+        wall_b = str(folder / "backgrounds/2-b.png")
+        self.assertEqual(tc.apply_theme("nord", wall_b), {"ok": True, "error": ""})
+        self.assertEqual(
+            [c.args[0] for c in self.run.call_args_list],
+            [["omarchy-theme-set", "nord"], ["omarchy-theme-bg-set", wall_b]],
+        )
+
+    def test_apply_with_wallpaper_refuses_hostile_or_other_theme_paths(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        other = self.make_theme(self.system, "other", backgrounds=("2-b.png",))
+        outside = self.base / "evil.png"
+        outside.write_bytes(PNG)
+        (nord / "backgrounds/link.png").symlink_to(outside)
+        for bad in (
+            str(other / "backgrounds/2-b.png"),
+            str(outside),
+            str(nord / "backgrounds/link.png"),
+            str(nord / "preview.png"),
+            "--help",
+            "relative.png",
+            f"{nord}/backgrounds/1-a.png\n--extra",
+            f"{nord}/backgrounds/1-a.png\x00",
+            "",
+        ):
+            self.assertFalse(tc.apply_theme("nord", bad)["ok"], repr(bad))
+        self.run.assert_not_called()
+
+    def test_set_wallpaper_requires_active_theme_and_verified_file(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png"))
+        wall_a = str(nord / "backgrounds/1-a.png")
+        wall_b = str(nord / "backgrounds/2-b.png")
+        # Another theme is active: refused without running omarchy-theme-bg-set.
+        (self.state / "theme.name").write_text("other\n")
+        self.assertEqual(tc.set_wallpaper("nord", wall_b), {"ok": False, "error": "theme is not active"})
+        self.run.assert_not_called()
+        (self.state / "theme.name").write_text("nord\n")
+        self.assertEqual(tc.set_wallpaper("nord", wall_b), {"ok": True, "error": ""})
+        self.run.assert_called_once_with(["omarchy-theme-bg-set", wall_b], timeout=30, max_bytes=64 * 1024)
+        # Hostile path is refused.
+        self.run.reset_mock()
+        self.assertFalse(tc.set_wallpaper("nord", str(self.base / "nope.png"))["ok"])
+        self.assertFalse(tc.set_wallpaper("nord", f"{wall_a}\n--bad")["ok"])
+        self.run.assert_not_called()
+
+    def test_current_background_name_and_pinned_wallpaper(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png"))
+        (self.state / "theme.name").write_text("nord\n")
+        staged_bg = self.state / "theme/backgrounds"
+        staged_bg.mkdir(parents=True)
+        (staged_bg / "2-b.png").write_bytes(PNG)
+        (self.state / "background").symlink_to(staged_bg / "2-b.png")
+        self.assertEqual(tc.current_background_name(), "2-b.png")
+        self.assertEqual(self.themes()["nord"]["pinned_wallpaper"], str(nord / "backgrounds/2-b.png"))
+        # Background pointing outside trusted roots is ignored.
+        outside = self.base / "outside.png"
+        outside.write_bytes(PNG)
+        (self.state / "background").unlink()
+        (self.state / "background").symlink_to(outside)
+        self.assertEqual(tc.current_background_name(), "")
+        self.assertIsNone(self.themes()["nord"]["pinned_wallpaper"])
 
 
 class ThemeManagerTests(ThemeTestCase):

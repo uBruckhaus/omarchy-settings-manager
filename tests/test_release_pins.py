@@ -27,17 +27,17 @@ class ReleasePinsTest(unittest.TestCase):
                     self.assertGreater(size, 0)
                     self.assertIn(tag.lstrip("v"), name)
 
-    def test_settings_pin_is_the_reviewed_0150_build(self):
-        # Maprisma Settings 0.15.0 (verified by downloading the release asset and hashing it)
+    def test_settings_pin_is_the_reviewed_0152_build(self):
+        # Maprisma Settings 0.15.2 (verified against the built and uploaded release asset)
         tag, files = rp.RELEASE_PINS["maprisma/settings"]
-        self.assertEqual(tag, "v0.15.0")
-        self.assertEqual(files["x86_64"], ("Maprisma-Settings-0.15.0-x86_64.AppImage",
-                                           "2c4bd365b6103c2ec94203fbe77656e8ebff984590bd227df27c8c4821166698",
-                                           27425272))
+        self.assertEqual(tag, "v0.15.2")
+        self.assertEqual(files["x86_64"], ("Maprisma-Settings-0.15.2-x86_64.AppImage",
+                                           "ab79383793dd95666077e0fa16431be5a164f2e047dd90e6a35d126375afefea",
+                                           27417080))
         release = rp.pinned_release("maprisma/settings", arch="x86_64")
         self.assertEqual(release["appimage"]["url"], "https://github.com/maprisma/settings/releases/download/"
-                                                     "v0.15.0/Maprisma-Settings-0.15.0-x86_64.AppImage")
-        self.assertEqual(release["version"], "0.15.0")
+                                                     "v0.15.2/Maprisma-Settings-0.15.2-x86_64.AppImage")
+        self.assertEqual(release["version"], "0.15.2")
 
     def test_install_uses_the_pin_only(self):
         with tempfile.TemporaryDirectory() as tmp, \
