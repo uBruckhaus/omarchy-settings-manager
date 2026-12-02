@@ -1,6 +1,7 @@
 """GTK4 / libadwaita desktop pages for Settings Manager.
 
-Implements the Network, Appearance, Input devices, and Applications pages.
+Implements the Network, Appearance (fonts, text size, text rendering, CJK glyph forms, cursor,
+text colour, animations, theme), Input devices, and Applications pages.
 Every dynamic string shown in an Adwaita row, group, or dialog is escaped via
 ``ui_helpers.escape()`` for Pango markup safety, every text input is guarded via
 ``ui_helpers.guard_text_fields()``, clipboard writes use GTK's native clipboard,
@@ -13,13 +14,14 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
+import appearance_core  # noqa: E402
 import hypr_core  # noqa: E402
 import network_core  # noqa: E402
 import system_core  # noqa: E402
 import theme_core  # noqa: E402
-from i18n import _  # noqa: E402
+from i18n import N_, _  # noqa: E402
 from ui_helpers import (  # noqa: E402
     clear,
     copy_to_clipboard,
@@ -82,13 +84,65 @@ def _combo_row(title: str, items: list[str], *, sensitive: bool = True) -> Adw.C
     """Create an Adw.ComboRow whose selected value sits in the subtitle so titles never squeeze."""
     row = Adw.ComboRow(
         title=title,
-        model=Gtk.StringList.new(items),
         use_subtitle=True,
         title_lines=2,
         sensitive=sensitive,
     )
     row.set_use_markup(False)
+    # The model after use_subtitle: a model given in the constructor left the subtitle empty
+    # while the first entry stayed selected.
+    row.set_model(Gtk.StringList.new(items))
     return row
+
+
+def _info_group(text: str, *, error: bool = False) -> Adw.PreferencesGroup:
+    group = Adw.PreferencesGroup()
+    row = Adw.ActionRow(title=text)
+    row.set_use_markup(False)
+    if error:
+        row.add_css_class("error")
+    group.add(row)
+    return group
+
+
+def _searchable(row: Adw.ComboRow) -> Adw.ComboRow:
+    """Type to find an entry in a long list (font families, cursor themes)."""
+    row.set_enable_search(True)
+    row.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
+    if hasattr(row, "set_search_match_mode") and hasattr(Adw, "ComboRowSearchMatchMode"):
+        row.set_search_match_mode(Adw.ComboRowSearchMatchMode.SUBSTRING)
+    return row
+
+
+def _spin_row(title: str, subtitle: str, value: float, low: float, high: float, step: float,
+              digits: int = 0) -> Adw.SpinRow:
+    row = Adw.SpinRow(
+        title=title,
+        subtitle=subtitle,
+        adjustment=Gtk.Adjustment(value=max(low, min(high, value)), lower=low, upper=high,
+                                  step_increment=step, page_increment=step * 4),
+        digits=digits,
+    )
+    row.set_use_markup(False)
+    return row
+
+
+def _font_attrs(family: str, size: float) -> Pango.AttrList:
+    desc = Pango.FontDescription()
+    if family:
+        desc.set_family(family)
+    desc.set_size(int(max(6.0, min(72.0, size)) * Pango.SCALE))
+    attrs = Pango.AttrList()
+    attrs.insert(Pango.attr_font_desc_new(desc))
+    return attrs
+
+
+# Labels for appearance_core's fixed choices (same order as its tuples).
+_AA_LABELS = (N_("None"), N_("Grayscale"), N_("Subpixel (LCD)"))
+_HINT_LABELS = (N_("None"), N_("Slight"), N_("Medium"), N_("Full"))
+_RGBA_LABELS = ("RGB", "BGR", N_("Vertical RGB"), N_("Vertical BGR"))
+_CJK_LABELS = (N_("Default"), N_("Japanese"), N_("Korean"), N_("Simplified Chinese"),
+               N_("Traditional Chinese"), N_("Traditional Chinese (Hong Kong)"))
 
 
 class DesktopPages:
@@ -125,6 +179,13 @@ class DesktopPages:
         self._anim_ws_speed: Adw.SpinRow | None = None
         self._anim_layers_en: Adw.SwitchRow | None = None
         self._theme_container: Gtk.Box | None = None
+        # Fonts, text size, rendering, CJK, cursor (rebuilt from appearance_core.read_all())
+        self._ap_box: Gtk.Box | None = None
+        self._ap_gen = 0
+        self._ap_data: dict = {}
+        self._ap_w: dict = {}              # the widgets of the current render
+        self._ap_errors: dict[str, str] = {}   # group key → last error, shown inline
+        self._ap_running = False
 
         # Input state
         self._inp_kb1_codes: list[str] = []
@@ -1104,15 +1165,21 @@ class DesktopPages:
     def _build_appearance_page(self) -> Gtk.Widget:
         box = page_box()
 
-        reset_btn = Gtk.Button(label=_("Reset animations"), valign=Gtk.Align.CENTER)
-        reset_btn.connect("clicked", lambda *_: self._confirm_reset_animations())
         box.append(make_header_row(
-            _("Configure Hyprland window, workspace, and overlay animations."),
+            _("Fonts, text size, text rendering, cursor and Hyprland animations."),
             self._load_appearance,
-            extra_widgets=(reset_btn,),
         ))
 
-        anim_group = Adw.PreferencesGroup(title=_("Animations"))
+        # Fonts, text size, text rendering, CJK, cursor and text colour: rebuilt from the
+        # appearance_core data on every load (see _render_appearance_settings).
+        self._ap_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self._ap_box.append(_info_group(_("Loading fonts and cursor settings…")))
+        box.append(self._ap_box)
+
+        anim_group = Adw.PreferencesGroup(
+            title=_("Animations"),
+            description=_("Configure Hyprland window, workspace, and overlay animations."),
+        )
 
         self._anim_master = Adw.SwitchRow(title=_("Enable animations"), active=True)
         self._anim_master.connect("notify::active", lambda *_: self._update_anim_sensitivity())
@@ -1174,7 +1241,10 @@ class DesktopPages:
 
         box.append(anim_group)
 
-        apply_row = Gtk.Box(halign=Gtk.Align.END)
+        apply_row = Gtk.Box(halign=Gtk.Align.END, spacing=8)
+        reset_btn = Gtk.Button(label=_("Reset animations"))
+        reset_btn.connect("clicked", lambda *_: self._confirm_reset_animations())
+        apply_row.append(reset_btn)
         apply_btn = Gtk.Button(label=_("Apply"), css_classes=["suggested-action"])
         apply_btn.connect("clicked", lambda *_: self._act_save_animations())
         apply_row.append(apply_btn)
@@ -1225,12 +1295,7 @@ class DesktopPages:
         theme_btn.connect("clicked", lambda *_: self.app.show_page("theme"))
         suffix.append(theme_btn)
 
-        plugins = (self.app.data.get("plugins") if isinstance(getattr(self.app, "data", None), dict) else []) or []
-        tm_installed = any(
-            isinstance(p, dict) and p.get("id") == THEME_MANAGER_ID and p.get("installed")
-            for p in plugins
-        )
-        if tm_installed:
+        if self._theme_manager_installed():
             open_btn = Gtk.Button(label=_("Open Theme Manager"), valign=Gtk.Align.CENTER)
             open_btn.connect("clicked", lambda *_: self._act_open_theme_manager())
             suffix.append(open_btn)
@@ -1238,6 +1303,13 @@ class DesktopPages:
         row.add_suffix(suffix)
         group.add(row)
         self._theme_container.append(group)
+
+    def _theme_manager_installed(self) -> bool:
+        plugins = (self.app.data.get("plugins") if isinstance(getattr(self.app, "data", None), dict) else []) or []
+        return any(
+            isinstance(p, dict) and p.get("id") == THEME_MANAGER_ID and p.get("installed")
+            for p in plugins
+        )
 
     def _act_open_theme_manager(self) -> None:
         # Theme Manager's own toggle script, as its bar icon does (the shell's open() needs a
@@ -1256,6 +1328,7 @@ class DesktopPages:
 
     def _load_appearance(self) -> None:
         self._render_theme_group()
+        self._load_appearance_settings()
         run_async(
             self.app,
             hypr_core.read_animations,
@@ -1353,6 +1426,544 @@ class DesktopPages:
 
         dialog.connect("response", on_response)
         dialog.present(self.app.window)
+
+    # --- Fonts, text size, text rendering, CJK, cursor, text colour ------------------------------
+
+    def _load_appearance_settings(self) -> None:
+        self._ap_gen += 1
+        gen = self._ap_gen
+
+        def done(data):
+            if gen != self._ap_gen:
+                return
+            self._ap_data = data if isinstance(data, dict) else {}
+            self._render_appearance_settings()
+
+        run_async(self.app, appearance_core.read_all, done, busy_text=_("Loading fonts and cursor settings…"))
+
+    def _render_appearance_settings(self) -> None:
+        if self._ap_box is None:
+            return
+        clear(self._ap_box)
+        self._ap_w = {}
+        data = self._ap_data
+        if not isinstance(data, dict) or not data:
+            self._ap_box.append(_info_group(_("Could not read the appearance settings."), error=True))
+            return
+        for key, builder in (("fonts", self._ap_build_fonts), ("text_size", self._ap_build_text_size),
+                             ("rendering", self._ap_build_rendering), ("cjk", self._ap_build_cjk),
+                             ("cursor", self._ap_build_cursor)):
+            part = data.get(key)
+            if not isinstance(part, dict):
+                continue
+            if part.get("error"):
+                self._ap_box.append(_info_group(
+                    _("Could not read this part: {0}").format(str(part["error"])), error=True))
+                continue
+            try:
+                builder(part)
+            except Exception as exc:  # noqa: BLE001 - a bad value must never take the page down
+                self._ap_box.append(_info_group(_("Could not show this part: {0}").format(str(exc)), error=True))
+        self._ap_build_text_colour()
+        guard_text_fields(self._ap_box, self.app)
+
+    def _ap_section(self, key: str, title: str, description: str) -> tuple[Gtk.Box, Adw.PreferencesGroup]:
+        """A group plus its inline error line (the last error of this group, if any)."""
+        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        group = Adw.PreferencesGroup(title=title, description=description)
+        section.append(group)
+        err = label(self._ap_errors.get(key, ""), ("error",), wrap=True)
+        err.set_visible(bool(self._ap_errors.get(key)))
+        section.append(err)
+        self._ap_box.append(section)
+        return section, group
+
+    def _ap_buttons(self, section: Gtk.Box, on_reset, on_apply, *, sensitive: bool = True) -> None:
+        row = Gtk.Box(halign=Gtk.Align.END, spacing=8)
+        reset = Gtk.Button(label=_("Reset to defaults"), sensitive=sensitive)
+        reset.connect("clicked", lambda *_: on_reset())
+        row.append(reset)
+        apply_btn = Gtk.Button(label=_("Apply"), css_classes=["suggested-action"], sensitive=sensitive)
+        apply_btn.connect("clicked", lambda *_: on_apply())
+        row.append(apply_btn)
+        section.append(row)
+
+    def _ap_run(self, key: str, worker, ok_text: str, busy: str, undo=None) -> None:
+        """Run one Apply/Reset off the main thread. worker returns (ok, msg) or
+        {"ok", "error", "undo"}; an "undo" callable makes the toast offer Undo."""
+        if self._ap_running:
+            self.app.toast(_("Still applying the last change…"))
+            return
+        self._ap_running = True
+
+        def done(res):
+            self._ap_running = False
+            undo_fn = res.get("undo") if isinstance(res, dict) else None
+            ok, msg = _unpack_action(res)
+            if ok:
+                self._ap_errors.pop(key, None)
+                if msg:
+                    self.app.toast(msg)
+                self._ap_toast(ok_text, undo_fn or undo)
+            else:
+                self._ap_errors[key] = msg or _("Could not apply the change")
+                self.app.toast(_("Could not apply the change"))
+            self._load_appearance_settings()
+
+        run_async(self.app, worker, done, busy_text=busy)
+
+    def _ap_toast(self, text: str, undo) -> None:
+        if undo is None:
+            self.app.toast(text)
+            return
+        toast = Adw.Toast(title=escape(text), timeout=8, button_label=_("Undo"))
+
+        def on_undo(*_args):
+            def done(res):
+                ok, msg = _unpack_action(res)
+                self.app.toast(_("Change undone") if ok else (msg or _("Could not undo the change")))
+                self._load_appearance_settings()
+
+            run_async(self.app, undo, done, busy_text=_("Undoing…"))
+
+        toast.connect("button-clicked", on_undo)
+        self.app.toasts.add_toast(toast)
+
+    def _ap_confirm_reset(self, key: str, title: str, worker, ok_text: str) -> None:
+        dialog = Adw.AlertDialog(
+            heading=_("Reset {0}?").format(title),
+            body=_("The settings in this group go back to their defaults."),
+        )
+        dialog.add_response("cancel", _("Cancel"))
+        dialog.add_response("reset", _("Reset"))
+        dialog.set_response_appearance("reset", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+
+        def on_response(_dlg, response: str):
+            if response == "reset":
+                self._ap_run(key, worker, ok_text, _("Resetting…"))
+
+        dialog.connect("response", on_response)
+        dialog.present(self.app.window)
+
+    @staticmethod
+    def _combo_value(row: Adw.ComboRow, values: list) -> object:
+        idx = row.get_selected()
+        return values[idx] if 0 <= idx < len(values) else None
+
+    # Fonts ----------------------------------------------------------------------------------------
+
+    def _ap_build_fonts(self, data: dict) -> None:
+        families = [f for f in data.get("families") or [] if isinstance(f, str)]
+        section, group = self._ap_section("fonts", _("Fonts"), _(
+            "Interface and document fonts are used by GTK apps. The monospace font is set with "
+            "Omarchy's font command: terminals, the bar and the lock screen follow, and the shell restarts."))
+        w = self._ap_w
+        gs_ok = bool(data.get("gsettings"))
+
+        for key, title in (("interface", _("Interface font")), ("document", _("Document font"))):
+            info = data.get(key) if isinstance(data.get(key), dict) else {}
+            current = str(info.get("family") or "")
+            choices = list(families)
+            if current and current not in choices:
+                choices.insert(0, current)
+            combo = _searchable(_combo_row(title, choices or [_("No fonts found")],
+                                           sensitive=gs_ok and bool(choices)))
+            if current in choices:
+                combo.set_selected(choices.index(current))
+            size = float(info.get("size") or 11.0)
+            spin = _spin_row(_("{0} size").format(title), _("Points (6–72)."), size,
+                             appearance_core.FONT_SIZE_MIN, appearance_core.FONT_SIZE_MAX, 0.5, 1)
+            spin.set_sensitive(gs_ok)
+            group.add(combo)
+            group.add(spin)
+            w[key] = (combo, spin, choices, current, size)
+            combo.connect("notify::selected", lambda *_: self._ap_update_preview())
+            spin.connect("notify::value", lambda *_: self._ap_update_preview())
+
+        if data.get("omarchy"):
+            monos = [f for f in data.get("monospace_families") or [] if isinstance(f, str)]
+            current = str(data.get("monospace") or "")
+            if current and current not in monos:
+                monos.insert(0, current)
+            combo = _searchable(_combo_row(_("Monospace and terminal font"), monos or [_("No fonts found")],
+                                           sensitive=bool(monos)))
+            if current in monos:
+                combo.set_selected(monos.index(current))
+            combo.connect("notify::selected", lambda *_: self._ap_update_preview())
+            group.add(combo)
+            w["monospace"] = (combo, monos, current)
+
+            nerd = Adw.ExpanderRow(title=_("Install a Nerd Font"),
+                                   subtitle=_("The fonts Omarchy's menu offers; installed in a terminal window."))
+            nerd.set_use_markup(False)
+            for font in data.get("nerd_fonts") or []:
+                if not isinstance(font, dict):
+                    continue
+                row = Adw.ActionRow(title=str(font.get("label") or ""), subtitle=str(font.get("family") or ""))
+                row.set_use_markup(False)
+                if font.get("installed"):
+                    row.add_suffix(label(_("Installed"), ("sm-pill-dim",)))
+                else:
+                    btn = Gtk.Button(label=_("Install"), valign=Gtk.Align.CENTER)
+                    btn.connect("clicked", lambda *_a, f=font: self._ap_install_nerd_font(f))
+                    row.add_suffix(btn)
+                nerd.add_row(row)
+            group.add(nerd)
+
+        preview = Adw.PreferencesRow(activatable=False)
+        pbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(pbox, f"set_margin_{side}")(12)
+        pbox.append(label(_("Preview"), ("sm-dim",)))
+        sample = _("The quick brown fox jumps over the lazy dog. 0123456789")
+        w["preview"] = {}
+        names = {"interface": _("Interface font"), "document": _("Document font"),
+                 "monospace": _("Monospace and terminal font")}
+        for key in ("interface", "document", "monospace"):
+            if key not in w:
+                continue
+            line = label(sample, wrap=True)
+            line.set_tooltip_text(names[key])
+            pbox.append(line)
+            w["preview"][key] = line
+        preview.set_child(pbox)
+        group.add(preview)
+        self._ap_update_preview()
+
+        self._ap_buttons(section, self._ap_reset_fonts, self._ap_apply_fonts)
+
+    def _ap_update_preview(self) -> None:
+        w = self._ap_w
+        previews = w.get("preview") or {}
+        size = 11.0
+        for key in ("interface", "document"):
+            if key in w and key in previews:
+                combo, spin, choices, _cur, _size = w[key]
+                family = self._combo_value(combo, choices) or ""
+                previews[key].set_attributes(_font_attrs(str(family), spin.get_value()))
+                if key == "interface":
+                    size = spin.get_value()
+        if "monospace" in w and "monospace" in previews:
+            combo, monos, _cur = w["monospace"]
+            previews["monospace"].set_attributes(_font_attrs(str(self._combo_value(combo, monos) or ""), size))
+
+    def _ap_install_nerd_font(self, font: dict) -> None:
+        package = str(font.get("package") or "")
+        name = str(font.get("label") or package)
+
+        def done(res):
+            ok, msg = _unpack_action(res)
+            if ok:
+                self.app.toast(_("Installing {0} in a terminal window. Refresh this page when it is done.").format(name))
+            else:
+                self._ap_errors["fonts"] = msg or _("Could not start the installer")
+                self._render_appearance_settings()
+
+        run_async(self.app, lambda: appearance_core.install_nerd_font(package), done)
+
+    def _ap_apply_fonts(self) -> None:
+        w = self._ap_w
+        changes = []
+        for key, gkey in (("interface", "font-name"), ("document", "document-font-name")):
+            if key not in w:
+                continue
+            combo, spin, choices, current, size = w[key]
+            family = self._combo_value(combo, choices)
+            new_size = round(spin.get_value() * 2) / 2
+            if family and (family != current or abs(new_size - size) > 0.01):
+                changes.append((gkey, family, new_size))
+        mono = None
+        if "monospace" in w:
+            combo, monos, current = w["monospace"]
+            value = self._combo_value(combo, monos)
+            if value and value != current:
+                mono = value
+        if not changes and mono is None:
+            self.app.toast(_("Nothing changed"))
+            return
+
+        def worker():
+            snap = appearance_core.gsettings_snapshot([c[0] for c in changes])
+            errors = []
+            for gkey, family, size in changes:
+                ok, msg = appearance_core.set_font(gkey, family, size)
+                if not ok:
+                    errors.append(msg)
+            if mono is not None:
+                ok, msg = appearance_core.set_monospace(mono)
+                if not ok:
+                    errors.append(msg)
+            undo = (lambda: appearance_core.restore_gsettings(snap)) if snap and changes else None
+            return {"ok": not errors, "error": "; ".join(errors), "undo": undo}
+
+        self._ap_run("fonts", worker, _("Fonts applied"),
+                     _("Applying fonts (the shell restarts for the monospace font)…") if mono else _("Applying fonts…"))
+
+    def _ap_reset_fonts(self) -> None:
+        self._ap_confirm_reset("fonts", _("Fonts"), appearance_core.reset_fonts, _("Fonts reset to defaults"))
+
+    # Text size ------------------------------------------------------------------------------------
+
+    def _ap_build_text_size(self, data: dict) -> None:
+        section, group = self._ap_section("text_size", _("Text size"), _(
+            "Make text bigger or smaller. Text size everywhere is Omarchy's own setting for the bar, "
+            "apps and terminals together; the rows below fine-tune apps and each terminal."))
+        w = self._ap_w
+        if data.get("omarchy"):
+            px = int(data.get("desktop_px") or appearance_core.DESKTOP_TEXT_DEFAULT)
+            spin = _spin_row(_("Text size everywhere (px)"), _("Bar, apps and terminals together (9–20 px, default 12)."),
+                             px, appearance_core.DESKTOP_TEXT_MIN, appearance_core.DESKTOP_TEXT_MAX, 1)
+            group.add(spin)
+            w["desktop_px"] = (spin, px)
+
+        percent = data.get("scaling_percent")
+        presets = list(appearance_core.SCALING_PRESETS)
+        items = [f"{p}%" for p in presets] + [_("Custom")]
+        combo = _combo_row(_("App text scaling"), items, sensitive=percent is not None)
+        custom = _spin_row(_("Custom scaling (%)"), _("50–300 %."), percent or 100,
+                           appearance_core.SCALING_MIN, appearance_core.SCALING_MAX, 5)
+        combo.set_selected(presets.index(percent) if percent in presets else len(presets))
+        custom.set_visible(percent not in presets)
+        custom.set_sensitive(percent is not None)
+
+        def on_preset(*_args):
+            idx = combo.get_selected()
+            custom.set_visible(idx >= len(presets))
+            if idx < len(presets):
+                custom.set_value(presets[idx])
+
+        combo.connect("notify::selected", on_preset)
+        group.add(combo)
+        group.add(custom)
+        w["scaling"] = (combo, custom, presets, percent)
+
+        terms = []
+        for term in data.get("terminals") or []:
+            if not isinstance(term, dict) or term.get("id") not in {t[0] for t in appearance_core.TERMINALS}:
+                continue
+            size = term.get("size")
+            usable = bool(term.get("exists") or term.get("creatable"))
+            subtitle = str(term.get("display_path") or "") if usable else \
+                _("No config file at {0}").format(str(term.get("display_path") or ""))
+            shown = float(size if isinstance(size, (int, float)) else term.get("default") or 9.0)
+            spin = _spin_row(_("{0} font size").format(str(term.get("label") or "")), subtitle, shown,
+                             appearance_core.TERMINAL_SIZE_MIN, appearance_core.TERMINAL_SIZE_MAX, 0.5, 1)
+            spin.set_sensitive(usable)
+            group.add(spin)
+            terms.append((term["id"], spin, size, spin.get_value()))
+        w["terminals"] = terms
+        self._ap_buttons(section, self._ap_reset_text_size, self._ap_apply_text_size)
+
+    def _ap_apply_text_size(self) -> None:
+        w = self._ap_w
+        px_new = px_old = None
+        if "desktop_px" in w:
+            spin, px = w["desktop_px"]
+            if int(spin.get_value()) != px:
+                px_new, px_old = int(spin.get_value()), px
+        scaling_new = None
+        if "scaling" in w:
+            combo, custom, presets, percent = w["scaling"]
+            idx = combo.get_selected()
+            value = presets[idx] if idx < len(presets) else int(custom.get_value())
+            if percent is not None and value != percent:
+                scaling_new = value
+        term_changes = []
+        for term_id, spin, old, shown in w.get("terminals") or []:
+            new = round(spin.get_value() * 2) / 2
+            if spin.get_sensitive() and abs(new - shown) > 0.01:   # only the rows that were changed
+                term_changes.append((term_id, new, old))
+        if px_new is None and scaling_new is None and not term_changes:
+            self.app.toast(_("Nothing changed"))
+            return
+
+        def worker():
+            snap = appearance_core.gsettings_snapshot(["text-scaling-factor"])
+            errors = []
+            if px_new is not None:   # first: it also sets the GTK factor and the terminal sizes
+                ok, msg = appearance_core.set_desktop_text_size(px_new)
+                if not ok:
+                    errors.append(msg)
+            if scaling_new is not None:
+                ok, msg = appearance_core.set_text_scaling(scaling_new)
+                if not ok:
+                    errors.append(msg)
+            for term_id, new, _old in term_changes:
+                ok, msg = appearance_core.set_terminal_size(term_id, new)
+                if not ok:
+                    errors.append(msg)
+
+            def undo():
+                undo_errors = []
+                if px_new is not None:
+                    ok, msg = appearance_core.set_desktop_text_size(px_old)
+                    if not ok:
+                        undo_errors.append(msg)
+                if snap:
+                    ok, msg = appearance_core.restore_gsettings(snap)
+                    if not ok:
+                        undo_errors.append(msg)
+                for term_id, _new, old in term_changes:
+                    if old is not None:
+                        ok, msg = appearance_core.set_terminal_size(term_id, old)
+                        if not ok:
+                            undo_errors.append(msg)
+                return not undo_errors, "; ".join(undo_errors)
+
+            return {"ok": not errors, "error": "; ".join(errors), "undo": undo}
+
+        self._ap_run("text_size", worker, _("Text size applied"), _("Applying text size…"))
+
+    def _ap_reset_text_size(self) -> None:
+        self._ap_confirm_reset("text_size", _("Text size"), appearance_core.reset_text_size,
+                               _("Text size reset to defaults"))
+
+    # Text rendering -------------------------------------------------------------------------------
+
+    def _ap_build_rendering(self, data: dict) -> None:
+        section, group = self._ap_section("rendering", _("Text rendering"), _(
+            "How text is smoothed. GTK apps follow at once; other apps (Qt, terminals, browsers) read "
+            "the managed fontconfig file the next time they start."))
+        w = self._ap_w
+        aa = _combo_row(_("Antialiasing"), [_(x) for x in _AA_LABELS])
+        aa.set_selected(appearance_core.ANTIALIASING.index(data.get("antialiasing", "grayscale")))
+        hint = _combo_row(_("Hinting"), [_(x) for x in _HINT_LABELS])
+        hint.set_selected(appearance_core.HINTING.index(data.get("hinting", "slight")))
+        rgba = _combo_row(_("Subpixel order"), [_(x) for x in _RGBA_LABELS])
+        rgba.set_selected(appearance_core.RGBA_ORDERS.index(data.get("rgba", "rgb")))
+        rgba.set_sensitive(data.get("antialiasing") == "rgba")
+        aa.connect("notify::selected", lambda *_: rgba.set_sensitive(
+            self._combo_value(aa, list(appearance_core.ANTIALIASING)) == "rgba"))
+        for row in (aa, hint, rgba):
+            group.add(row)
+        info = Adw.ActionRow(
+            title=_("Managed fontconfig file"),
+            subtitle=str(data.get("display_file") or data.get("file") or "") + ("" if data.get("managed") else " · " + _("not written yet")),
+        )
+        info.set_use_markup(False)
+        info.set_subtitle_selectable(True)
+        group.add(info)
+        w["rendering"] = (aa, hint, rgba, (data.get("antialiasing"), data.get("hinting"), data.get("rgba")))
+        self._ap_buttons(section, self._ap_reset_rendering, self._ap_apply_rendering)
+
+    def _ap_apply_rendering(self) -> None:
+        aa, hint, rgba, _old = self._ap_w["rendering"]
+        values = (
+            self._combo_value(aa, list(appearance_core.ANTIALIASING)),
+            self._combo_value(hint, list(appearance_core.HINTING)),
+            self._combo_value(rgba, list(appearance_core.RGBA_ORDERS)),
+        )
+
+        def worker():
+            snap = appearance_core.gsettings_snapshot(["font-antialiasing", "font-hinting", "font-rgba-order"])
+            ok, msg = appearance_core.set_rendering(*values)
+            undo = None
+            if snap.keys() == {"font-antialiasing", "font-hinting", "font-rgba-order"}:
+                undo = lambda: appearance_core.set_rendering(  # noqa: E731
+                    snap["font-antialiasing"], snap["font-hinting"], snap["font-rgba-order"])
+            return {"ok": ok, "error": msg, "undo": undo}
+
+        self._ap_run("rendering", worker, _("Text rendering applied. Restart apps to see it everywhere."),
+                     _("Applying text rendering…"))
+
+    def _ap_reset_rendering(self) -> None:
+        self._ap_confirm_reset("rendering", _("Text rendering"), appearance_core.reset_rendering,
+                               _("Text rendering reset to defaults"))
+
+    # CJK glyph forms ------------------------------------------------------------------------------
+
+    def _ap_build_cjk(self, data: dict) -> None:
+        if not data.get("available"):
+            return
+        section, group = self._ap_section("cjk", _("CJK glyph forms"), _(
+            "Which regional forms Chinese, Japanese and Korean characters use when an app does not say. "
+            "Applying restarts the shell."))
+        combo = _combo_row(_("Glyph forms"), [_(x) for x in _CJK_LABELS])
+        variant = data.get("variant", "default")
+        combo.set_selected(appearance_core.CJK_VARIANTS.index(variant if variant in appearance_core.CJK_VARIANTS
+                                                              else "default"))
+        group.add(combo)
+        self._ap_w["cjk"] = (combo, variant)
+        self._ap_buttons(section, self._ap_reset_cjk, self._ap_apply_cjk)
+
+    def _ap_apply_cjk(self) -> None:
+        combo, old = self._ap_w["cjk"]
+        value = self._combo_value(combo, list(appearance_core.CJK_VARIANTS))
+        if value == old:
+            self.app.toast(_("Nothing changed"))
+            return
+        self._ap_run("cjk", lambda: appearance_core.set_cjk(value), _("CJK glyph forms applied"),
+                     _("Applying CJK glyph forms (the shell restarts)…"))
+
+    def _ap_reset_cjk(self) -> None:
+        self._ap_confirm_reset("cjk", _("CJK glyph forms"), lambda: appearance_core.set_cjk("default"),
+                               _("CJK glyph forms reset to defaults"))
+
+    # Cursor ---------------------------------------------------------------------------------------
+
+    def _ap_build_cursor(self, data: dict) -> None:
+        section, group = self._ap_section("cursor", _("Cursor"), _(
+            "Changes the pointer at once on Hyprland and is saved for apps you start later and the next login."))
+        themes = [str(t.get("name")) for t in data.get("themes") or [] if isinstance(t, dict) and t.get("name")]
+        current = str(data.get("theme") or "")
+        combo = _searchable(_combo_row(_("Cursor theme"), themes or [_("No cursor themes found")],
+                                       sensitive=bool(themes)))
+        if current in themes:
+            combo.set_selected(themes.index(current))
+        size = int(data.get("size") or appearance_core.CURSOR_SIZE_DEFAULT)
+        presets = list(appearance_core.CURSOR_SIZE_PRESETS)
+        size_combo = _combo_row(_("Cursor size"), [str(p) for p in presets] + [_("Custom")])
+        custom = _spin_row(_("Custom cursor size"), _("Pixels (12–128)."), size,
+                           appearance_core.CURSOR_SIZE_MIN, appearance_core.CURSOR_SIZE_MAX, 2)
+        size_combo.set_selected(presets.index(size) if size in presets else len(presets))
+        custom.set_visible(size not in presets)
+
+        def on_preset(*_args):
+            idx = size_combo.get_selected()
+            custom.set_visible(idx >= len(presets))
+            if idx < len(presets):
+                custom.set_value(presets[idx])
+
+        size_combo.connect("notify::selected", on_preset)
+        for row in (combo, size_combo, custom):
+            group.add(row)
+        self._ap_w["cursor"] = (combo, themes, size_combo, custom, presets, current, size)
+        self._ap_buttons(section, self._ap_reset_cursor, self._ap_apply_cursor, sensitive=bool(themes))
+
+    def _ap_apply_cursor(self) -> None:
+        combo, themes, size_combo, custom, presets, old_theme, old_size = self._ap_w["cursor"]
+        theme = self._combo_value(combo, themes)
+        idx = size_combo.get_selected()
+        size = presets[idx] if idx < len(presets) else int(custom.get_value())
+        if not theme:
+            return
+        if theme == old_theme and size == old_size:
+            self.app.toast(_("Nothing changed"))
+            return
+        undo = (lambda: appearance_core.set_cursor(old_theme, old_size)) if old_theme in themes else None
+        self._ap_run("cursor", lambda: appearance_core.set_cursor(theme, size), _("Cursor applied"),
+                     _("Applying cursor…"), undo=undo)
+
+    def _ap_reset_cursor(self) -> None:
+        self._ap_confirm_reset("cursor", _("Cursor"), appearance_core.reset_cursor, _("Cursor reset to defaults"))
+
+    # Text colour ----------------------------------------------------------------------------------
+
+    def _ap_build_text_colour(self) -> None:
+        group = Adw.PreferencesGroup(title=_("Text colour"))
+        row = Adw.ActionRow(
+            title=_("Text colours come from your theme"),
+            subtitle=_("Omarchy themes set the colour of text in the bar, terminals and apps. "
+                       "Choose or edit a theme to change it."),
+        )
+        row.set_use_markup(False)
+        btn = Gtk.Button(label=_("Open Theme page"), valign=Gtk.Align.CENTER)
+        btn.connect("clicked", lambda *_: self.app.show_page("theme"))
+        row.add_suffix(btn)
+        group.add(row)
+        self._ap_box.append(group)
 
     # =============================================================================================
     # 3. INPUT DEVICES

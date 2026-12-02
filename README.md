@@ -90,7 +90,31 @@ automatically when at least one other user plugin is installed besides Settings 
   LAN devices and live traffic/socket monitor. Wi-Fi passphrases are never passed on a command line.
 - **Bluetooth**: adapter power, scan, pair/connect/disconnect, trust and remove Bluetooth devices via
   `bluetoothctl`.
-- **Appearance**: Hyprland look & animations, with a link to Theme Manager for colours and wallpapers.
+- **Appearance**: fonts, text size, text rendering, CJK glyph forms, the mouse cursor, text colour,
+  Hyprland animations and a link to the Theme page / Theme Manager. Each group has **Apply** and
+  **Reset to defaults**, shows its last error inline, and most changes offer **Undo** in the toast.
+  - **Fonts**: interface and document font (GTK `font-name` / `document-font-name`; family from
+    `fc-list`, size 6–72 pt), the monospace / terminal font through `omarchy font set` (terminals, bar,
+    lock screen and fontconfig's monospace follow; the shell restarts), **Install a Nerd Font** with
+    the same list as Omarchy's menu (Install › Style › Font) run as `omarchy install font …` in Omarchy's
+    visible floating terminal, and a live preview line in each chosen font.
+  - **Text size**: *Text size everywhere* is Omarchy's own knob (`omarchy display text size 9–20`:
+    shell, GTK scaling and terminals together); *App text scaling* sets GTK's `text-scaling-factor`
+    (100/110/125/150 % or custom 50–300 %); one row per installed terminal (Alacritty, Ghostty,
+    Kitty, Foot) changes only the size key in its own config under `~/.config` (atomic, the rest kept,
+    symlinked dotfiles followed; Kitty and Ghostty are told to reload). These files are yours: theme
+    switches only regenerate the colour files they include. Reset runs `omarchy display text size reset`.
+  - **Text rendering**: antialiasing, hinting and subpixel order for GTK (gsettings) plus one managed
+    fontconfig file, `~/.config/fontconfig/conf.d/60-settings-manager-rendering.conf`, so Qt apps,
+    terminals and browsers follow after a restart. Reset removes that file (only when it carries
+    Settings Manager's marker); Omarchy's own `fonts.conf` and `50-omarchy-*.conf` are never touched.
+  - **CJK glyph forms**: `omarchy font cjk default|jp|kr|sc|tc|hk` (restarts the shell).
+  - **Cursor**: theme (installed themes with `cursors/` or a hyprcursor manifest in
+    `~/.local/share/icons`, `~/.icons`, `/usr/share/icons`) and size (24/32/48/64 or 12–128): live via
+    `hyprctl setcursor`, saved as `XCURSOR_*` / `HYPRCURSOR_*` `hl.env` lines in the managed
+    `settings-manager.lua` (loaded after Omarchy's `envs.lua`), and in gsettings for GTK apps.
+  - **Text colour**: comes from the Omarchy theme; the row opens the Theme page. Omarchy has no
+    supported text-colour override that survives a theme switch, so there is none here.
 - **Theme**: Omarchy's themes (yours in `~/.config/omarchy/themes` first, then the stock ones) in a
   grid under a big preview of the selected one: rest the pointer on a card, click it or use the arrow
   keys (else the theme in use is shown). The preview steps through the theme's wallpapers with ‹ ›
@@ -306,9 +330,10 @@ with its process group. Text from manifests and system tools is cleaned before i
 - `pages_bar.py`, `icons_core.py`: chip-based Bar editor, Icon Picker dialog, SVG sanitizer, theme icon browser and Iconify gallery backend
 - `pages_system.py`: Displays, Sound, Bluetooth, Power and About pages
 - `pages_desktop.py`: Network, Appearance, Input devices and Applications pages
+- `appearance_core.py`: Appearance backend (fonts, text size, text rendering, CJK glyph forms, cursor)
 - `ui_helpers.py`: shared GTK 4 / libadwaita helpers, markup escaping and guarded text fields
 - `plugins_core.py`: plugin list, bar layout, git facts and Omarchy plugin commands (`python3 plugins_core.py list`)
-- `hypr_core.py`: Hyprland backend (Displays, Input, Animations, opt-in `settings-manager.lua`)
+- `hypr_core.py`: Hyprland backend (Displays, Input, Animations, Cursor env, opt-in `settings-manager.lua`)
 - `system_core.py`: Sound, Bluetooth, Power, Applications and About backend
 - `network_core.py`: Wi-Fi, Wired, VPN, LAN devices and network monitor backend
 - `theme.py`: colours from the current Omarchy theme, followed live; `corners.py`: the Corners setting

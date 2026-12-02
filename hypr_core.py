@@ -1,4 +1,4 @@
-"""Hyprland backend for Omarchy Settings Manager (Displays, Input, Animations).
+"""Hyprland backend for Omarchy Settings Manager (Displays, Input, Animations, Cursor).
 
 Standard library only, no GTK. Reads live compositor state via `hyprctl` (through
 `plugins_core.run`, argv-only, no shell) and composes user-saved overrides into one
@@ -408,11 +408,30 @@ def _reload_and_check() -> tuple[bool, str]:
 def _normalize_state(raw: object) -> dict:
     if not isinstance(raw, dict):
         return {"monitors": {}, "input": {}, "animations": {}}
-    return {
+    out = {
         "monitors": copy.deepcopy(raw["monitors"]) if isinstance(raw.get("monitors"), dict) else {},
         "input": copy.deepcopy(raw["input"]) if isinstance(raw.get("input"), dict) else {},
         "animations": copy.deepcopy(raw["animations"]) if isinstance(raw.get("animations"), dict) else {},
     }
+    cursor = _clean_cursor(raw.get("cursor"))
+    if cursor:  # Appearance → Cursor; absent until one is saved
+        out["cursor"] = cursor
+    return out
+
+
+CURSOR_THEME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._+ -]{0,63}\Z")
+
+
+def _clean_cursor(raw: object) -> dict:
+    """A saved cursor (theme name, size 12–128, hyprcursor flag), or {} when it is not valid."""
+    if not isinstance(raw, dict):
+        return {}
+    theme, size = raw.get("theme"), raw.get("size")
+    if not isinstance(theme, str) or not CURSOR_THEME_RE.match(theme):
+        return {}
+    if isinstance(size, bool) or not isinstance(size, int) or not 12 <= size <= 128:
+        return {}
+    return {"theme": theme, "size": size, "hyprcursor": raw.get("hyprcursor") is True}
 
 
 def read_managed_state() -> dict:
@@ -654,6 +673,17 @@ def render_lua(state: dict) -> str:
         if anim_lines:
             lines.append("")
             lines.extend(anim_lines)
+
+    # 4. Cursor (Appearance): loaded after Omarchy's envs.lua, so these env values win.
+    cursor = clean.get("cursor") or {}
+    if cursor:
+        size = str(cursor["size"])
+        lines.append("")
+        lines.append(f"hl.env(\"XCURSOR_THEME\", {escape_lua_string(cursor['theme'])})")
+        lines.append(f"hl.env(\"XCURSOR_SIZE\", {escape_lua_string(size)})")
+        if cursor.get("hyprcursor"):
+            lines.append(f"hl.env(\"HYPRCURSOR_THEME\", {escape_lua_string(cursor['theme'])})")
+        lines.append(f"hl.env(\"HYPRCURSOR_SIZE\", {escape_lua_string(size)})")
 
     return "\n".join(lines) + "\n"
 
