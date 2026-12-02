@@ -426,6 +426,10 @@ def find_preview(theme_dir: Path, roots: list[str] | None = None) -> str | None:
     return None
 
 
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
 def list_wallpapers(slug: str, theme_dirs: list[Path], roots: list[str] | None = None) -> list[str]:
     """The wallpapers Omarchy cycles for a theme (videos left out): ~/.config/omarchy/backgrounds/
     <slug>/ and each theme folder's backgrounds/ (user copy first); one per file name."""
@@ -436,7 +440,7 @@ def list_wallpapers(slug: str, theme_dirs: list[Path], roots: list[str] | None =
             break
         for entry in sorted(_entries(directory), key=lambda e: e.name):
             name = entry.name
-            if name.startswith(".") or not name.lower().endswith(IMAGE_EXTS) or "\n" in name:
+            if name.startswith(".") or not name.lower().endswith(IMAGE_EXTS) or _has_control(name):
                 continue
             if name.casefold() in found or not _usable_image(Path(entry.path), roots):
                 continue
@@ -520,7 +524,7 @@ def current_background_name() -> str:
     roots = list(trusted_roots())
     staged_theme = STATE_CURRENT / "theme"
     try:
-        if not stat.S_ISLNK(os.lstat(staged_theme).st_mode):
+        if stat.S_ISDIR(os.lstat(staged_theme).st_mode):
             real_staged = _real(staged_theme)
             if real_staged:
                 roots.append(real_staged)
@@ -529,7 +533,7 @@ def current_background_name() -> str:
     if not inside_roots(Path(target), roots):
         return ""
     name = os.path.basename(target)
-    if not name or name.startswith(".") or "\n" in name or not name.lower().endswith(IMAGE_EXTS):
+    if not name or name.startswith(".") or _has_control(name) or not name.lower().endswith(IMAGE_EXTS):
         return ""
     return name
 
@@ -603,8 +607,9 @@ def _short(text: str, limit: int = 240) -> str:
 
 
 def _resolve_theme_wallpaper(slug: str, wallpaper: str) -> str | None:
-    """Resolve `wallpaper` strictly against the theme's own verified regular wallpaper files."""
-    if not valid_slug(slug) or not isinstance(wallpaper, str) or not wallpaper.startswith("/") or "\x00" in wallpaper or "\n" in wallpaper:
+    """Resolve `wallpaper` strictly against the theme's own verified regular wallpaper files
+    and return its canonical real path."""
+    if not valid_slug(slug) or not isinstance(wallpaper, str) or not wallpaper.startswith("/") or _has_control(wallpaper):
         return None
     roots = trusted_roots()
     folders = theme_folders().get(slug)
@@ -614,8 +619,13 @@ def _resolve_theme_wallpaper(slug: str, wallpaper: str) -> str | None:
     if not readable:
         return None
     for candidate in list_wallpapers(slug, readable, roots):
-        if candidate == wallpaper and candidate.startswith("/") and _usable_image(Path(candidate), roots):
-            return candidate
+        if candidate == wallpaper and _usable_image(Path(candidate), roots):
+            real = _real(Path(candidate))
+            if not real or not real.startswith("/") or _has_control(real):
+                return None
+            if not _usable_image(Path(real), roots):
+                return None
+            return real
     return None
 
 
@@ -651,10 +661,8 @@ def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
         return {"ok": False, "error": "invalid theme name"}
     if slug not in theme_folders():
         return {"ok": False, "error": "theme not found"}
-    target = None
     if wallpaper is not None:
-        target = _resolve_theme_wallpaper(slug, wallpaper)
-        if target is None:
+        if _resolve_theme_wallpaper(slug, wallpaper) is None:
             return {"ok": False, "error": "wallpaper not found"}
         if not can_set_wallpaper():
             return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
@@ -663,7 +671,11 @@ def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
     result = core.run(["omarchy-theme-set", slug], timeout=APPLY_TIMEOUT, max_bytes=256 * 1024)
     if not result.ok:
         return {"ok": False, "error": _run_error(result)}
-    if target is not None:
+    if wallpaper is not None:
+        # Re-verify after omarchy-theme-set finishes so no swapped/symlinked path can slip in.
+        target = _resolve_theme_wallpaper(slug, wallpaper)
+        if target is None:
+            return {"ok": False, "error": "wallpaper not found"}
         bg = core.run(["omarchy-theme-bg-set", target], timeout=30, max_bytes=64 * 1024)
         if not bg.ok:
             return {"ok": False, "error": _run_error(bg)}

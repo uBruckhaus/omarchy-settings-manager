@@ -16,6 +16,7 @@ the big preview steps on by itself once, after Theme Manager's delay, when anima
 from __future__ import annotations
 
 import itertools
+import os
 import queue
 import threading
 from collections import OrderedDict
@@ -969,8 +970,9 @@ class ThemePages(PageGroup):
         if theme is None or self.applying:
             return
         wp = self._big_wallpaper(slug)
+        can_bg = bool(self.data.get("can_set_wallpaper", bool(self.data.get("can_apply"))))
         if theme.get("current"):
-            if wp is None or wp == theme.get("pinned_wallpaper") or not self.data.get("can_set_wallpaper", True):
+            if wp is None or wp == theme.get("pinned_wallpaper") or not can_bg:
                 return
             self.applying = slug
             self._cancel_auto()
@@ -1006,7 +1008,8 @@ class ThemePages(PageGroup):
             self._busy_changed()
             self._refresh_current()
 
-        run_async(self.app, lambda: theme_core.apply_theme(slug, wp), done, busy_text=_("Applying {0}…").format(name))
+        chosen_wp = wp if can_bg else None
+        run_async(self.app, lambda: theme_core.apply_theme(slug, chosen_wp), done, busy_text=_("Applying {0}…").format(name))
 
     def _busy_changed(self):
         for card in self.cards.values():

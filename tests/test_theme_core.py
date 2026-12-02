@@ -621,6 +621,63 @@ class ApplyTests(ThemeTestCase):
         self.assertEqual(tc.current_background_name(), "")
         self.assertIsNone(self.themes()["nord"]["pinned_wallpaper"])
 
+    def test_symlinked_theme_folder_canonicalizes_wallpaper_and_rejects_control_chars(self):
+        stock = self.make_theme(self.system, "stock", backgrounds=("1-a.png", "2-b.png"))
+        (self.user / "alias").symlink_to(stock)
+        (self.state / "theme.name").write_text("stock\n")
+        # Wallpaper listed via the symlinked folder resolves to the canonical stock realpath.
+        listed_wall = self.themes()["alias"]["wallpapers"][1]
+        expected_real = os.path.realpath(stock / "backgrounds/2-b.png")
+        self.assertEqual(tc.apply_theme("alias", listed_wall), {"ok": True, "error": ""})
+        self.assertEqual(
+            [c.args[0] for c in self.run.call_args_list],
+            [["omarchy-theme-set", "alias"], ["omarchy-theme-bg-set", expected_real]],
+        )
+        # Control characters in filenames are excluded from list_wallpapers and refused.
+        self.run.reset_mock()
+        (stock / "backgrounds/bad\rname.png").write_bytes(PNG)
+        names = [os.path.basename(w) for w in self.themes()["stock"]["wallpapers"]]
+        self.assertNotIn("bad\rname.png", names)
+        self.assertFalse(tc.apply_theme("stock", str(stock / "backgrounds/bad\rname.png"))["ok"])
+        self.run.assert_not_called()
+
+    def test_apply_rechecks_wallpaper_after_theme_set(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        wall = nord / "backgrounds/1-a.png"
+        outside = self.base / "evil.png"
+        outside.write_bytes(PNG)
+
+        def swap_during_apply(argv, **_kwargs):
+            if argv[0] == "omarchy-theme-set":
+                wall.unlink()
+                wall.symlink_to(outside)
+            return core.Result(0, "", "")
+
+        self.run.side_effect = swap_during_apply
+        res = tc.apply_theme("nord", str(wall))
+        self.assertFalse(res["ok"])
+        self.assertEqual([c.args[0] for c in self.run.call_args_list], [["omarchy-theme-set", "nord"]])
+
+    def test_pages_theme_set_current_updates_pinned_wallpaper(self):
+        import pages_theme
+
+        page = object.__new__(pages_theme.ThemePages)
+        page.data = {"current": "nord"}
+        page.themes = {
+            "nord": {"slug": "nord", "current": False, "hidden": True, "wallpapers": ["/t/1-a.png", "/t/2-b.png"]},
+            "other": {"slug": "other", "current": True, "hidden": False, "wallpapers": ["/t/x.png"], "pinned_wallpaper": "/t/x.png"},
+        }
+        page.cards = {}
+        page.flow = None
+        page._update_big = lambda: None
+        page._update_status = lambda: None
+        page._set_current("nord", "2-b.png")
+        self.assertTrue(page.themes["nord"]["current"])
+        self.assertFalse(page.themes["nord"]["hidden"])
+        self.assertEqual(page.themes["nord"]["pinned_wallpaper"], "/t/2-b.png")
+        self.assertFalse(page.themes["other"]["current"])
+        self.assertIsNone(page.themes["other"]["pinned_wallpaper"])
+
 
 class ThemeManagerTests(ThemeTestCase):
     def install(self, folder_name="ubruckhaus.theme-manager", mode=0o755) -> Path:
