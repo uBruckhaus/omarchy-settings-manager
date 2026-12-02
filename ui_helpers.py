@@ -140,12 +140,23 @@ def make_header_row(description: str, on_refresh: Callable[[], None],
     desc = label(description, ("sm-dim",), wrap=True)
     desc.set_hexpand(True)
     row.append(desc)
+    # The buttons wrap onto a second line in a narrow window instead of making the page wider
+    # than the window (the page would be cut off on the right).
+    actions = action_wrap()
     for w in extra_widgets:
-        row.append(w)
+        actions.append(w)
     btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Refresh"), valign=Gtk.Align.CENTER)
     btn.connect("clicked", lambda *_: on_refresh())
-    row.append(btn)
+    actions.append(btn)
+    row.append(actions)
     return row
+
+
+def action_wrap(spacing: int = 6, halign: Gtk.Align = Gtk.Align.END) -> Adw.WrapBox:
+    """A row of buttons that wraps onto further lines when the window is narrow: its minimum width
+    is its widest child, not the sum of all of them."""
+    return Adw.WrapBox(child_spacing=spacing, line_spacing=spacing, halign=halign, valign=Gtk.Align.CENTER,
+                       justify=Adw.JustifyMode.NONE, align=1.0 if halign == Gtk.Align.END else 0.0)
 
 
 def run_async(app, worker: Callable[[], object], on_done: Callable[[object], None],

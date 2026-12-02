@@ -24,6 +24,7 @@ import theme  # noqa: E402
 import theme_core  # noqa: E402
 from i18n import N_, _  # noqa: E402
 from ui_helpers import (  # noqa: E402
+    action_wrap,
     clear,
     copy_to_clipboard,
     escape,
@@ -964,7 +965,7 @@ class DesktopPages:
         top.append(ref_btn)
         box.append(top)
 
-        pills_box = Gtk.Box(spacing=6)
+        pills_box = action_wrap(halign=Gtk.Align.START)
         self._mon_filters = {}
         pill_defs = (
             ("tcp", _("TCP")),
@@ -1304,7 +1305,7 @@ class DesktopPages:
             subtitle=_("Themes are managed by Omarchy and Theme Manager (omarchy-theme-manager)."),
         )
 
-        suffix = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        suffix = action_wrap()
         theme_btn = Gtk.Button(label=_("Open Theme page"), valign=Gtk.Align.CENTER)
         theme_btn.connect("clicked", lambda *_: self.app.show_page("theme"))
         suffix.append(theme_btn)

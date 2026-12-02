@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.6.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.6.1 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -49,7 +49,9 @@ All 22 pages live in a scrollable, floating, reorderable sidebar modelled on Map
 single default separator sits above Settings). Drag any page row or separator to reorder it;
 right-click a row, separator or the empty area below to add or remove separators or restore the
 default order. On narrow windows (under 648 sp), the sidebar automatically collapses into an overlay
-drawer toggled from the header bar. **Maprisma Apps** and **AI** appear automatically when a Maprisma
+drawer toggled from the header bar. Every page fits the window down to that width at any text size:
+rows of buttons (page headers, filters, workspace cards) wrap onto a second line instead of widening
+the page, and the page shown sets the width, not the widest page. **Maprisma Apps** and **AI** appear automatically when a Maprisma
 app is installed (Settings › "Show the Maprisma pages", on by default); **Plugins** appears
 automatically when at least one other user plugin is installed besides Settings Manager itself
 (Settings › "Show the Plugins page", on by default).
@@ -365,3 +367,7 @@ with its process group. Text from manifests and system tools is cleaned before i
 python3 -m unittest discover -s tests
 omarchy plugin validate "$PWD"
 ```
+
+`tests/test_layout_width.py` builds the window on a private, offscreen GTK Broadway display
+(`gtk4-broadwayd`, its own runtime folder and HOME, nothing saved; skipped when it is missing) through
+`tests/layout_probe.py` and checks that no page is wider than the window.

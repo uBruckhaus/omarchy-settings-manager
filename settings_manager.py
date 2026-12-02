@@ -78,7 +78,7 @@ def _load_version() -> str:
             return ver.strip()
     except (OSError, ValueError):
         pass
-    return "1.6.0"
+    return "1.6.1"
 
 
 VERSION = _load_version()
@@ -278,6 +278,11 @@ SECTION_NAMES = {"left": N_("Left"), "centerBegin": N_("Before the centre"), "ce
 KIND_NAMES = {"bar": N_("Bar"), "bar-widget": N_("Bar widget"), "panel": N_("Panel"), "overlay": N_("Overlay"),
               "service": N_("Service"), "menu": N_("Menu"), "plugin": N_("Plugin")}
 WINDOW_SIZE = (1080, 780)
+def DIRTY_UPDATE_HINT() -> str:  # noqa: N802 (a translated constant)
+    return _("Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.")
+
+
+COLLAPSE_BELOW_SP = 648           # window width (sp) below which the sidebar collapses into an overlay
 WINDOW_MIN_SIZE = (540, 420)
 WINDOW_MAX_SIZE = (3840, 2160)
 FRONT_GRACE = 1.0
@@ -477,7 +482,10 @@ class SettingsManager(Adw.Application):
         self.apply_theme()
         self.watch_files()
 
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE, hexpand=True, vexpand=True)
+        # Not homogeneous: the page that is shown sets the width it needs, so one wide page can't make
+        # every other page wider than the window (it would be cut off on the right).
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE, hexpand=True, vexpand=True,
+                               hhomogeneous=False, vhomogeneous=False)
         self.page_title = Gtk.Label(css_classes=["title"])
         header = Adw.HeaderBar()
         header.set_title_widget(self.page_title)
@@ -544,7 +552,9 @@ class SettingsManager(Adw.Application):
             GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE,
         )
 
-        cond = Adw.BreakpointCondition.parse("max-width: 648sp")
+        # Below this width the page list becomes an overlay (Toggle sidebar button in the header), so a
+        # page always keeps at least ~480 sp next to the 240 sp sidebar.
+        cond = Adw.BreakpointCondition.parse(f"max-width: {COLLAPSE_BELOW_SP}sp")
         bp = Adw.Breakpoint.new(cond)
         bp.add_setter(self.split_view, "collapsed", True)
         bp.add_setter(self.sidebar_toggle, "visible", True)
@@ -1495,6 +1505,10 @@ class SettingsManager(Adw.Application):
                 )
                 button = Gtk.Button(label=_("Update"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
                 button.set_sensitive(not plugin.get("dirty"))
+                if plugin.get("dirty"):
+                    # A greyed-out button alone left it unclear why the update never happens.
+                    button.set_tooltip_text(DIRTY_UPDATE_HINT())
+                    row.set_subtitle(row.get_subtitle() + "\n" + escape(DIRTY_UPDATE_HINT()))
                 button.connect("clicked", lambda _b, p=plugin: self.act_update(p))
                 row.add_suffix(button)
                 log = self.incoming.get(plugin["id"]) or ""
