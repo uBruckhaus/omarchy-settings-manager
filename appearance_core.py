@@ -35,6 +35,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 from pathlib import Path
 
@@ -426,18 +427,41 @@ def _parse_menu_fonts(text: str) -> list[tuple[str, str, str, str]]:
             continue
         _cmd, name, package, family = argv
         label, name, family = clean_family(label), clean_family(name), clean_family(family)
-        if label and name and family and PACKAGE_RE.match(package):
+        if (label and name and family and PACKAGE_RE.match(package)
+                and not name.startswith("-") and not family.startswith("-")):
             out.append((label, name, package, family))
     return out[:40]
 
 
+MAX_MENU_BYTES = 2 * 1024 * 1024
+
+
+def _read_system_text(path: Path, max_bytes: int = MAX_MENU_BYTES) -> str | None:
+    """A file of Omarchy's own (root's, or this user's for a dev checkout): a regular file, not a
+    link, not writable by group or others, at most max_bytes; None when missing or refused."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, os.getuid())
+                or st.st_mode & 0o022 or st.st_size > max_bytes):
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(max_bytes + 1)
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    return data.decode("utf-8", "replace") if len(data) <= max_bytes else None
+
+
 def nerd_fonts() -> list[tuple[str, str, str, str]]:
     """(label, name, package, family) of each Nerd Font Omarchy's menu offers to install."""
-    menu = omarchy_path() / "default/omarchy/omarchy-menu.jsonc"
-    try:
-        text = hypr_core._read_regular_text(menu, 2 * 1024 * 1024) if menu.exists() else None
-    except OSError:
-        text = None
+    text = _read_system_text(omarchy_path() / "default/omarchy/omarchy-menu.jsonc")
     parsed = _parse_menu_fonts(text or "")
     return parsed or list(NERD_FONTS_FALLBACK)
 
@@ -765,11 +789,47 @@ def set_terminal_size(term_id: object, size: object) -> tuple[bool, str]:
         hypr_core._atomic_write_text(real, updated, mode=mode or 0o644)
     except (OSError, ValueError) as exc:
         return False, str(exc)
-    if term_id == "kitty":
-        core.run(["pkill", "-USR1", "-x", "kitty"], timeout=5.0)
-    elif term_id == "ghostty":
-        core.run(["pkill", "-USR2", "-x", "ghostty"], timeout=5.0)
+    if term_id in _RELOAD_SIGNALS:
+        signal_own_terminals(term_id)  # type: ignore[arg-type]
     return True, ""
+
+
+_RELOAD_SIGNALS = {"kitty": signal.SIGUSR1, "ghostty": signal.SIGUSR2}
+PROC_SCAN_MAX = 65536
+PROC_DIR = "/proc"
+
+
+def signal_own_terminals(term_id: str) -> int:
+    """Tell this user's running Kitty / Ghostty to reload their config (USR1 / USR2): only processes
+    of this user whose executable is the terminal's own binary on PATH (never a process merely named
+    kitty, whose default USR1 action would end it). Returns how many were signalled."""
+    sig = _RELOAD_SIGNALS.get(term_id)
+    binary = next((b for t, _l, b, _r, _d in TERMINALS if t == term_id), None)
+    found = _which(binary) if sig is not None and binary else None
+    if not found:
+        return 0
+    target = os.path.realpath(found)
+    uid, me, count = os.getuid(), os.getpid(), 0
+    try:
+        with os.scandir(PROC_DIR) as it:
+            for n, ent in enumerate(it):
+                if n >= PROC_SCAN_MAX:
+                    break
+                if not ent.name.isdigit() or int(ent.name) == me:
+                    continue
+                try:
+                    if os.stat(f"{PROC_DIR}/{ent.name}").st_uid != uid:
+                        continue
+                    exe = os.readlink(f"{PROC_DIR}/{ent.name}/exe")
+                    if exe not in (target, target + " (deleted)"):
+                        continue
+                    os.kill(int(ent.name), sig)
+                    count += 1
+                except (OSError, ValueError):
+                    continue
+    except OSError:
+        return count
+    return count
 
 
 def read_text_size() -> dict:
@@ -1063,6 +1123,21 @@ def clean_hex_colour(value: object) -> str | None:
     value = value.strip()
     return value.lower() if HEX_COLOUR_RE.match(value) else None
 
+
+
+PALETTE_GREYS = ("#ffffff", "#e6e6e6", "#cccccc", "#b3b3b3", "#999999", "#808080", "#4d4d4d", "#000000")
+
+
+def palette_colours(theme_colours: object) -> list[str]:
+    """The Shell text colour palette: the theme's colours (only valid #rrggbb, an #rrggbbaa's
+    alpha dropped), then greys; no duplicates, at most 24."""
+    out: list[str] = []
+    values = list(theme_colours.values()) if isinstance(theme_colours, dict) else []
+    for value in [*values[:32], *PALETTE_GREYS]:
+        hex_value = clean_hex_colour(value[:7]) if isinstance(value, str) and len(value) in (7, 9) else None
+        if hex_value and hex_value not in out:
+            out.append(hex_value)
+    return out[:24]
 
 def _shell_blocks(text: str) -> tuple[list[str], list[tuple[str, str | None, list[str]]]]:
     """(lines before the first table, [(header line, table name or None, body lines)])."""

@@ -105,7 +105,7 @@ automatically when at least one other user plugin is installed besides Settings 
     shell, GTK scaling and terminals together); *App text scaling* sets GTK's `text-scaling-factor`
     (100/110/125/150 % or custom 50–300 %); one row per installed terminal (Alacritty, Ghostty,
     Kitty, Foot) changes only the size key in its own config under `~/.config` (atomic, the rest kept,
-    symlinked dotfiles followed; Kitty and Ghostty are told to reload). These files are yours: theme
+    symlinked dotfiles followed; Kitty and Ghostty are told to reload: USR1 / USR2 only to your own processes running that terminal's binary). These files are yours: theme
     switches only regenerate the colour files they include. Reset runs `omarchy display text size reset`.
   - **Text rendering**: antialiasing, hinting and subpixel order for GTK (gsettings) plus one managed
     fontconfig file, `~/.config/fontconfig/conf.d/60-settings-manager-rendering.conf`, so Qt apps,
@@ -118,7 +118,7 @@ automatically when at least one other user plugin is installed besides Settings 
     `settings-manager.lua` (loaded after Omarchy's `envs.lua`), and in gsettings for GTK apps.
   - **Text colour**: text colours come from the Omarchy theme; that row opens the Theme page.
     **Shell text colour (Omarchy)** sets the text of the bar, its menus and popups, the launcher,
-    notifications and tooltips (a colour picker or `#rrggbb`, nothing else is accepted): one
+    notifications and tooltips (a palette of the theme's colours and greys in the window, or `#rrggbb`; nothing else is accepted): one
     `text = "#rrggbb" # settings-manager` line in `[bar]`, `[popups]`, `[tooltip]`, `[notifications]`,
     `[launcher]` and `[menu]` of the shell's own machine-level override `~/.config/omarchy/shell.toml`,
     whose keys win over every theme, so it survives theme switches. The file is written in place like

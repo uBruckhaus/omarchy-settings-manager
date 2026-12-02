@@ -97,6 +97,8 @@ class AppearanceTestBase(unittest.TestCase):
         self.sys_icons = self.root / "usr-share-icons"
         self.sys_icons.mkdir()
         self.fake = FakeSystem()
+        self.killed: list[tuple[int, int]] = []
+        (self.root / "proc").mkdir()
         env = {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
                "XDG_DATA_HOME": str(self.home / ".local/share"), "OMARCHY_PATH": str(self.root / "omarchy")}
         self.patches = [
@@ -105,6 +107,8 @@ class AppearanceTestBase(unittest.TestCase):
             mock.patch.object(core, "launch", self.fake.launch),
             mock.patch.object(ac, "_which", lambda name: self.which_map.get(name)),
             mock.patch.object(ac, "SYSTEM_ICON_DIRS", (self.sys_icons,)),
+            mock.patch.object(ac, "PROC_DIR", str(self.root / "proc")),
+            mock.patch.object(ac.os, "kill", self._fake_kill),
             mock.patch.object(hypr_core, "HYPR_DIR", self.home / ".config/hypr"),
             mock.patch.object(hypr_core, "STATE_FILE", self.home / ".config/omarchy/settings-manager/hypr-state.json"),
         ]
@@ -117,6 +121,14 @@ class AppearanceTestBase(unittest.TestCase):
         for p in reversed(self.patches):
             p.stop()
         self._tmp.cleanup()
+
+    def _fake_kill(self, pid, sig):
+        self.killed.append((pid, sig))
+
+    def fake_process(self, pid: int, exe: str) -> None:
+        proc = self.root / "proc" / str(pid)
+        proc.mkdir()
+        (proc / "exe").symlink_to(exe)
 
     def write(self, rel: str, text: str) -> Path:
         path = self.home / rel
@@ -203,6 +215,39 @@ class FontsTests(AppearanceTestBase):
         self.assertEqual(self.fake.gsettings["font-name"], "'Adwaita Sans 11'")
         self.assertEqual(self.fake.monospace, "JetBrainsMono Nerd Font")
 
+    def test_nerd_font_menu_owned_by_root_is_read_foreign_or_writable_is_not(self):
+        menu = self.root / "omarchy/default/omarchy/omarchy-menu.jsonc"
+        menu.parent.mkdir(parents=True)
+        menu.write_text('{\n  "install.style.font.fira": {"label":"Fira Code","action":"omarchy-install-font '
+                        "'Fira Code' ttf-firacode-nerd 'FiraCode Nerd Font'\"},\n"
+                        '  "install.style.font.dash": {"label":"Dash","action":"omarchy-install-font '
+                        "-x ttf-dash-nerd 'Dash Nerd Font'\"}\n}\n")
+        os.chmod(menu, 0o644)
+        fira = [("Fira Code", "Fira Code", "ttf-firacode-nerd", "FiraCode Nerd Font")]
+        real_fstat = os.fstat
+
+        def fstat_as(uid):
+            def fake(fd):
+                st = real_fstat(fd)
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, uid, st.st_gid,
+                                       st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+            return fake
+
+        with mock.patch.object(ac.os, "fstat", fstat_as(0)):            # /usr/share/omarchy is root's
+            self.assertEqual(ac.nerd_fonts(), fira)                      # and a name starting "-" is dropped
+        with mock.patch.object(ac.os, "fstat", fstat_as(os.getuid() + 4242)):   # another user's file
+            self.assertEqual(ac.nerd_fonts(), list(ac.NERD_FONTS_FALLBACK))
+        os.chmod(menu, 0o664)                                            # group-writable
+        self.assertEqual(ac.nerd_fonts(), list(ac.NERD_FONTS_FALLBACK))
+        os.chmod(menu, 0o644)
+        link = menu.with_name("link.jsonc")
+        link.symlink_to(menu)
+        self.assertIsNone(ac._read_system_text(link))                    # never through a link
+        fifo = menu.with_name("fifo.jsonc")
+        os.mkfifo(fifo)
+        self.assertIsNone(ac._read_system_text(fifo))                    # never blocks on a FIFO
+        self.assertIsNone(ac._read_system_text(menu, max_bytes=10))      # oversized
+
     def test_nerd_font_install_uses_menu_list_and_visible_terminal(self):
         menu = self.root / "omarchy/default/omarchy/omarchy-menu.jsonc"
         menu.parent.mkdir(parents=True)
@@ -272,8 +317,40 @@ class TextSizeTests(AppearanceTestBase):
         self.assertTrue(ac.set_terminal_size("ghostty", 13.5)[0])
         self.assertEqual(kitty.read_text(), "include x.conf\n# font_size 12\nfont_size 14.0\nfont_family X\n")
         self.assertEqual(ghostty.read_text(), "font-family = \"X\"\nfont-size = 13.5\nresize-overlay = never\n")
-        self.assertIn(["pkill", "-USR1", "-x", "kitty"], self.fake.calls)
-        self.assertIn(["pkill", "-USR2", "-x", "ghostty"], self.fake.calls)
+        self.assertFalse([c for c in self.fake.calls if c[0] == "pkill"])   # never by name
+
+    def test_reload_signal_only_to_own_processes_of_the_real_binary(self):
+        import signal
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        kitty, ghostty, other = bin_dir / "kitty", bin_dir / "ghostty", bin_dir / "kitty-lookalike"
+        for f in (kitty, ghostty, other):
+            f.write_text("")
+        (bin_dir / "kitty-link").symlink_to(kitty)
+        self.which_map = dict(self.which_map, kitty=str(bin_dir / "kitty-link"), ghostty=str(ghostty))
+        self.fake_process(101, str(kitty))                    # the real kitty: signalled
+        self.fake_process(102, str(kitty) + " (deleted)")     # kitty after an upgrade: signalled
+        self.fake_process(103, str(other))                    # a process merely named kitty: left alone
+        self.fake_process(104, str(ghostty))
+        self.fake_process(os.getpid(), str(kitty))            # never this process
+        (self.root / "proc" / "self").mkdir()                 # non-numeric entries skipped
+        (self.root / "proc" / "105").mkdir()                  # exe unreadable (another user's): skipped
+        real_stat = os.stat
+
+        def stat_uid(path, *a, **kw):
+            st = real_stat(path, *a, **kw)
+            if str(path).endswith("/proc/104"):              # ghostty of another user
+                return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, os.getuid() + 1,
+                                       st.st_gid, st.st_size, 0, 0, 0))
+            return st
+
+        with mock.patch.object(ac, "_which", lambda name: self.which_map.get(name)), \
+                mock.patch.object(ac.os, "stat", stat_uid):
+            self.assertEqual(ac.signal_own_terminals("kitty"), 2)
+            self.assertEqual(ac.signal_own_terminals("ghostty"), 0)
+            self.assertEqual(ac.signal_own_terminals("alacritty"), 0)
+            self.assertEqual(ac.signal_own_terminals("../x"), 0)
+        self.assertEqual(sorted(self.killed), [(101, signal.SIGUSR1), (102, signal.SIGUSR1)])
 
     def test_kitty_created_when_missing_others_refused(self):
         ok, _ = ac.set_terminal_size("kitty", 11)
@@ -505,6 +582,19 @@ class ShellTextColourTests(AppearanceTestBase):
         self.assertEqual(self.parse_like_omarchy(path.read_text())["bar.text"], "#abcdef")
         self.assertIn('text = "#abcdef" # mine', path.read_text())
         self.assertNotIn("settings-manager", path.read_text())
+
+    def test_palette_only_valid_colours_and_no_colour_dialog(self):
+        theme = {"foreground": "#CDD6F4", "accent": "#89b4faff", "red": "#f04452\n[x]", "muted": "red",
+                 "green": 7, "yellow": "#cdd6f4", "bad": "#12345", "evil": '#123456" # x'}
+        palette = ac.palette_colours(theme)
+        self.assertEqual(palette[:2], ["#cdd6f4", "#89b4fa"])         # alpha dropped, lower case, no duplicates
+        self.assertTrue(all(ac.clean_hex_colour(c) == c for c in palette))
+        self.assertLessEqual(len(palette), 24)
+        self.assertEqual(ac.palette_colours("junk"), list(ac.PALETTE_GREYS))
+        self.assertEqual(len(ac.palette_colours({str(i): f"#{i:06x}" for i in range(100)})), 24)
+        # Gtk.ColorDialog opens its own window with an unguarded text field and drop targets.
+        source = (Path(__file__).resolve().parent.parent / "pages_desktop.py").read_text()
+        self.assertNotIn("Gtk.ColorDialog", source)
 
     def test_undo_restores_previous_colour(self):
         ac.set_shell_text("#111111")

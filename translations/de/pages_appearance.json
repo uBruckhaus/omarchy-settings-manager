@@ -16,6 +16,7 @@
   "CJK glyph forms reset to defaults": "CJK-Schriftformen auf Standard zurückgesetzt",
   "Change undone": "Änderung rückgängig gemacht",
   "Changes the pointer at once on Hyprland and is saved for apps you start later and the next login.": "Ändert den Zeiger unter Hyprland sofort und wird für später gestartete Apps und die nächste Anmeldung gespeichert.",
+  "Colours": "Farben",
   "Could not apply the change": "Die Änderung konnte nicht angewendet werden",
   "Could not read the appearance settings.": "Die Darstellungseinstellungen konnten nicht gelesen werden.",
   "Could not read this part: {0}": "Dieser Teil konnte nicht gelesen werden: {0}",

@@ -14,7 +14,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gtk, Pango  # noqa: E402
 
 import appearance_core  # noqa: E402
 import hypr_core  # noqa: E402
@@ -79,6 +79,19 @@ def _safe_icon_name(icon: str) -> str:
     if isinstance(icon, str) and icon and "/" not in icon and "\\" not in icon:
         return icon
     return "application-x-executable-symbolic"
+
+
+def _colour_swatch(colour, size: int) -> Gtk.DrawingArea:
+    """A small square painted in colour() (a validated #rrggbb), redrawn on queue_draw()."""
+    area = Gtk.DrawingArea(width_request=size, height_request=size)
+
+    def draw(_w, cr, _width, _height):
+        value = appearance_core.clean_hex_colour(colour()) or "#000000"
+        cr.set_source_rgb(*(int(value[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+        cr.paint()
+
+    area.set_draw_func(draw)
+    return area
 
 
 def _combo_row(title: str, items: list[str], *, sensitive: bool = True) -> Adw.ComboRow:
@@ -1982,33 +1995,35 @@ class DesktopPages:
         colour_row.set_use_markup(False)
         entry = Gtk.Entry(text=current or "", placeholder_text="#rrggbb", max_length=7, width_chars=8,
                           valign=Gtk.Align.CENTER)
-        picker = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(with_alpha=False), valign=Gtk.Align.CENTER)
-        rgba = Gdk.RGBA()
-        # Starts at our colour, else at the theme's text colour (never at the button's default red).
-        if rgba.parse(current or theme.read_colors().get("foreground", "#ffffff")):
-            picker.set_rgba(rgba)
-        syncing = [False]
+        # No GTK colour chooser dialog: it opens its own window with an unguarded text field and drop targets.
+        # An in-window palette (the theme's colours and greys) fills the guarded #rrggbb entry.
+        shown = [current or appearance_core.clean_hex_colour(
+            str(theme.read_colors().get("foreground", ""))[:7]) or "#ffffff"]
+        picker = Gtk.MenuButton(valign=Gtk.Align.CENTER, tooltip_text=_("Colours"))
+        preview = _colour_swatch(lambda: shown[0], 22)
+        picker.set_child(preview)
+        grid = Gtk.Grid(row_spacing=6, column_spacing=6, margin_top=8, margin_bottom=8,
+                        margin_start=8, margin_end=8)
+        popover = Gtk.Popover(child=grid)
+        picker.set_popover(popover)
 
-        def on_pick(*_args):
-            if syncing[0]:
-                return
-            c = picker.get_rgba()
-            syncing[0] = True
-            entry.set_text("#{:02x}{:02x}{:02x}".format(*(max(0, min(255, round(v * 255)))
-                                                          for v in (c.red, c.green, c.blue))))
-            syncing[0] = False
+        def choose(value: str) -> None:
+            entry.set_text(value)
+            popover.popdown()
+
+        for i, value in enumerate(appearance_core.palette_colours(theme.read_colors())):
+            swatch_btn = Gtk.Button(tooltip_text=value)
+            swatch_btn.add_css_class("flat")
+            swatch_btn.set_child(_colour_swatch(lambda v=value: v, 20))
+            swatch_btn.connect("clicked", lambda _b, v=value: choose(v))
+            grid.attach(swatch_btn, i % 8, i // 8, 1, 1)
 
         def on_typed(*_args):
-            if syncing[0]:
-                return
             value = appearance_core.clean_hex_colour(self._ap_hex_text(entry.get_text()))
-            parsed = Gdk.RGBA()
-            if value and parsed.parse(value):
-                syncing[0] = True
-                picker.set_rgba(parsed)
-                syncing[0] = False
+            if value:
+                shown[0] = value
+                preview.queue_draw()
 
-        picker.connect("notify::rgba", on_pick)
         entry.connect("changed", on_typed)
         entry.connect("activate", lambda *_: self._ap_apply_shell_text())
         colour_row.add_suffix(picker)
