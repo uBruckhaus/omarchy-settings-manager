@@ -167,8 +167,10 @@ PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
         ("bt", "bluetooth", "pair", "headphones", "audio", "devices"),
     ),
     "appearance": (
-        N_("Hyprland animations, window & workspace styles, theme"),
-        ("animations", "popin", "slide", "fade", "look", "theme", "hyprland"),
+        N_("Fonts, text size, text rendering, cursor, animations, theme"),
+        ("animations", "popin", "slide", "fade", "look", "theme", "hyprland", "font", "fonts", "nerd",
+         "monospace", "text", "size", "scaling", "antialiasing", "hinting", "subpixel", "cjk", "cursor",
+         "pointer", "colour", "color"),
     ),
     "theme": (
         N_("Themes, wallpapers, dark & light mode, colors, favorites"),
