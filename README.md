@@ -241,6 +241,7 @@ asks for the administrator password itself:
 | Time & Language | NTP, time zone, language, formats | `timedatectl` / `localectl` (they ask polkit themselves) |
 | System apps | Uninstall a package, Update the system | `omarchy-pkg-drop`, `omarchy-update` in a visible terminal (sudo asks there) |
 | Voice | Install/remove a dictation backend | Omarchy's own installer in a visible terminal |
+| Appearance | Install a Nerd Font | `omarchy install font <name> <package> <family>` with an entry of Omarchy's own menu list (package checked against it), in Omarchy's visible floating terminal (`omarchy-pkg-add` asks for the password there) |
 
 No value ever reaches a shell: scripts are constant strings, values go in as positional arguments and
 are checked again inside the script. Nothing runs as root in the background.
