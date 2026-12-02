@@ -16,9 +16,9 @@ RELEASE_PINS: dict[str, tuple[str, dict[str, tuple[str, str, int]]]] = {
     "maprisma/maprisma": ("v2.2.0", {
         "x86_64": ("Maprisma-2.2.0-x86_64.AppImage",
                    "847c61d2a34c04137e65f95d90e0911fff2de3d7822bce8db62c5be393cdb9b8", 59152888)}),
-    "maprisma/settings": ("v0.14.1", {
-        "x86_64": ("Maprisma-Settings-0.14.1-x86_64.AppImage",
-                   "1299b085226ac33e6f5f50a978ea2b0d05fac733a9951cb805eac3fc9d98bb31", 27261432)}),
+    "maprisma/settings": ("v0.15.0", {
+        "x86_64": ("Maprisma-Settings-0.15.0-x86_64.AppImage",
+                   "2c4bd365b6103c2ec94203fbe77656e8ebff984590bd227df27c8c4821166698", 27425272)}),
     "maprisma/launcher": ("v0.5.1", {
         "x86_64": ("Maprisma-Launcher-0.5.1-x86_64.AppImage",
                    "64cd41c04aa22ef26ab39257c2433be09ee6ae1a9f6097cf566db0ede65e5bde", 11876856)}),
