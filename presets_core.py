@@ -52,6 +52,7 @@ STORE_MAX_BYTES = 512 * 1024
 AUTOSTART_MAX_BYTES = 512 * 1024
 DESKTOP_FILE_MAX = 256 * 1024
 DESKTOP_FILES_MAX = 4000
+DESKTOP_SCAN_MAX = 20000          # directory entries looked at per applications folder
 MODE_FILE_MAX = 4096
 
 MIN_WS = 1
@@ -495,6 +496,11 @@ def _atomic_write_json(
         os.close(dfd)
 
 
+def _runtime_fallback() -> Path:
+    """The /tmp folder shared with Theme Manager & Workspace Presets when XDG_RUNTIME_DIR is unusable."""
+    return Path(f"/tmp/omarchy-simple-tile-{os.getuid()}")
+
+
 def get_runtime_dir() -> Path:
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime and os.path.isabs(runtime):         # a relative value is ignored (XDG spec)
@@ -510,12 +516,12 @@ def get_runtime_dir() -> Path:
                 return rpath
         except OSError:
             pass
-    fallback = Path(f"/tmp/omarchy-simple-tile-{os.getuid()}")
+    fallback = _runtime_fallback()
     try:
-        st = os.lstat(fallback)
-    except FileNotFoundError:
         os.mkdir(fallback, 0o700)
-        return fallback
+    except FileExistsError:
+        pass    # made earlier, or just now by a concurrent caller: checked below like any other
+    st = os.lstat(fallback)
     if (
         stat.S_ISLNK(st.st_mode)
         or not stat.S_ISDIR(st.st_mode)
@@ -1840,16 +1846,29 @@ def _read_desktop_text(path: Path) -> str | None:
         os.close(fd)
 
 
+def _desktop_files_in(directory: Path) -> list[Path]:
+    """The *.desktop files directly in `directory`, sorted; at most DESKTOP_SCAN_MAX directory
+    entries are looked at and the first DESKTOP_FILES_MAX names (sorted) kept, so a huge folder is
+    never listed and sorted whole (as shortcuts_core._desktop_files_in)."""
+    names: list[str] = []
+    try:
+        with os.scandir(directory) as it:
+            for count, entry in enumerate(it):
+                if count >= DESKTOP_SCAN_MAX:
+                    break
+                if entry.name.endswith(".desktop") and not entry.name.startswith("."):   # as glob did
+                    names.append(entry.name)
+    except (OSError, ValueError):
+        return []
+    return [directory / name for name in sorted(names)[:DESKTOP_FILES_MAX]]
+
+
 def parse_desktop_files(dirs: list[Path] | None = None) -> list[dict]:
     """Scan installed ``.desktop`` files with bounded reads and file-count cap."""
     apps: list[dict] = []
     seen: set[str] = set()
     for directory in (desktop_directories() if dirs is None else dirs):
-        try:
-            entries = sorted(directory.glob("*.desktop"))
-        except OSError:
-            continue
-        for path in entries:
+        for path in _desktop_files_in(directory):
             if path.name in seen:
                 continue
             if len(seen) >= DESKTOP_FILES_MAX:

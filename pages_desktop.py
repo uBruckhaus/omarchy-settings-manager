@@ -14,12 +14,13 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gtk, Pango  # noqa: E402
 
 import appearance_core  # noqa: E402
 import hypr_core  # noqa: E402
 import network_core  # noqa: E402
 import system_core  # noqa: E402
+import theme  # noqa: E402
 import theme_core  # noqa: E402
 from i18n import N_, _  # noqa: E402
 from ui_helpers import (  # noqa: E402
@@ -1464,7 +1465,8 @@ class DesktopPages:
                 builder(part)
             except Exception as exc:  # noqa: BLE001 - a bad value must never take the page down
                 self._ap_box.append(_info_group(_("Could not show this part: {0}").format(str(exc)), error=True))
-        self._ap_build_text_colour()
+        shell = data.get("shell_text")
+        self._ap_build_text_colour(shell if isinstance(shell, dict) else {})
         guard_text_fields(self._ap_box, self.app)
 
     def _ap_section(self, key: str, title: str, description: str) -> tuple[Gtk.Box, Adw.PreferencesGroup]:
@@ -1951,8 +1953,11 @@ class DesktopPages:
 
     # Text colour ----------------------------------------------------------------------------------
 
-    def _ap_build_text_colour(self) -> None:
-        group = Adw.PreferencesGroup(title=_("Text colour"))
+    def _ap_build_text_colour(self, shell: dict) -> None:
+        available = bool(shell.get("available"))
+        section, group = self._ap_section("shell_text", _("Text colour"), escape(_(
+            "The shell's text colour is kept over theme switches in {0} (lines marked # settings-manager)."
+        ).format(str(shell.get("file") or ""))) if available else "")
         row = Adw.ActionRow(
             title=_("Text colours come from your theme"),
             subtitle=_("Omarchy themes set the colour of text in the bar, terminals and apps. "
@@ -1963,7 +1968,76 @@ class DesktopPages:
         btn.connect("clicked", lambda *_: self.app.show_page("theme"))
         row.add_suffix(btn)
         group.add(row)
-        self._ap_box.append(group)
+        if not available:
+            return
+        if shell.get("error"):
+            section.append(label(_("Could not read this part: {0}").format(str(shell["error"])), ("error",), wrap=True))
+            return
+        current = appearance_core.clean_hex_colour(shell.get("color"))
+        colour_row = Adw.ActionRow(
+            title=_("Shell text colour (Omarchy)"),
+            subtitle=_("The text of the bar, its menus and popups, the launcher, notifications and tooltips, "
+                       "over the theme's."),
+        )
+        colour_row.set_use_markup(False)
+        entry = Gtk.Entry(text=current or "", placeholder_text="#rrggbb", max_length=7, width_chars=8,
+                          valign=Gtk.Align.CENTER)
+        picker = Gtk.ColorDialogButton(dialog=Gtk.ColorDialog(with_alpha=False), valign=Gtk.Align.CENTER)
+        rgba = Gdk.RGBA()
+        # Starts at our colour, else at the theme's text colour (never at the button's default red).
+        if rgba.parse(current or theme.read_colors().get("foreground", "#ffffff")):
+            picker.set_rgba(rgba)
+        syncing = [False]
+
+        def on_pick(*_args):
+            if syncing[0]:
+                return
+            c = picker.get_rgba()
+            syncing[0] = True
+            entry.set_text("#{:02x}{:02x}{:02x}".format(*(max(0, min(255, round(v * 255)))
+                                                          for v in (c.red, c.green, c.blue))))
+            syncing[0] = False
+
+        def on_typed(*_args):
+            if syncing[0]:
+                return
+            value = appearance_core.clean_hex_colour(self._ap_hex_text(entry.get_text()))
+            parsed = Gdk.RGBA()
+            if value and parsed.parse(value):
+                syncing[0] = True
+                picker.set_rgba(parsed)
+                syncing[0] = False
+
+        picker.connect("notify::rgba", on_pick)
+        entry.connect("changed", on_typed)
+        entry.connect("activate", lambda *_: self._ap_apply_shell_text())
+        colour_row.add_suffix(picker)
+        colour_row.add_suffix(entry)
+        group.add(colour_row)
+        self._ap_w["shell_text"] = (entry, current)
+        self._ap_buttons(section, self._ap_reset_shell_text, self._ap_apply_shell_text)
+
+    @staticmethod
+    def _ap_hex_text(text: str) -> str:
+        text = (text or "").strip()
+        return text if text.startswith("#") else "#" + text
+
+    def _ap_apply_shell_text(self) -> None:
+        entry, current = self._ap_w["shell_text"]
+        value = appearance_core.clean_hex_colour(self._ap_hex_text(entry.get_text()))
+        if value is None:
+            self._ap_errors["shell_text"] = _("A colour as #rrggbb")
+            self._render_appearance_settings()
+            return
+        if value == current:
+            self.app.toast(_("Nothing changed"))
+            return
+        self._ap_run("shell_text", lambda: appearance_core.set_shell_text(value), _("Shell text colour applied"),
+                     _("Applying the shell text colour…"))
+
+    def _ap_reset_shell_text(self) -> None:
+        self._ap_confirm_reset("shell_text", _("Shell text colour (Omarchy)"), appearance_core.reset_shell_text,
+                               _("Shell text colour reset to the theme's"))
 
     # =============================================================================================
     # 3. INPUT DEVICES

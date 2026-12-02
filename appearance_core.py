@@ -1,5 +1,5 @@
-"""Appearance backend for Omarchy Settings Manager: fonts, text size, text rendering, CJK glyph forms
-and the mouse cursor. Standard library only, no GTK.
+"""Appearance backend for Omarchy Settings Manager: fonts, text size, text rendering, CJK glyph forms,
+the mouse cursor and the shell text colour. Standard library only, no GTK.
 
 Every outside command runs through `plugins_core.run` (fixed argv, no shell, capped output, one
 deadline) or `plugins_core.launch` (a visible terminal window), and every value is checked first:
@@ -22,6 +22,10 @@ What is written, and where:
   Reset removes it). Omarchy's own fontconfig files (fonts.conf, 50-omarchy-*.conf) are never touched.
 - The cursor: live with `hyprctl setcursor`, persistent as `hl.env(...)` lines in the managed
   `~/.config/hypr/settings-manager.lua` (hypr_core, loaded after Omarchy's envs.lua so it wins).
+- The shell text colour: `text = "#rrggbb" # settings-manager` in [bar], [popups], [tooltip],
+  [notifications], [launcher] and [menu] of the shell's machine-level override
+  `~/.config/omarchy/shell.toml` (user keys win over every theme), written in place like Omarchy
+  does, every other line kept; Reset takes out only the marked lines.
 """
 
 from __future__ import annotations
@@ -1035,13 +1039,214 @@ def reset_cursor() -> tuple[bool, str]:
     return (False, _join(errors)) if errors else (True, "")
 
 
+# --- 6. Shell text colour (Omarchy) ----------------------------------------------------------------
+
+# The shell surfaces whose `text` colour this sets. The shell reads ~/.config/omarchy/shell.toml as
+# its machine-level override over the active theme's shell.toml (user keys win, see
+# Commons/Color.qml mergeShell), so these lines survive theme switches.
+SHELL_TEXT_SECTIONS = ("bar", "popups", "tooltip", "notifications", "launcher", "menu")
+SHELL_MARKER = "# settings-manager"
+SHELL_SAVED_PREFIX = "# settings-manager-saved: "
+SHELL_TOML_MAX = 256 * 1024
+HEX_COLOUR_RE = re.compile(r"\A#[0-9a-fA-F]{6}\Z")
+_SHELL_HEADER_RE = re.compile(r"\A\s*\[([^\[\]#]*)\]\s*(#.*)?\Z")
+_SHELL_ARRAY_HEADER_RE = re.compile(r"\A\s*\[\[")
+_SHELL_TEXT_KEY_RE = re.compile(r"\A\s*text\s*=")
+_SHELL_OUR_HEADER_RE = re.compile(r"\A\[[a-z]+\] # settings-manager\Z")
+_SHELL_OURS_RE = re.compile(r"\A\s*text\s*=\s*\"(#[0-9a-fA-F]{6})\"\s*# settings-manager\s*\Z")
+
+
+def clean_hex_colour(value: object) -> str | None:
+    """'#rrggbb' in lower case, or None (anything else is refused, never written)."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value.lower() if HEX_COLOUR_RE.match(value) else None
+
+
+def _shell_blocks(text: str) -> tuple[list[str], list[tuple[str, str | None, list[str]]]]:
+    """(lines before the first table, [(header line, table name or None, body lines)])."""
+    pre: list[str] = []
+    blocks: list[tuple[str, str | None, list[str]]] = []
+    for line in text.splitlines():
+        if _SHELL_ARRAY_HEADER_RE.match(line):
+            blocks.append((line, None, []))
+            continue
+        header = _SHELL_HEADER_RE.match(line)
+        if header:
+            blocks.append((line, header.group(1).strip(), []))
+            continue
+        (blocks[-1][2] if blocks else pre).append(line)
+    return pre, blocks
+
+
+def _edit_shell_body(body: list[str], color: str | None) -> list[str]:
+    """One of our tables: our line out; with a colour, the user's own `text` line kept as a saved
+    comment and ours added after the last non-empty line; without one (reset), the saved line back
+    unless the user has set a new `text` line since."""
+    body = [line for line in body if not _SHELL_OURS_RE.match(line)]
+    own = [i for i, line in enumerate(body) if _SHELL_TEXT_KEY_RE.match(line)]
+    saved = [i for i, line in enumerate(body) if line.startswith(SHELL_SAVED_PREFIX)]
+    if color is None:
+        out = []
+        for i, line in enumerate(body):
+            if i in saved:
+                original = line[len(SHELL_SAVED_PREFIX):]
+                if own or not _SHELL_TEXT_KEY_RE.match(original) or i != saved[-1]:
+                    continue        # a newer own line wins; only the last saved one comes back
+                line = original
+            out.append(line)
+        return out
+    if own:
+        # The newest own value is what a reset puts back; older saved comments are dropped.
+        keep = own[-1]
+        body = [(SHELL_SAVED_PREFIX + line if i == keep else line)
+                for i, line in enumerate(body)
+                if i not in saved and (i not in own or i == keep)]
+    at = len(body)
+    while at > 0 and not body[at - 1].strip():
+        at -= 1
+    body.insert(at, f'text = "{color}" {SHELL_MARKER}')
+    return body
+
+
+def shell_text_set(text: str, color: str | None) -> str:
+    """shell.toml text with our `text = "#rrggbb" # settings-manager` line in every
+    SHELL_TEXT_SECTIONS table (a missing table is appended at the end, its header marked too), or,
+    with color None, only our lines taken out again (and a marked table of ours once it is empty).
+    Every other line stays as it is."""
+    pre, blocks = _shell_blocks(text)
+    out = list(pre)
+    seen: set[str] = set()
+    for header, name, body in blocks:
+        if name in SHELL_TEXT_SECTIONS:
+            seen.add(name)
+            body = _edit_shell_body(body, color)
+            if color is None and _SHELL_OUR_HEADER_RE.match(header) and not any(l.strip() for l in body):
+                if out and not out[-1].strip():
+                    out.pop()                      # the blank line we put above our table
+                continue                           # a table we added, empty again: gone
+        out.append(header)
+        out.extend(body)
+    if color is not None:
+        for name in SHELL_TEXT_SECTIONS:
+            if name in seen:
+                continue
+            if out and out[-1].strip():
+                out.append("")
+            out.extend((f"[{name}] {SHELL_MARKER}", f'text = "{color}" {SHELL_MARKER}'))
+    return "\n".join(out) + "\n" if out else ""
+
+
+def shell_text_colour(text: str) -> str | None:
+    """The shell text colour we set (our line in [bar]), or None."""
+    _pre, blocks = _shell_blocks(text)
+    for _header, name, body in blocks:
+        if name != "bar":
+            continue
+        for line in body:
+            match = _SHELL_OURS_RE.match(line)
+            if match:
+                return match.group(1).lower()
+    return None
+
+
+def _read_shell_toml() -> tuple[Path, str | None]:
+    """(file to write, its text or None when absent). A symlink is followed to a regular file of
+    this user (Omarchy's own `>` writes follow it too); anything else, or a file over 256 KiB, is
+    refused with OSError so it is never overwritten with only our lines."""
+    path = shell_toml()
+    real = _real_target(path)
+    if real is None:
+        if os.path.lexists(path):
+            raise OSError(f"Not a regular file: {path}")  # a dangling symlink
+        return path, None
+    text = hypr_core._read_regular_text(real, SHELL_TOML_MAX)
+    return real, text
+
+
+def _write_shell_toml(path: Path, text: str) -> None:
+    """Write in place (truncate + write), not by rename: the shell watches this file, and Omarchy's
+    `omarchy display text size` writes it the same way. Never follows a symlink here (path is the
+    resolved target) and checks the opened file is this user's regular file."""
+    data = text.encode("utf-8")
+    if len(data) > SHELL_TOML_MAX:
+        raise OSError(f"File exceeds size limit: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o644)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"Not a regular file: {path}")
+        if st.st_uid != os.getuid():
+            raise PermissionError(f"File is not owned by you: {path}")
+        os.ftruncate(fd, 0)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(f"Short write: {path}")
+            view = view[written:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+SHELL_TOML_SHOWN = "~/.config/omarchy/shell.toml"
+
+
+def read_shell_text() -> dict:
+    if not has_omarchy():
+        return {"available": False, "color": None, "file": SHELL_TOML_SHOWN}
+    try:
+        _path, text = _read_shell_toml()
+    except OSError as exc:
+        return {"available": True, "color": None, "file": SHELL_TOML_SHOWN, "error": str(exc)[:400]}
+    return {"available": True, "color": shell_text_colour(text or ""), "file": SHELL_TOML_SHOWN}
+
+
+def set_shell_text(color: object) -> dict:
+    """Our marked `text` line in the shell's surfaces (bar, popups, tooltip, notifications, launcher,
+    menu) of ~/.config/omarchy/shell.toml; the shell picks it up live. Undo puts the old colour back
+    (or resets when there was none)."""
+    value = clean_hex_colour(color)
+    if value is None:
+        return {"ok": False, "error": "A colour as #rrggbb"}
+    if not has_omarchy():
+        return {"ok": False, "error": "omarchy: not found"}
+    try:
+        path, text = _read_shell_toml()
+        old = shell_text_colour(text or "")
+        _write_shell_toml(path, shell_text_set(text or "", value))
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:400]}
+    undo = (lambda: set_shell_text(old)) if old else reset_shell_text
+    return {"ok": True, "error": "", "undo": undo}
+
+
+def reset_shell_text() -> tuple[bool, str]:
+    """Only our marked lines out again (and a `text` line of the user's own that we set aside back);
+    the theme's text colour applies again. Nothing is written when there is nothing of ours."""
+    try:
+        path, text = _read_shell_toml()
+        if text is None:
+            return True, ""
+        updated = shell_text_set(text, None)
+        if updated != text:
+            _write_shell_toml(path, updated)
+    except OSError as exc:
+        return False, str(exc)[:400]
+    return True, ""
+
+
 # --- everything for the page ---------------------------------------------------------------------
 
 def read_all() -> dict:
     """One call for the Appearance page; a failing part reports its error instead of the others."""
     out: dict = {}
     for key, reader in (("fonts", read_fonts), ("text_size", read_text_size),
-                        ("rendering", read_rendering), ("cjk", read_cjk), ("cursor", read_cursor)):
+                        ("rendering", read_rendering), ("cjk", read_cjk), ("cursor", read_cursor),
+                        ("shell_text", read_shell_text)):
         try:
             out[key] = reader()
         except Exception as exc:  # noqa: BLE001 - one part must never take the page down

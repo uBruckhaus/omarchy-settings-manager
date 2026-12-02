@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.5.6 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.6.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -34,8 +34,11 @@ icons), `~/.cache/omarchy-settings-manager/` (cached Iconify gallery packs, only
 Online gallery tab), `~/.config/hypr/settings-manager.lua` (only created if you save Hyprland
 overrides), `~/.config/hypr/settings-manager-shortcuts.lua` (only created if you add, rebind or
 disable shortcuts), `~/.local/state/omarchy/settings-manager/desktop-ids/` (links to launchers whose file
-names are not valid desktop IDs, only if a shortcut or Test needed one), and `~/Pictures/Settings Manager/`
-(F12 screenshots, only if you took any). The Presets page shares its files with Workspace Presets
+names are not valid desktop IDs, only if a shortcut or Test needed one), `~/Pictures/Settings Manager/`
+(F12 screenshots, only if you took any), `~/.config/fontconfig/conf.d/60-settings-manager-rendering.conf`
+(only if you applied Text rendering) and the lines marked `# settings-manager` in
+`~/.config/omarchy/shell.toml` (only if you set a Shell text colour; **Reset** on the Appearance page
+takes them out). The Presets page shares its files with Workspace Presets
 (`ubruckhaus.simple-tile`) and Omarchy, so they stay when Settings Manager is removed:
 `~/.config/omarchy/theme-manager/workspaces.json`, `~/.local/state/ubruckhaus.simple-tile/autostart.json`
 and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
@@ -113,8 +116,15 @@ automatically when at least one other user plugin is installed besides Settings 
     `~/.local/share/icons`, `~/.icons`, `/usr/share/icons`) and size (24/32/48/64 or 12–128): live via
     `hyprctl setcursor`, saved as `XCURSOR_*` / `HYPRCURSOR_*` `hl.env` lines in the managed
     `settings-manager.lua` (loaded after Omarchy's `envs.lua`), and in gsettings for GTK apps.
-  - **Text colour**: comes from the Omarchy theme; the row opens the Theme page. Omarchy has no
-    supported text-colour override that survives a theme switch, so there is none here.
+  - **Text colour**: text colours come from the Omarchy theme; that row opens the Theme page.
+    **Shell text colour (Omarchy)** sets the text of the bar, its menus and popups, the launcher,
+    notifications and tooltips (a colour picker or `#rrggbb`, nothing else is accepted): one
+    `text = "#rrggbb" # settings-manager` line in `[bar]`, `[popups]`, `[tooltip]`, `[notifications]`,
+    `[launcher]` and `[menu]` of the shell's own machine-level override `~/.config/omarchy/shell.toml`,
+    whose keys win over every theme, so it survives theme switches. The file is written in place like
+    `omarchy display text size` writes it (the shell watches it and follows at once); every other line,
+    e.g. `[font] base-size`, is kept. A `text` line of your own there is kept as a
+    `# settings-manager-saved:` comment and put back by **Reset**, which removes only the marked lines.
 - **Theme**: Omarchy's themes (yours in `~/.config/omarchy/themes` first, then the stock ones) in a
   grid under a big preview of the selected one: rest the pointer on a card, click it or use the arrow
   keys (else the theme in use is shown). The preview steps through the theme's wallpapers with ‹ ›
@@ -330,7 +340,7 @@ with its process group. Text from manifests and system tools is cleaned before i
 - `pages_bar.py`, `icons_core.py`: chip-based Bar editor, Icon Picker dialog, SVG sanitizer, theme icon browser and Iconify gallery backend
 - `pages_system.py`: Displays, Sound, Bluetooth, Power and About pages
 - `pages_desktop.py`: Network, Appearance, Input devices and Applications pages
-- `appearance_core.py`: Appearance backend (fonts, text size, text rendering, CJK glyph forms, cursor)
+- `appearance_core.py`: Appearance backend (fonts, text size, text rendering, CJK glyph forms, cursor, shell text colour)
 - `ui_helpers.py`: shared GTK 4 / libadwaita helpers, markup escaping and guarded text fields
 - `plugins_core.py`: plugin list, bar layout, git facts and Omarchy plugin commands (`python3 plugins_core.py list`)
 - `hypr_core.py`: Hyprland backend (Displays, Input, Animations, Cursor env, opt-in `settings-manager.lua`)

@@ -419,6 +419,135 @@ class CursorTests(AppearanceTestBase):
         self.assertNotIn("XCURSOR", lua)
 
 
+class ShellTextColourTests(AppearanceTestBase):
+    SECTIONS = ac.SHELL_TEXT_SECTIONS
+
+    def shell(self) -> Path:
+        return self.home / ".config/omarchy/shell.toml"
+
+    def parse_like_omarchy(self, text: str) -> dict:
+        """Commons/Color.qml parseShell: comments skipped, later keys win."""
+        import re
+        parsed, section = {}, ""
+        for raw in text.split("\n"):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = re.match(r"^\[([A-Za-z0-9_-]+)\]\s*(#.*)?$", line)
+            if m:
+                section = m.group(1)
+                continue
+            kv = re.match(r"""^([A-Za-z0-9_-]+)\s*=\s*["']([^"']+)["']\s*(#.*)?$""", line) \
+                or re.match(r"^([A-Za-z0-9_-]+)\s*=\s*(-?\d+(?:\.\d+)?)\s*(#.*)?$", line)
+            if kv and section:
+                parsed[f"{section}.{kv.group(1)}"] = kv.group(2)
+        return parsed
+
+    def test_set_writes_every_surface_and_keeps_other_keys(self):
+        path = self.write(".config/omarchy/shell.toml", "# mine\n[font]\nbase-size = 16\n\n[bar]\nbackground = \"#000000\"\n")
+        ino = os.stat(path).st_ino
+        res = ac.set_shell_text("#A1B2C3")
+        self.assertTrue(res["ok"], res)
+        text = path.read_text()
+        parsed = self.parse_like_omarchy(text)
+        for name in self.SECTIONS:
+            self.assertEqual(parsed[f"{name}.text"], "#a1b2c3", name)
+        self.assertEqual(parsed["font.base-size"], "16")
+        self.assertEqual(parsed["bar.background"], "#000000")
+        self.assertTrue(text.startswith("# mine\n[font]\nbase-size = 16\n"))
+        self.assertIn('[bar]\nbackground = "#000000"\ntext = "#a1b2c3" # settings-manager\n', text)
+        self.assertEqual(os.stat(path).st_ino, ino)    # written in place (the shell watches it)
+        self.assertEqual(ac.read_shell_text()["color"], "#a1b2c3")
+        # Applying again replaces our lines, never adds a second one
+        ac.set_shell_text("#000001")
+        self.assertEqual(path.read_text().count('text = "#000001" # settings-manager'), len(self.SECTIONS))
+        self.assertNotIn("#a1b2c3", path.read_text())
+        self.assertEqual(ac.read_shell_text()["color"], "#000001")
+
+    def test_missing_file_created_and_reset_leaves_it_empty(self):
+        self.assertTrue(ac.set_shell_text("#ffffff")["ok"])
+        self.assertEqual(self.parse_like_omarchy(self.shell().read_text())["menu.text"], "#ffffff")
+        self.assertTrue(ac.reset_shell_text()[0])
+        self.assertEqual(self.shell().read_text(), "")
+
+    def test_hostile_values_refused_and_nothing_written(self):
+        for bad in ("#fff", "ffffff", "#ffffff\n[bar]", '#ffffff" # x', "#gggggg", " ", None, 0xFFFFFF, ["#ffffff"]):
+            res = ac.set_shell_text(bad)
+            self.assertFalse(res["ok"], bad)
+        self.assertFalse(self.shell().exists())
+        with mock.patch.object(ac, "_which", lambda name: None):
+            self.assertFalse(ac.set_shell_text("#ffffff")["ok"])
+            self.assertFalse(ac.read_shell_text()["available"])
+
+    def test_reset_removes_only_our_lines(self):
+        original = "[font]\nbase-size = 14\n\n[bar]\nbackground = \"#111111\"\n"
+        path = self.write(".config/omarchy/shell.toml", original)
+        ac.set_shell_text("#123456")
+        ok, msg = ac.reset_shell_text()
+        self.assertTrue(ok, msg)
+        text = path.read_text()
+        self.assertNotIn("settings-manager", text)
+        self.assertTrue(text.startswith(original))
+        self.assertNotIn("bar.text", self.parse_like_omarchy(text))
+        self.assertIsNone(ac.read_shell_text()["color"])
+
+    def test_users_own_text_line_set_aside_and_restored(self):
+        original = "[bar]\ntext = \"#abcdef\" # mine\nactive = \"#ff0000\"\n"
+        path = self.write(".config/omarchy/shell.toml", original)
+        res = ac.set_shell_text("#010203")
+        self.assertTrue(res["ok"])
+        parsed = self.parse_like_omarchy(path.read_text())
+        self.assertEqual(parsed["bar.text"], "#010203")
+        self.assertEqual(parsed["bar.active"], "#ff0000")
+        ac.set_shell_text("#040506")     # a second Apply keeps the saved line once
+        self.assertEqual(path.read_text().count(ac.SHELL_SAVED_PREFIX), 1)
+        self.assertTrue(res["undo"]()[0])   # Undo of the first Apply → reset → user line back
+        self.assertEqual(self.parse_like_omarchy(path.read_text())["bar.text"], "#abcdef")
+        self.assertIn('text = "#abcdef" # mine', path.read_text())
+        self.assertNotIn("settings-manager", path.read_text())
+
+    def test_undo_restores_previous_colour(self):
+        ac.set_shell_text("#111111")
+        res = ac.set_shell_text("#222222")
+        self.assertTrue(res["undo"]()["ok"])
+        self.assertEqual(ac.read_shell_text()["color"], "#111111")
+
+    def test_foreign_marker_lookalike_and_other_tables_untouched(self):
+        original = ('[bar]\n# text = "#999999" # settings-manager (a comment)\n'
+                    '[[launcher]]\ntext = "#555555"\n[lock]\ntext = "#444444"\n')
+        path = self.write(".config/omarchy/shell.toml", original)
+        ac.set_shell_text("#0a0b0c")
+        ac.reset_shell_text()
+        self.assertEqual(path.read_text(), original)
+
+    def test_symlink_followed_fifo_and_big_file_refused(self):
+        real = self.write("dotfiles/shell.toml", "[font]\nbase-size = 13\n")
+        self.shell().parent.mkdir(parents=True, exist_ok=True)
+        self.shell().symlink_to(real)
+        self.assertTrue(ac.set_shell_text("#abcdef")["ok"])
+        self.assertTrue(self.shell().is_symlink())
+        self.assertIn("#abcdef", real.read_text())
+        self.shell().unlink()
+        os.mkfifo(self.shell())
+        self.assertFalse(ac.set_shell_text("#abcdef")["ok"])
+        self.assertFalse(ac.reset_shell_text()[0])
+        self.shell().unlink()
+        big = "# x\n" * (ac.SHELL_TOML_MAX // 4 + 10)
+        self.write(".config/omarchy/shell.toml", big)
+        res = ac.set_shell_text("#abcdef")
+        self.assertFalse(res["ok"])
+        self.assertEqual(self.shell().read_text(), big)
+        self.assertIn("error", ac.read_shell_text())
+        self.shell().unlink()
+        self.shell().symlink_to(self.root / "nowhere")
+        self.assertFalse(ac.set_shell_text("#abcdef")["ok"])
+        self.assertFalse((self.root / "nowhere").exists())
+
+    def test_reset_without_file_writes_nothing(self):
+        self.assertEqual(ac.reset_shell_text(), (True, ""))
+        self.assertFalse(self.shell().exists())
+
+
 class UndoAndReadAllTests(AppearanceTestBase):
     def test_snapshot_restore(self):
         snap = ac.gsettings_snapshot(["font-name", "text-scaling-factor", "cursor-size"])

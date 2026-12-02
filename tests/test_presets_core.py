@@ -913,13 +913,73 @@ class XdgAndShortWriteTest(unittest.TestCase):
             cwd = os.getcwd()
             try:
                 os.chdir(home)
+                fallback = Path(home) / "fallback"                       # no real /tmp folder made
                 with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": "rt"}), \
-                        mock.patch.object(pc.os, "mkdir"):                # no real /tmp folder made
+                        mock.patch.object(pc, "_runtime_fallback", return_value=fallback):
                     runtime = pc.get_runtime_dir()
             finally:
                 os.chdir(cwd)
             self.assertTrue(runtime.is_absolute())
             self.assertNotEqual(runtime, Path("rt"))
+            self.assertEqual(runtime, fallback)
+
+    def test_runtime_fallback_made_concurrently_is_checked_not_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fallback = Path(tmp) / "omarchy-simple-tile"
+            real_mkdir = os.mkdir
+
+            def racing_mkdir(path, mode=0o777):
+                real_mkdir(path, 0o700)         # another process wins the race …
+                raise FileExistsError(path)     # … and ours sees EEXIST
+
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": ""}), \
+                    mock.patch.object(pc, "_runtime_fallback", return_value=fallback):
+                with mock.patch.object(pc.os, "mkdir", side_effect=racing_mkdir):
+                    self.assertEqual(pc.get_runtime_dir(), fallback)
+                self.assertEqual(pc.get_runtime_dir(), fallback)          # already there: fine
+                os.chmod(fallback, 0o755)                                  # but never a shared one
+                with self.assertRaises(RuntimeError):
+                    pc.get_runtime_dir()
+                os.rmdir(fallback)
+                fallback.symlink_to(tmp)                                   # nor a symlink
+                with self.assertRaises(RuntimeError):
+                    pc.get_runtime_dir()
+
+    def test_desktop_scan_is_capped_per_folder_before_sorting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for i in range(30):
+                (folder / f"junk{i:02d}.txt").write_text("")
+            for name in ("b.desktop", "a.desktop", "c.desktop", ".hidden.desktop"):
+                (folder / name).write_text(f"[Desktop Entry]\nName={name}\nExec=true\n")
+            files = pc._desktop_files_in(folder)
+            self.assertEqual([p.name for p in files], ["a.desktop", "b.desktop", "c.desktop"])
+            with mock.patch.object(pc, "DESKTOP_FILES_MAX", 2):
+                self.assertEqual([p.name for p in pc._desktop_files_in(folder)], ["a.desktop", "b.desktop"])
+            seen = []
+            real_scandir = os.scandir
+
+            class CountingScandir:
+                def __init__(self, path):
+                    self._it = real_scandir(path)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    self._it.close()
+
+                def __iter__(self):
+                    for entry in self._it:
+                        seen.append(entry.name)
+                        yield entry
+
+            with mock.patch.object(pc, "DESKTOP_SCAN_MAX", 5), \
+                    mock.patch.object(pc.os, "scandir", CountingScandir):
+                pc._desktop_files_in(folder)
+            self.assertLessEqual(len(seen), 6)
+            self.assertEqual(pc._desktop_files_in(folder / "missing"), [])
+            self.assertEqual([a["desktop_id"] for a in pc.parse_desktop_files([folder])], ["a", "b", "c"])
 
     def test_workspace_mode_file_survives_short_writes(self):
         real_write = os.write
