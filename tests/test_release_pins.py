@@ -39,6 +39,32 @@ class ReleasePinsTest(unittest.TestCase):
                                                      "v0.16.0/Maprisma-Settings-0.16.0-x86_64.AppImage")
         self.assertEqual(release["version"], "0.16.0")
 
+    def test_every_pin_is_the_reviewed_build(self):
+        # Exact values per app, so an accidental edit of one pin fails here and not only on install.
+        reviewed = {
+            "maprisma/maprisma": ("v2.2.0", "Maprisma-2.2.0-x86_64.AppImage",
+                                  "847c61d2a34c04137e65f95d90e0911fff2de3d7822bce8db62c5be393cdb9b8", 59152888),
+            "maprisma/settings": ("v0.16.0", "Maprisma-Settings-0.16.0-x86_64.AppImage",
+                                  "51166d23a7c2773eb8c7f14c809186c3c1d4de5b6379fd5bae050856b83e0b61", 27515384),
+            "maprisma/launcher": ("v0.5.3", "Maprisma-Launcher-0.5.3-x86_64.AppImage",
+                                  "58c764fbf041f4daf80798199e0f0ec3bf613019658a74b8af7d05425e5823de", 15727096),
+            "maprisma/theme": ("v0.8.2", "Maprisma-Theme-0.8.2-x86_64.AppImage",
+                               "bd1d60a734a5b8cdbffbd62bafd91891b975f15cf5f97db6880659852165b13b", 27372024),
+            "maprisma/playground": ("v0.4.3", "Maprisma-Playground-0.4.3-x86_64.AppImage",
+                                    "f4f4a8ba08fac9bb0faa3f48dc8f6f2f24822d1f94d810eca5b0450e96d56a56", 26442232),
+        }
+        self.assertEqual(set(rp.RELEASE_PINS), set(reviewed))
+        for repo, (tag, name, sha, size) in reviewed.items():
+            with self.subTest(repo=repo):
+                self.assertEqual(rp.RELEASE_PINS[repo], (tag, {"x86_64": (name, sha, size)}))
+                release = rp.pinned_release(repo, arch="x86_64")
+                self.assertEqual(release["appimage"]["url"],
+                                 f"https://github.com/{repo}/releases/download/{tag}/{name}")
+
+    def test_download_follows_few_redirects_over_https_only(self):
+        self.assertIn("--max-redirs 5 ", ac.INSTALL_SCRIPT)
+        self.assertIn("--proto '=https' --proto-redir '=https'", ac.INSTALL_SCRIPT)
+
     def test_install_uses_the_pin_only(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(ac, "APPLICATIONS", Path(tmp) / "Applications"), \

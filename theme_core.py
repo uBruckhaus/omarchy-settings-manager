@@ -166,6 +166,7 @@ _WEBP_DROP = {b"EXIF", b"XMP ", b"ICCP"}
 _WEBP_IMAGE = {b"VP8X", b"VP8 ", b"VP8L", b"ALPH"}
 _PNG_ANIMATION = {b"acTL", b"fcTL", b"fdAT"}
 _PNG_ZLIB = {b"zTXt", b"iCCP"}                 # keyword, NUL, method byte, zlib stream
+_PNG_MAX_PALETTE = 768                         # PLTE and tRNS: at most 256 RGB entries
 
 
 class _Extra:
@@ -190,7 +191,9 @@ class _Extra:
             out = stream.decompress(payload, self.left + 1)
         except zlib.error as exc:
             raise ValueError("bad zlib data") from exc
-        self.take(len(out) + len(stream.unused_data))
+        # the larger of raw and inflated: neither a bomb nor a long run of empty deflate blocks
+        # (or padding after the stream's end) gets past the count
+        self.take(max(len(payload), len(out) + len(stream.unused_data)))
         if not stream.eof:
             raise ValueError("zlib data ends early")
 
@@ -223,7 +226,9 @@ def _size_ok(width: int, height: int) -> bool:
 
 
 def _clean_png(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
-    out, pos, size, steps = [PNG_SIGNATURE], 8, None, 0
+    """Walks every chunk to IEND by the chunk spec (IHDR of 13 bytes first and once, PLTE and tRNS
+    at most 768 bytes, once each and before the image data, at least one IDAT, an empty IEND)."""
+    out, pos, size, steps, idat, seen = [PNG_SIGNATURE], 8, None, 0, False, set()
     while True:
         steps += 1
         if steps > MAX_IMAGE_WALK or pos + 12 > len(data):
@@ -239,6 +244,12 @@ def _clean_png(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
             size = (int.from_bytes(data[pos + 8:pos + 12], "big"), int.from_bytes(data[pos + 12:pos + 16], "big"))
         elif kind == b"IHDR":
             raise ValueError("second IHDR")
+        if kind in (b"PLTE", b"tRNS") and (length > _PNG_MAX_PALETTE or idat or kind in seen):
+            raise ValueError("bad palette chunk")
+        if kind == b"IEND" and (length != 0 or not idat):
+            raise ValueError("bad IEND")
+        seen.add(kind)
+        idat = idat or kind == b"IDAT"
         if kind in _PNG_ANIMATION:
             raise ValueError("animated PNG")
         if kind in _PNG_KEEP:
@@ -284,7 +295,9 @@ def _clean_jpeg(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
             out.append(b"\xff\xd9")
             extra.take(len(data) - pos - 2)
             return b"".join(out), size[0], size[1]
-        if marker == 0x01 or 0xD0 <= marker <= 0xD8:
+        if marker == 0xD8:
+            raise ValueError("a second picture inside the JPEG")
+        if marker == 0x01 or 0xD0 <= marker <= 0xD7:
             out.append(data[pos:pos + 2])
             pos += 2
             continue
@@ -295,7 +308,7 @@ def _clean_jpeg(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
         if length < 2 or end > len(data):
             raise ValueError("JPEG segment runs past the end")
         if marker in _JPEG_SOF:
-            if length < 7 or size is not None:
+            if length < 8 or size is not None:   # precision, height, width, component count
                 raise ValueError("short or second SOF")
             size = (int.from_bytes(data[pos + 7:pos + 9], "big"), int.from_bytes(data[pos + 5:pos + 7], "big"))
         if marker not in _JPEG_DROP:
@@ -333,7 +346,7 @@ def _clean_webp(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
         if kind in (b"ANIM", b"ANMF"):
             raise ValueError("animated WebP")
         if kind == b"VP8X":
-            if length < 10 or vp8x is not None or frame is not None:
+            if length != 10 or vp8x is not None or pos != 12:
                 raise ValueError("bad or second VP8X")
             if body[0] & 0x02:
                 raise ValueError("animated WebP")
@@ -342,7 +355,7 @@ def _clean_webp(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
         elif kind in (b"VP8 ", b"VP8L"):
             if frame is not None:
                 raise ValueError("second WebP frame")
-            if kind == b"VP8 " and length >= 10 and body[3:6] == b"\x9d\x01\x2a":
+            if kind == b"VP8 " and length >= 10 and not body[0] & 1 and body[3:6] == b"\x9d\x01\x2a":   # key frame
                 frame = (int.from_bytes(body[6:8], "little") & 0x3FFF, int.from_bytes(body[8:10], "little") & 0x3FFF)
             elif kind == b"VP8L" and length >= 5 and body[0] == 0x2F:
                 bits = int.from_bytes(body[1:5], "little")

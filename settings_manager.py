@@ -78,7 +78,7 @@ def _load_version() -> str:
             return ver.strip()
     except (OSError, ValueError):
         pass
-    return "1.6.4"
+    return "1.6.5"
 
 
 VERSION = _load_version()

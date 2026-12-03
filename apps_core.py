@@ -1270,7 +1270,7 @@ INSTALL_SCRIPT = ("set -eu; "
                   'mkdir -p -- "$1"; '
                   'tmp=$(mktemp -d "$1/.settings-manager-download.XXXXXX"); '
                   "trap 'rm -rf -- \"$tmp\"' EXIT HUP INT TERM; "
-                  "curl --fail --location --proto '=https' --proto-redir '=https' --connect-timeout 15 "
+                  "curl --fail --location --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 15 "
                   '--max-time 900 --max-filesize "$5" --output "$tmp/app" -- "$2"; '
                   '[ "$(stat -c %s -- "$tmp/app")" = "$5" ] || { echo "Size differs from the pinned release" >&2; exit 1; }; '
                   "printf '%s  %s\\n' \"$3\" \"$tmp/app\" | sha256sum --check -; "

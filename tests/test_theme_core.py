@@ -446,6 +446,39 @@ class SafeImageTests(unittest.TestCase):
         data = make_webp()
         self.assertIsNone(tc.safe_image(data[:-4]))                                    # shorter than RIFF says
 
+    def test_png_chunks_follow_the_spec_sizes(self):
+        good = make_png()
+        iend = png_chunk(b"IEND", b"")
+        self.assertIsNotNone(tc.safe_image(make_png(extra=(png_chunk(b"PLTE", b"\0" * 768), png_chunk(b"tRNS", b"\0" * 4)))))
+        refused = {
+            "IEND with a body": good[:-len(iend)] + png_chunk(b"IEND", b"x" * 100),
+            "big PLTE": make_png(extra=(png_chunk(b"PLTE", b"\0" * 771),)),
+            "big tRNS": make_png(extra=(png_chunk(b"tRNS", b"\0" * 1000),)),
+            "two PLTE": make_png(extra=(png_chunk(b"PLTE", b"\0" * 3),) * 2),
+            "tRNS after IDAT": good[:-len(iend)] + png_chunk(b"tRNS", b"\0\0") + iend,
+            "no IDAT": good[:33] + iend,
+        }
+        for label, data in refused.items():
+            self.assertIsNone(tc.safe_image(data), label)
+
+    def test_jpeg_with_a_second_soi_refused(self):
+        data = make_jpeg(app1=None)
+        nested = data.replace(b"\xff\xc0", b"\xff\xd8\xff\xc0", 1)
+        self.assertIsNone(tc.safe_image(nested))
+
+    def test_webp_vp8x_is_10_bytes_first_and_vp8_a_key_frame(self):
+        vp8x = bytes([0, 0, 0, 0]) + (9).to_bytes(3, "little") + (9).to_bytes(3, "little")
+        small = bytes([0x2F]) + (9 | (9 << 14)).to_bytes(4, "little") + b"\0" * 4
+        self.assertIsNotNone(tc.safe_image(make_webp(chunks=[webp_chunk(b"VP8X", vp8x), webp_chunk(b"VP8L", small)])))
+        padded = make_webp(chunks=[webp_chunk(b"VP8X", vp8x + b"x" * 4000), webp_chunk(b"VP8L", small)])
+        self.assertIsNone(tc.safe_image(padded))
+        late = make_webp(chunks=[webp_chunk(b"VP8L", small), webp_chunk(b"VP8X", vp8x)])
+        self.assertIsNone(tc.safe_image(late))
+        key = b"\x10\x02\x00\x9d\x01\x2a" + (10).to_bytes(2, "little") + (10).to_bytes(2, "little")
+        self.assertEqual(tc.safe_image(make_webp(chunks=[webp_chunk(b"VP8 ", key)]))[1:], (10, 10))
+        inter = bytes([key[0] | 1]) + key[1:]
+        self.assertIsNone(tc.safe_image(make_webp(chunks=[webp_chunk(b"VP8 ", inter)])))
+
     def test_other_formats_refused(self):
         for data in (b"", None, b"GIF89a\x10\x00\x10\x00", b"BM" + b"\0" * 60, b"<svg/>", b"\0" * 100):
             self.assertIsNone(tc.safe_image(data))
@@ -714,6 +747,10 @@ class ApplyTests(ThemeTestCase):
             "broken zTXt": make_png(extra=(png_chunk(b"zTXt", b"Comment\0\0not zlib"),)),
             "cut iCCP": make_png(extra=(png_chunk(b"iCCP", b"icc\0\0" + zlib.compress(b"x" * 999)[:-4]),)),
             "APNG": make_png(extra=(png_chunk(b"acTL", b"\0\0\0\x02\0\0\0\0"),)),
+            # empty stored deflate blocks: megabytes on disk that inflate to nothing
+            "empty deflate blocks": make_png(extra=(png_chunk(b"zTXt", b"Comment\0\0\x78\x9c"
+                                                              + b"\0\0\0\xff\xff" * (tc.MAX_WALLPAPER_EXTRA // 5 + 100)
+                                                              + b"\x01\0\0\xff\xff\0\0\0\x01"),)),
             "big APP3": make_jpeg(app1=None).replace(b"\xff\xc0", jpeg_segment(0xE3, b"x" * 60000) * 40
                                                      + b"\xff\xc0", 1),
             "unknown WebP chunks": make_webp(chunks=[
