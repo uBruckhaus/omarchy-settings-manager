@@ -162,6 +162,10 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _PNG_KEEP = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS"}
 _JPEG_DROP = {0xE1, 0xE2, 0xED, 0xFE}           # APP1 EXIF/XMP, APP2 ICC, APP13 Photoshop, COM
 _JPEG_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+# The sized segments a still JPEG has: SOFn, DHT, DAC, SOS, DQT, DRI, APPn, COM. Any other marker
+# (0xFF00, reserved ones, DNL/DHP/EXP, JPGn) is refused: a decoder skips such bytes as extraneous
+# and would read markers hidden in what this walk took for one segment's body.
+_JPEG_SEGMENTS = _JPEG_SOF | {0xC4, 0xCC, 0xDA, 0xDB, 0xDD, 0xFE} | set(range(0xE0, 0xF0))
 _WEBP_DROP = {b"EXIF", b"XMP ", b"ICCP"}
 _WEBP_IMAGE = {b"VP8X", b"VP8 ", b"VP8L", b"ALPH"}
 _PNG_ANIMATION = {b"acTL", b"fcTL", b"fdAT"}
@@ -301,6 +305,8 @@ def _clean_jpeg(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
             out.append(data[pos:pos + 2])
             pos += 2
             continue
+        if marker not in _JPEG_SEGMENTS:
+            raise ValueError("unknown JPEG marker")
         if pos + 4 > len(data):
             raise ValueError("JPEG ends early")
         length = int.from_bytes(data[pos + 2:pos + 4], "big")
@@ -332,7 +338,7 @@ def _clean_webp(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
     if limit > len(data) or limit < 20:
         raise ValueError("WebP ends before its declared size")
     extra.take(len(data) - limit)
-    out, pos, steps, size, vp8x, frame = bytearray(data[:12]), 12, 0, None, None, None
+    out, pos, steps, size, vp8x, frame, alph = bytearray(data[:12]), 12, 0, None, None, None, False
     while pos < limit:
         steps += 1
         if steps > MAX_IMAGE_WALK or pos + 8 > limit:
@@ -352,6 +358,10 @@ def _clean_webp(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
                 raise ValueError("animated WebP")
             vp8x = len(out) + 8
             size = (int.from_bytes(body[4:7], "little") + 1, int.from_bytes(body[7:10], "little") + 1)
+        elif kind == b"ALPH":
+            if vp8x is None or frame is not None or alph:   # once, after VP8X, before the frame
+                raise ValueError("stray WebP alpha chunk")
+            alph = True
         elif kind in (b"VP8 ", b"VP8L"):
             if frame is not None:
                 raise ValueError("second WebP frame")

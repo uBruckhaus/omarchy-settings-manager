@@ -466,6 +466,35 @@ class SafeImageTests(unittest.TestCase):
         nested = data.replace(b"\xff\xc0", b"\xff\xd8\xff\xc0", 1)
         self.assertIsNone(tc.safe_image(nested))
 
+    def test_jpeg_markers_outside_the_allowlist_are_refused(self):
+        # 0xFF00 <len> hides a huge SOF0 and EXIF from a walk that reads it as a segment, while a
+        # decoder skips those bytes and reads the markers inside.
+        big = jpeg_segment(0xC0, b"\x08" + struct.pack(">HH", 100, 16500) + b"\x01\x01\x11\x00")
+        hidden = jpeg_segment(0xE1, b"Exif\0\0" + b"x" * 1000) + big
+        sneaky = make_jpeg(width=10, height=10, app1=None).replace(
+            b"\xff\xc0", b"\xff\x00" + struct.pack(">H", len(hidden) + 2) + hidden + b"\xff\xc0", 1)
+        self.assertIsNone(tc.safe_image(sneaky))
+        self.assertIsNone(tc.safe_image(sneaky, tc.MAX_WALLPAPER_EXTRA))
+        base = make_jpeg(app1=None)
+        for marker in (0x02, 0xBF, 0xC8, 0xDC, 0xDE, 0xDF, 0xF0, 0xFD):
+            data = base.replace(b"\xff\xc0", jpeg_segment(marker, b"x" * 100) + b"\xff\xc0", 1)
+            self.assertIsNone(tc.safe_image(data), hex(marker))
+        # the usual tables still pass: DQT, DHT, DRI
+        tables = jpeg_segment(0xDB, b"\0" + b"\1" * 64) + jpeg_segment(0xC4, b"\0" * 17) + jpeg_segment(0xDD, b"\0\0")
+        self.assertIsNotNone(tc.safe_image(base.replace(b"\xff\xc0", tables + b"\xff\xc0", 1)))
+
+    def test_webp_alpha_once_after_vp8x_before_the_frame(self):
+        vp8x = bytes([0x10, 0, 0, 0]) + (9).to_bytes(3, "little") + (9).to_bytes(3, "little")
+        key = b"\x10\x02\x00\x9d\x01\x2a" + (10).to_bytes(2, "little") + (10).to_bytes(2, "little")
+        alph = webp_chunk(b"ALPH", b"\0" * 20)
+        self.assertIsNotNone(tc.safe_image(make_webp(chunks=[webp_chunk(b"VP8X", vp8x), alph, webp_chunk(b"VP8 ", key)])))
+        for label, chunks in {
+            "twice": [webp_chunk(b"VP8X", vp8x), alph, alph, webp_chunk(b"VP8 ", key)],
+            "after the frame": [webp_chunk(b"VP8X", vp8x), webp_chunk(b"VP8 ", key), alph],
+            "without VP8X": [alph, webp_chunk(b"VP8 ", key)],
+        }.items():
+            self.assertIsNone(tc.safe_image(make_webp(chunks=chunks)), label)
+
     def test_webp_vp8x_is_10_bytes_first_and_vp8_a_key_frame(self):
         vp8x = bytes([0, 0, 0, 0]) + (9).to_bytes(3, "little") + (9).to_bytes(3, "little")
         small = bytes([0x2F]) + (9 | (9 << 14)).to_bytes(4, "little") + b"\0" * 4
