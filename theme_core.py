@@ -57,6 +57,7 @@ MAX_IMAGE_PIXELS = 64_000_000     # ~256 MiB RGBA while a loader decodes before 
 MAX_IMAGE_WALK = 100_000          # segments/chunks walked in one image
 MAX_JPEG_STUFFING = 4_000_000     # 0xFF bytes skipped inside a JPEG's image data
 THUMB_MAX_SIDE = 2048             # largest decode size a page may ask for
+MAX_WALLPAPER_EXTRA = 2 * 1024 * 1024  # metadata/trailing bytes a wallpaper handed to the shell may carry
 THUMB_MEMORY = 2 * 1024 ** 3      # address space of one decoder process
 THUMB_CPU_SECONDS = 20
 THUMB_TIMEOUT = 25.0
@@ -318,6 +319,17 @@ def safe_image(data: bytes | None) -> tuple[bytes, int, int] | None:
 def load_image(path: str | Path) -> tuple[bytes, int, int] | None:
     """A theme image read once (read_image) and checked (safe_image), ready for the decoder."""
     return safe_image(read_image(path))
+
+
+def wallpaper_ok(path: str | Path) -> bool:
+    """A wallpaper Apply may hand to the shared shell (omarchy-theme-bg-set): the same checks a
+    preview passes before it is decoded (read_image: regular file in the theme folders, byte cap;
+    safe_image: JPEG/PNG/still WebP walked to the end, side and pixel caps), and, because the shell
+    gets the original file and not the cleaned bytes, at most MAX_WALLPAPER_EXTRA bytes of what the
+    preview strips (EXIF, XMP, ICC, text chunks, data after the end)."""
+    data = read_image(path)
+    checked = safe_image(data)
+    return checked is not None and len(data) - len(checked[0]) <= MAX_WALLPAPER_EXTRA
 
 
 def image_key(path: str | Path) -> tuple | None:
@@ -636,17 +648,28 @@ def _run_error(result: core.Result) -> str:
     return reason or f"exit {result.code}"
 
 
+def _checked_wallpaper(slug: str, wallpaper: str) -> tuple[str | None, str]:
+    """(canonical path, "") for a wallpaper of the theme that passes wallpaper_ok, else (None, error).
+    Run right before omarchy-theme-bg-set, so the file checked is the file passed."""
+    target = _resolve_theme_wallpaper(slug, wallpaper)
+    if target is None:
+        return None, "wallpaper not found"
+    if not wallpaper_ok(target):
+        return None, "wallpaper is too large or not a supported image"
+    return target, ""
+
+
 def set_wallpaper(slug: str, wallpaper: str) -> dict:
     """`omarchy-theme-bg-set <path>` for a verified wallpaper of the active theme (only on click)."""
     if not valid_slug(slug):
         return {"ok": False, "error": "invalid theme name"}
     if slug != current_slug():
         return {"ok": False, "error": "theme is not active"}
-    target = _resolve_theme_wallpaper(slug, wallpaper)
-    if target is None:
-        return {"ok": False, "error": "wallpaper not found"}
     if not can_set_wallpaper():
         return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
+    target, error = _checked_wallpaper(slug, wallpaper)
+    if target is None:
+        return {"ok": False, "error": error}
     result = core.run(["omarchy-theme-bg-set", target], timeout=30, max_bytes=64 * 1024)
     if result.ok:
         return {"ok": True, "error": ""}
@@ -656,14 +679,16 @@ def set_wallpaper(slug: str, wallpaper: str) -> dict:
 def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
     """`omarchy-theme-set <slug>` (and optional `omarchy-theme-bg-set <path>`, only on click).
     Called directly: the `omarchy` dispatcher routes by the longest matching command name, so
-    `omarchy theme set gnome` would run omarchy-theme-set-gnome instead of applying a theme."""
+    `omarchy theme set gnome` would run omarchy-theme-set-gnome instead of applying a theme.
+    A wallpaper that fails the checks is refused before anything runs (the theme stays as it is)."""
     if not valid_slug(slug):
         return {"ok": False, "error": "invalid theme name"}
     if slug not in theme_folders():
         return {"ok": False, "error": "theme not found"}
     if wallpaper is not None:
-        if _resolve_theme_wallpaper(slug, wallpaper) is None:
-            return {"ok": False, "error": "wallpaper not found"}
+        target, error = _checked_wallpaper(slug, wallpaper)
+        if target is None:
+            return {"ok": False, "error": error}
         if not can_set_wallpaper():
             return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
     if not can_apply():
@@ -672,10 +697,10 @@ def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
     if not result.ok:
         return {"ok": False, "error": _run_error(result)}
     if wallpaper is not None:
-        # Re-verify after omarchy-theme-set finishes so no swapped/symlinked path can slip in.
-        target = _resolve_theme_wallpaper(slug, wallpaper)
+        # Re-verify after omarchy-theme-set finishes so no swapped/symlinked/grown file can slip in.
+        target, error = _checked_wallpaper(slug, wallpaper)
         if target is None:
-            return {"ok": False, "error": "wallpaper not found"}
+            return {"ok": False, "error": error}
         bg = core.run(["omarchy-theme-bg-set", target], timeout=30, max_bytes=64 * 1024)
         if not bg.ok:
             return {"ok": False, "error": _run_error(bg)}

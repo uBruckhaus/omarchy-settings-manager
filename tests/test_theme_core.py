@@ -75,7 +75,7 @@ class ThemeTestCase(unittest.TestCase):
         if backgrounds:
             (folder / "backgrounds").mkdir()
             for name in backgrounds:
-                (folder / "backgrounds" / name).write_bytes(PNG)
+                (folder / "backgrounds" / name).write_bytes(make_png())     # a real, small image
         return folder
 
     def themes(self) -> dict:
@@ -656,6 +656,64 @@ class ApplyTests(ThemeTestCase):
         self.run.side_effect = swap_during_apply
         res = tc.apply_theme("nord", str(wall))
         self.assertFalse(res["ok"])
+        self.assertEqual([c.args[0] for c in self.run.call_args_list], [["omarchy-theme-set", "nord"]])
+
+    def test_wallpaper_ok_uses_the_preview_checks(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        wall = nord / "backgrounds/1-a.png"
+        self.assertTrue(tc.wallpaper_ok(wall))
+        cases = {
+            "broken header": PNG,
+            "truncated": make_png()[:-6],
+            "too wide": make_png(width=20000, height=10),
+            "too many pixels": make_png(width=9000, height=9000),
+            "not an image": b"#!/bin/sh\n",
+        }
+        for label, data in cases.items():
+            wall.write_bytes(data)
+            self.assertFalse(tc.wallpaper_ok(wall), label)
+        # Metadata the preview would strip, past the cap (the shell gets the original file).
+        wall.write_bytes(make_png(extra=(png_chunk(b"tEXt", b"k\0" + b"x" * (tc.MAX_WALLPAPER_EXTRA + 1)),)))
+        self.assertFalse(tc.wallpaper_ok(wall))
+        wall.write_bytes(make_png() + b"\0" * (tc.MAX_WALLPAPER_EXTRA + 1))           # trailing bytes
+        self.assertFalse(tc.wallpaper_ok(wall))
+        wall.write_bytes(make_png(extra=(png_chunk(b"tEXt", b"k\0v"),)))               # small metadata is fine
+        self.assertTrue(tc.wallpaper_ok(wall))
+
+    def test_apply_and_set_wallpaper_refuse_wallpapers_failing_the_image_checks(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        wall = nord / "backgrounds/1-a.png"
+        error = "wallpaper is too large or not a supported image"
+        cases = {
+            "oversized bytes": None,                       # a sparse file just past MAX_IMAGE_BYTES
+            "oversized dimensions": make_png(width=17000, height=2),
+            "broken header": PNG,
+        }
+        for label, data in cases.items():
+            if data is None:
+                wall.write_bytes(make_png())
+                os.truncate(wall, tc.MAX_IMAGE_BYTES + 1)
+            else:
+                wall.write_bytes(data)
+            self.run.reset_mock()
+            (self.state / "theme.name").write_text("other\n")
+            self.assertEqual(tc.apply_theme("nord", str(wall)), {"ok": False, "error": error}, label)
+            (self.state / "theme.name").write_text("nord\n")
+            self.assertEqual(tc.set_wallpaper("nord", str(wall)), {"ok": False, "error": error}, label)
+            self.run.assert_not_called()
+
+    def test_apply_rechecks_image_after_theme_set(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        wall = nord / "backgrounds/1-a.png"
+
+        def grow_during_apply(argv, **_kwargs):
+            if argv[0] == "omarchy-theme-set":
+                wall.write_bytes(make_png(width=17000, height=2))
+            return core.Result(0, "", "")
+
+        self.run.side_effect = grow_during_apply
+        res = tc.apply_theme("nord", str(wall))
+        self.assertEqual(res, {"ok": False, "error": "wallpaper is too large or not a supported image"})
         self.assertEqual([c.args[0] for c in self.run.call_args_list], [["omarchy-theme-set", "nord"]])
 
     def test_pages_theme_set_current_updates_pinned_wallpaper(self):
