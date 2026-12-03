@@ -702,6 +702,55 @@ class ApplyTests(ThemeTestCase):
             self.assertEqual(tc.set_wallpaper("nord", str(wall)), {"ok": False, "error": error}, label)
             self.run.assert_not_called()
 
+    def test_wallpaper_metadata_counted_inflated_and_animations_refused(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        wall = nord / "backgrounds/1-a.png"
+        bomb = zlib.compress(b"\0" * (tc.MAX_WALLPAPER_EXTRA + 1024), 9)     # a few KiB on disk
+        self.assertLess(len(bomb), 64 * 1024)
+        refused = {
+            "zTXt bomb": make_png(extra=(png_chunk(b"zTXt", b"Comment\0\0" + bomb),)),
+            "iTXt bomb": make_png(extra=(png_chunk(b"iTXt", b"XML\0\x01\0en\0\0" + bomb),)),
+            "iCCP bomb": make_png(extra=(png_chunk(b"iCCP", b"icc\0\0" + bomb),)),
+            "broken zTXt": make_png(extra=(png_chunk(b"zTXt", b"Comment\0\0not zlib"),)),
+            "cut iCCP": make_png(extra=(png_chunk(b"iCCP", b"icc\0\0" + zlib.compress(b"x" * 999)[:-4]),)),
+            "APNG": make_png(extra=(png_chunk(b"acTL", b"\0\0\0\x02\0\0\0\0"),)),
+            "big APP3": make_jpeg(app1=None).replace(b"\xff\xc0", jpeg_segment(0xE3, b"x" * 60000) * 40
+                                                     + b"\xff\xc0", 1),
+            "unknown WebP chunks": make_webp(chunks=[
+                webp_chunk(b"VP8X", bytes([0, 0, 0, 0]) + (99).to_bytes(3, "little") + (49).to_bytes(3, "little")),
+                webp_chunk(b"VP8L", bytes([0x2F]) + (99 | (49 << 14)).to_bytes(4, "little") + b"\0" * 4),
+                *[webp_chunk(b"JUNK", b"x" * 60000)] * 40]),
+        }
+        for label, data in refused.items():
+            wall.write_bytes(data)
+            self.assertFalse(tc.wallpaper_ok(wall), label)
+            self.run.reset_mock()
+            (self.state / "theme.name").write_text("other\n")
+            self.assertFalse(tc.apply_theme("nord", str(wall))["ok"], label)
+            (self.state / "theme.name").write_text("nord\n")
+            self.assertFalse(tc.set_wallpaper("nord", str(wall))["ok"], label)
+            self.run.assert_not_called()
+        # The preview drops this metadata unread, but an animation is never a still picture.
+        self.assertIsNotNone(tc.safe_image(refused["zTXt bomb"]))
+        self.assertIsNone(tc.safe_image(refused["APNG"]))
+        # Normal metadata stays fine: a 600 KiB colour profile, a compressed iTXt, a JFIF APP0.
+        profile = os.urandom(600 * 1024)
+        for label, data in {
+            "iCCP": make_png(extra=(png_chunk(b"iCCP", b"icc\0\0" + zlib.compress(profile)),)),
+            "iTXt": make_png(extra=(png_chunk(b"iTXt", b"XML\0\x01\0en\0\0" + zlib.compress(b"<x/>" * 100)),)),
+            "JPEG": make_jpeg(),
+            "WebP": make_webp(),
+        }.items():
+            wall.write_bytes(data)
+            self.assertTrue(tc.wallpaper_ok(wall), label)
+
+    def test_jpeg_with_too_many_scans_is_refused(self):
+        scan = jpeg_segment(0xDA, b"\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00") + b"\x12\x34"
+        good = make_jpeg()
+        head, tail = good.split(scan, 1)
+        self.assertIsNotNone(tc.safe_image(head + scan * tc.MAX_JPEG_SCANS + tail))
+        self.assertIsNone(tc.safe_image(head + scan * (tc.MAX_JPEG_SCANS + 1) + tail))
+
     def test_apply_rechecks_image_after_theme_set(self):
         nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
         wall = nord / "backgrounds/1-a.png"

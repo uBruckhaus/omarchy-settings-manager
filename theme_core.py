@@ -21,6 +21,7 @@ import shutil
 import stat
 import sys
 import tomllib
+import zlib
 from pathlib import Path
 
 import plugins_core as core
@@ -56,6 +57,7 @@ MAX_IMAGE_SIDE = 16384
 MAX_IMAGE_PIXELS = 64_000_000     # ~256 MiB RGBA while a loader decodes before it scales (8K fits)
 MAX_IMAGE_WALK = 100_000          # segments/chunks walked in one image
 MAX_JPEG_STUFFING = 4_000_000     # 0xFF bytes skipped inside a JPEG's image data
+MAX_JPEG_SCANS = 64               # scans (SOS) in one JPEG; progressive ones use about a dozen
 THUMB_MAX_SIDE = 2048             # largest decode size a page may ask for
 MAX_WALLPAPER_EXTRA = 2 * 1024 * 1024  # metadata/trailing bytes a wallpaper handed to the shell may carry
 THUMB_MEMORY = 2 * 1024 ** 3      # address space of one decoder process
@@ -161,13 +163,66 @@ _PNG_KEEP = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS"}
 _JPEG_DROP = {0xE1, 0xE2, 0xED, 0xFE}           # APP1 EXIF/XMP, APP2 ICC, APP13 Photoshop, COM
 _JPEG_SOF = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 _WEBP_DROP = {b"EXIF", b"XMP ", b"ICCP"}
+_WEBP_IMAGE = {b"VP8X", b"VP8 ", b"VP8L", b"ALPH"}
+_PNG_ANIMATION = {b"acTL", b"fcTL", b"fdAT"}
+_PNG_ZLIB = {b"zTXt", b"iCCP"}                 # keyword, NUL, method byte, zlib stream
+
+
+class _Extra:
+    """Counts a picture's metadata (all but the image itself, trailing bytes included) the way the
+    shell's loader sees it: zlib-compressed metadata at its inflated size. limit None = no count."""
+
+    def __init__(self, limit: int | None):
+        self.left = limit
+
+    def take(self, count: int):
+        if self.left is None:
+            return
+        self.left -= count
+        if self.left < 0:
+            raise ValueError("too much metadata")
+
+    def inflated(self, payload: bytes):
+        if self.left is None:
+            return
+        stream = zlib.decompressobj()
+        try:
+            out = stream.decompress(payload, self.left + 1)
+        except zlib.error as exc:
+            raise ValueError("bad zlib data") from exc
+        self.take(len(out) + len(stream.unused_data))
+        if not stream.eof:
+            raise ValueError("zlib data ends early")
+
+    def png_chunk(self, kind: bytes, body: bytes):
+        """A PNG chunk the image doesn't need: 12 bytes of framing plus its body, inflated."""
+        if self.left is None:
+            return
+        self.take(12)
+        nul, start = body.find(b"\0"), None
+        if kind in _PNG_ZLIB:
+            if nul < 0:
+                raise ValueError("short compressed PNG chunk")
+            start = nul + 2
+        elif kind == b"iTXt" and nul >= 0 and body[nul + 1:nul + 2] == b"\x01":
+            # keyword NUL, flag 1, method, language NUL, translated keyword NUL, zlib text
+            lang = body.find(b"\0", nul + 3)
+            translated = body.find(b"\0", lang + 1) if lang >= 0 else -1
+            if translated < 0:
+                raise ValueError("short iTXt")
+            start = translated + 1
+        if start is None:
+            self.take(len(body))
+            return
+        self.take(start)
+        self.inflated(body[start:])
 
 
 def _size_ok(width: int, height: int) -> bool:
     return 0 < width <= MAX_IMAGE_SIDE and 0 < height <= MAX_IMAGE_SIDE and width * height <= MAX_IMAGE_PIXELS
 
 
-def _clean_png(data: bytes) -> tuple[bytes, int, int]:
+def _clean_png(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
     out, pos, size, steps = [PNG_SIGNATURE], 8, None, 0
     while True:
         steps += 1
@@ -184,10 +239,15 @@ def _clean_png(data: bytes) -> tuple[bytes, int, int]:
             size = (int.from_bytes(data[pos + 8:pos + 12], "big"), int.from_bytes(data[pos + 12:pos + 16], "big"))
         elif kind == b"IHDR":
             raise ValueError("second IHDR")
+        if kind in _PNG_ANIMATION:
+            raise ValueError("animated PNG")
         if kind in _PNG_KEEP:
             out.append(data[pos:end])
+        else:
+            extra.png_chunk(kind, data[pos + 8:end - 4])
         pos = end
         if kind == b"IEND":
+            extra.take(len(data) - end)
             return b"".join(out), size[0], size[1]
 
 
@@ -206,7 +266,7 @@ def _entropy_end(data: bytes, pos: int) -> int:
     raise ValueError("too many stuffed bytes")
 
 
-def _clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
+def _clean_jpeg(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
     """Walks every segment up to EOI, the scans' image data included (a progressive JPEG has
     several scans; metadata may follow any of them), keeping all but the dropped kinds."""
     out, pos, size, steps, scans = [data[:2]], 2, None, 0, 0
@@ -222,6 +282,7 @@ def _clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
             if not scans or size is None:
                 raise ValueError("JPEG without image data")
             out.append(b"\xff\xd9")
+            extra.take(len(data) - pos - 2)
             return b"".join(out), size[0], size[1]
         if marker == 0x01 or 0xD0 <= marker <= 0xD8:
             out.append(data[pos:pos + 2])
@@ -239,20 +300,25 @@ def _clean_jpeg(data: bytes) -> tuple[bytes, int, int]:
             size = (int.from_bytes(data[pos + 7:pos + 9], "big"), int.from_bytes(data[pos + 5:pos + 7], "big"))
         if marker not in _JPEG_DROP:
             out.append(data[pos:end])
+        if 0xE0 <= marker <= 0xEF or marker == 0xFE:   # APPn and comments: metadata, kept or not
+            extra.take(end - pos)
         pos = end
         if marker == 0xDA:                     # start of scan: its image data follows
             if size is None:
                 raise ValueError("JPEG without SOF")
             scans += 1
+            if scans > MAX_JPEG_SCANS:
+                raise ValueError("too many JPEG scans")
             stop = _entropy_end(data, pos)
             out.append(data[pos:stop])
             pos = stop
 
 
-def _clean_webp(data: bytes) -> tuple[bytes, int, int]:
+def _clean_webp(data: bytes, extra: _Extra) -> tuple[bytes, int, int]:
     limit = 8 + int.from_bytes(data[4:8], "little")
     if limit > len(data) or limit < 20:
         raise ValueError("WebP ends before its declared size")
+    extra.take(len(data) - limit)
     out, pos, steps, size, vp8x, frame = bytearray(data[:12]), 12, 0, None, None, None
     while pos < limit:
         steps += 1
@@ -288,6 +354,8 @@ def _clean_webp(data: bytes) -> tuple[bytes, int, int]:
             size = frame
         if kind not in _WEBP_DROP:
             out += data[pos:end]
+        if kind not in _WEBP_IMAGE:
+            extra.take(end - pos)
         pos = end
     if frame is None:
         raise ValueError("WebP without a frame")
@@ -297,18 +365,20 @@ def _clean_webp(data: bytes) -> tuple[bytes, int, int]:
     return bytes(out), size[0], size[1]
 
 
-def safe_image(data: bytes | None) -> tuple[bytes, int, int] | None:
+def safe_image(data: bytes | None, max_extra: int | None = None) -> tuple[bytes, int, int] | None:
     """(bytes without metadata, width, height) of a JPEG, PNG or still WebP within the size caps,
-    or None (another format, malformed, animated, too big)."""
+    or None (another format, malformed, animated, too big). With max_extra, also None when its
+    metadata (compressed metadata inflated, trailing bytes included) is over max_extra bytes."""
     if not data:
         return None
+    extra = _Extra(max_extra)
     try:
         if data[:8] == PNG_SIGNATURE:
-            cleaned = _clean_png(data)
+            cleaned = _clean_png(data, extra)
         elif data[:3] == b"\xff\xd8\xff":
-            cleaned = _clean_jpeg(data)
+            cleaned = _clean_jpeg(data, extra)
         elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            cleaned = _clean_webp(data)
+            cleaned = _clean_webp(data, extra)
         else:
             return None
     except (ValueError, IndexError, TypeError):
@@ -325,11 +395,9 @@ def wallpaper_ok(path: str | Path) -> bool:
     """A wallpaper Apply may hand to the shared shell (omarchy-theme-bg-set): the same checks a
     preview passes before it is decoded (read_image: regular file in the theme folders, byte cap;
     safe_image: JPEG/PNG/still WebP walked to the end, side and pixel caps), and, because the shell
-    gets the original file and not the cleaned bytes, at most MAX_WALLPAPER_EXTRA bytes of what the
-    preview strips (EXIF, XMP, ICC, text chunks, data after the end)."""
-    data = read_image(path)
-    checked = safe_image(data)
-    return checked is not None and len(data) - len(checked[0]) <= MAX_WALLPAPER_EXTRA
+    gets the original file and not the cleaned bytes, at most MAX_WALLPAPER_EXTRA bytes of metadata
+    (EXIF, XMP, ICC, APPn, text chunks, data after the end; zTXt/iTXt/iCCP at their inflated size)."""
+    return safe_image(read_image(path), MAX_WALLPAPER_EXTRA) is not None
 
 
 def image_key(path: str | Path) -> tuple | None:

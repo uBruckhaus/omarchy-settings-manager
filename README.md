@@ -133,7 +133,7 @@ automatically when at least one other user plugin is installed besides Settings 
   (and once by itself after Theme Manager's delay, when animations are on) beside its name, dark/light
   mode, colours and **Apply theme**; double-click or Enter applies too (`omarchy-theme-set <name>`, no
   password). When scrolled to a specific wallpaper in the big preview, applying another theme sets that
-  wallpaper too (`omarchy-theme-bg-set <path>`, strictly from the theme's verified wallpaper files that pass the same image checks as the preview, with at most 2 MiB of metadata; others are refused with a message), and
+  wallpaper too (`omarchy-theme-bg-set <path>`, strictly from the theme's verified wallpaper files that pass the same image checks as the preview, with at most 2 MiB of metadata, compressed metadata counted unpacked; others are refused with a message), and
   scrolling to a different wallpaper on the active theme enables **Apply** to switch just the wallpaper. Dark/Light/All narrows the grid; the theme in use is framed with a check. When Theme
   Manager is installed its favourites get a star, its hidden themes stay out until the eye button
   shows them (both read only), and **More in Theme Manager…** opens it. Only JPEG, PNG and still WebP
