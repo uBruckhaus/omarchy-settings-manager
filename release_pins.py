@@ -13,21 +13,21 @@ import platform
 
 # repo: (tag, {machine: (AppImage file name, SHA-256, size in bytes)})
 RELEASE_PINS: dict[str, tuple[str, dict[str, tuple[str, str, int]]]] = {
-    "maprisma/maprisma": ("v2.2.1", {
-        "x86_64": ("Maprisma-2.2.1-x86_64.AppImage",
-                   "7986e464789ca507ae75f9149178f99901c1447f1b8112788f173e7ebdc9d576", 59087352)}),
-    "maprisma/settings": ("v0.16.2", {
-        "x86_64": ("Maprisma-Settings-0.16.2-x86_64.AppImage",
-                   "0a8ed76bc7ca00b56eb4f38d1498d651862a2676ccd8e5678637d3f328e67ecc", 27527672)}),
-    "maprisma/launcher": ("v0.5.4", {
-        "x86_64": ("Maprisma-Launcher-0.5.4-x86_64.AppImage",
-                   "eff3f44966a103bb2057d73fda4be91176351af1ee79ac276692a78e690e4d15", 15727096)}),
-    "maprisma/theme": ("v0.8.4", {
-        "x86_64": ("Maprisma-Theme-0.8.4-x86_64.AppImage",
-                   "b590820e7ea9c6badc1cc5547450f35b9f522026503ebf6e2b556ce6a5a81d02", 27421176)}),
-    "maprisma/playground": ("v0.4.5", {
-        "x86_64": ("Maprisma-Playground-0.4.5-x86_64.AppImage",
-                   "ca05ceb0028f10b370e3adaa7726cce9c27f97c55822ed917ab8d59a00a4753d", 26405368)}),
+    "maprisma/maprisma": ("v2.2.2", {
+        "x86_64": ("Maprisma-2.2.2-x86_64.AppImage",
+                   "d833ca338c5758eb0fe70751c12dadd0e52eeb51dc05452084755bf50438e3ac", 59091448)}),
+    "maprisma/settings": ("v0.16.3", {
+        "x86_64": ("Maprisma-Settings-0.16.3-x86_64.AppImage",
+                   "05a32758e2b2ef493f04041839919eefc68763e61a9dba1adba98c1182ccdfb8", 27531768)}),
+    "maprisma/launcher": ("v0.5.5", {
+        "x86_64": ("Maprisma-Launcher-0.5.5-x86_64.AppImage",
+                   "4d3a7cbbce3bc6d006eaf84695f1d4ff913951810add7af848d7392c0636be6b", 15731192)}),
+    "maprisma/theme": ("v0.8.5", {
+        "x86_64": ("Maprisma-Theme-0.8.5-x86_64.AppImage",
+                   "d67ee38be2d2b0a5114da74440456f0b7e5f42239c44d960832327b4e044a9e8", 27396600)}),
+    "maprisma/playground": ("v0.4.6", {
+        "x86_64": ("Maprisma-Playground-0.4.6-x86_64.AppImage",
+                   "193d01341aa71851dce1ad2f4eb8ccf3d0011b8fe792cd1434b7b4e0ec69a6b9", 26405368)}),
 }
 
 _MACHINES = {"x86_64": "x86_64", "AMD64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
