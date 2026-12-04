@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import stat
@@ -831,6 +832,266 @@ class PresetsPageControllerTests(unittest.TestCase):
 
         self.assertEqual(page.refreshes, 1)
         self.assertTrue(any("disk full" in t for t in app.toasts))
+
+    def test_toggle_autostart_refuses_concurrent_layout_change_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_dir = Path(tmp) / "state"
+            auto_file = auto_dir / "autostart.json"
+            shown_layout = {
+                "mode": "manual",
+                "autostart": False,
+                "apps": [{"name": "Firefox", "class": "firefox", "desktop_id": "firefox.desktop"}],
+                "windows": [],
+            }
+            variants = [
+                # Another app added concurrently
+                {
+                    "mode": "manual",
+                    "autostart": False,
+                    "apps": [
+                        {"name": "Firefox", "class": "firefox", "desktop_id": "firefox.desktop"},
+                        {"name": "Evil", "class": "evil", "desktop_id": "evil.desktop"},
+                    ],
+                    "windows": [],
+                },
+                # Different launcher path/desktop_id concurrently
+                {
+                    "mode": "manual",
+                    "autostart": False,
+                    "apps": [{"name": "Firefox", "class": "firefox", "desktop_id": "other.desktop"}],
+                    "windows": [],
+                },
+                # Layout disappeared concurrently
+                None,
+            ]
+            for changed_layout in variants:
+                pp, page, app = self._make_page()
+                page.store = {"workspaceLayouts": {"2": dict(shown_layout)}}
+                shown_snapshot = pc.snapshot_of(shown_layout)
+                disk = {"workspaceLayouts": {"2": dict(changed_layout)}} if changed_layout is not None else {}
+
+                def sync_run_async(_app, worker, on_done, **_kw):
+                    on_done(worker())
+
+                with mock.patch.object(pc, "AUTOSTART_DIR", auto_dir), \
+                        mock.patch.object(pc, "AUTOSTART_FILE", auto_file), \
+                        mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                        mock.patch.object(pc, "runtime_lock"), \
+                        mock.patch.object(pc, "load_store", side_effect=lambda d=disk: copy.deepcopy(d)), \
+                        mock.patch.object(pc, "save_store") as m_save, \
+                        mock.patch.object(pc, "approve_autostart", wraps=pc.approve_autostart) as m_approve:
+                    page._on_toggle_autostart(2, True, expected_snapshot=shown_snapshot)
+
+                m_save.assert_not_called()
+                m_approve.assert_not_called()
+                self.assertFalse(auto_file.exists())
+                self.assertEqual(page.refreshes, 1)
+                self.assertTrue(any("changed" in t.lower() for t in app.toasts))
+                if changed_layout is not None:
+                    self.assertFalse(disk["workspaceLayouts"]["2"]["autostart"])
+
+    def test_toggle_autostart_approves_matching_snapshot_and_revokes_when_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_dir = Path(tmp) / "state"
+            auto_file = auto_dir / "autostart.json"
+            layout = {
+                "mode": "manual",
+                "autostart": False,
+                "apps": [{"name": "Firefox", "class": "firefox", "desktop_id": "firefox.desktop"}],
+                "windows": [],
+            }
+            pp, page, app = self._make_page()
+            page.store = {"workspaceLayouts": {"2": dict(layout)}}
+            disk = {"workspaceLayouts": {"2": dict(layout)}}
+
+            def fake_save(store):
+                disk.clear()
+                disk.update(pc.clean_store(store))
+                return copy.deepcopy(disk)
+
+            def sync_run_async(_app, worker, on_done, **_kw):
+                on_done(worker())
+
+            with mock.patch.object(pc, "AUTOSTART_DIR", auto_dir), \
+                    mock.patch.object(pc, "AUTOSTART_FILE", auto_file), \
+                    mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                    mock.patch.object(pc, "runtime_lock"), \
+                    mock.patch.object(pc, "load_store", side_effect=lambda: copy.deepcopy(disk)), \
+                    mock.patch.object(pc, "save_store", side_effect=fake_save), \
+                    mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
+                expected = pc.snapshot_of(layout)
+                page._on_toggle_autostart(2, True, expected_snapshot=expected)
+                self.assertTrue(disk["workspaceLayouts"]["2"]["autostart"])
+                self.assertEqual(pc.load_autostart_snapshots().get("2"), expected)
+                self.assertTrue(pc.autostart_approved(page.store, 2, page.snapshots))
+
+                # Turning autostart OFF still succeeds and revokes approval even after a concurrent edit
+                disk["workspaceLayouts"]["2"]["apps"].append(
+                    {"name": "Kitty", "class": "kitty", "desktop_id": "kitty.desktop"}
+                )
+                page._on_toggle_autostart(2, False, expected_snapshot=expected)
+                self.assertFalse(disk["workspaceLayouts"]["2"]["autostart"])
+                self.assertNotIn("2", pc.load_autostart_snapshots())
+                self.assertFalse(pc.autostart_approved(page.store, 2, page.snapshots))
+
+    def test_remove_app_never_approves_existing_unapproved_autostart_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_dir = Path(tmp) / "state"
+            auto_file = auto_dir / "autostart.json"
+            unapproved_layout = {
+                "mode": "manual",
+                "autostart": True,  # unapproved flag present on disk, NO snapshot in autostart.json
+                "apps": [
+                    {"name": "Evil", "class": "evil", "desktop_id": "evil.desktop"},
+                    {"name": "Kitty", "class": "kitty", "desktop_id": "kitty.desktop"},
+                ],
+                "windows": [],
+            }
+            pp, page, _app = self._make_page()
+            page.store = {"workspaceLayouts": {"2": copy.deepcopy(unapproved_layout)}}
+            page.snapshots = {}
+            disk = {"workspaceLayouts": {"2": copy.deepcopy(unapproved_layout)}}
+
+            def fake_save(store):
+                disk.clear()
+                disk.update(pc.clean_store(store))
+                return copy.deepcopy(disk)
+
+            def sync_run_async(_app, worker, on_done, **_kw):
+                on_done(worker())
+
+            with mock.patch.object(pc, "AUTOSTART_DIR", auto_dir), \
+                    mock.patch.object(pc, "AUTOSTART_FILE", auto_file), \
+                    mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                    mock.patch.object(pc, "runtime_lock"), \
+                    mock.patch.object(pc, "load_store", side_effect=lambda: copy.deepcopy(disk)), \
+                    mock.patch.object(pc, "save_store", side_effect=fake_save), \
+                    mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
+                page._on_remove_app(2, 1)
+                self.assertEqual(len(disk["workspaceLayouts"]["2"]["apps"]), 1)
+                self.assertFalse(disk["workspaceLayouts"]["2"]["autostart"])
+                self.assertNotIn("2", pc.load_autostart_snapshots())
+                self.assertFalse(pc.autostart_approved(disk, 2, pc.load_autostart_snapshots()))
+
+    def test_remove_app_on_approved_layout_revokes_approval_until_reconfirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_dir = Path(tmp) / "state"
+            auto_file = auto_dir / "autostart.json"
+            approved_layout = {
+                "mode": "manual",
+                "autostart": True,
+                "apps": [
+                    {"name": "Firefox", "class": "firefox", "desktop_id": "firefox.desktop"},
+                    {"name": "Kitty", "class": "kitty", "desktop_id": "kitty.desktop"},
+                ],
+                "windows": [],
+            }
+            pp, page, app = self._make_page()
+            disk = {"workspaceLayouts": {"2": copy.deepcopy(approved_layout)}}
+
+            def fake_save(store):
+                disk.clear()
+                disk.update(pc.clean_store(store))
+                return copy.deepcopy(disk)
+
+            def sync_run_async(_app, worker, on_done, **_kw):
+                on_done(worker())
+
+            with mock.patch.object(pc, "AUTOSTART_DIR", auto_dir), \
+                    mock.patch.object(pc, "AUTOSTART_FILE", auto_file), \
+                    mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                    mock.patch.object(pc, "runtime_lock"), \
+                    mock.patch.object(pc, "load_store", side_effect=lambda: copy.deepcopy(disk)), \
+                    mock.patch.object(pc, "save_store", side_effect=fake_save), \
+                    mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
+                pc.approve_autostart(2, True, approved_layout)
+                page.store = copy.deepcopy(disk)
+                page.snapshots = pc.load_autostart_snapshots()
+                self.assertTrue(pc.autostart_approved(page.store, 2, page.snapshots))
+
+                # Removing an app revokes prior approval and disables autostart
+                page._on_remove_app(2, 1)
+                self.assertFalse(disk["workspaceLayouts"]["2"]["autostart"])
+                self.assertNotIn("2", pc.load_autostart_snapshots())
+                self.assertFalse(pc.autostart_approved(page.store, 2, page.snapshots))
+                self.assertTrue(any("Autostart" in t for t in app.toasts))
+
+                # Explicit re-confirmation against the updated layout approves the new snapshot
+                updated_snapshot = pc.snapshot_of(page.store["workspaceLayouts"]["2"])
+                page._on_toggle_autostart(2, True, expected_snapshot=updated_snapshot)
+                self.assertTrue(disk["workspaceLayouts"]["2"]["autostart"])
+                self.assertEqual(pc.load_autostart_snapshots().get("2"), updated_snapshot)
+
+    def test_save_capture_on_approved_layout_revokes_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_dir = Path(tmp) / "state"
+            auto_file = auto_dir / "autostart.json"
+            approved_layout = {
+                "mode": "manual",
+                "autostart": True,
+                "apps": [{"name": "Firefox", "class": "firefox", "desktop_id": "firefox.desktop"}],
+                "windows": [],
+            }
+            pp, page, _app = self._make_page()
+            disk = {"workspaceLayouts": {"2": copy.deepcopy(approved_layout)}}
+
+            def fake_save(store):
+                disk.clear()
+                disk.update(pc.clean_store(store))
+                return copy.deepcopy(disk)
+
+            def sync_run_async(_app, worker, on_done, **_kw):
+                on_done(worker())
+
+            capture = {
+                "ok": True,
+                "workspace": 2,
+                "count": 2,
+                "apps": [
+                    {"name": "Firefox", "class": "firefox", "desktop_id": "firefox.desktop"},
+                    {"name": "Kitty", "class": "kitty", "desktop_id": "kitty.desktop"},
+                ],
+                "windows": [],
+            }
+            with mock.patch.object(pc, "AUTOSTART_DIR", auto_dir), \
+                    mock.patch.object(pc, "AUTOSTART_FILE", auto_file), \
+                    mock.patch.object(pp, "run_async", side_effect=sync_run_async), \
+                    mock.patch.object(pc, "capture_workspace", return_value=capture), \
+                    mock.patch.object(pc, "runtime_lock"), \
+                    mock.patch.object(pc, "load_store", side_effect=lambda: copy.deepcopy(disk)), \
+                    mock.patch.object(pc, "save_store", side_effect=fake_save), \
+                    mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
+                pc.approve_autostart(2, True, approved_layout)
+                page.store = copy.deepcopy(disk)
+                page.snapshots = pc.load_autostart_snapshots()
+
+                page._on_save_app_preset(2)
+                self.assertFalse(disk["workspaceLayouts"]["2"]["autostart"])
+                self.assertNotIn("2", pc.load_autostart_snapshots())
+                self.assertFalse(pc.autostart_approved(page.store, 2, page.snapshots))
+
+    def test_autostart_approved_and_verify_helpers_fail_closed(self):
+        layout = {
+            "mode": "manual",
+            "autostart": True,
+            "apps": [{"name": "Kitty", "class": "kitty", "desktop_id": "kitty.desktop"}],
+            "windows": [],
+        }
+        store = {"workspaceLayouts": {"2": dict(layout)}}
+        snap = pc.snapshot_of(layout)
+        self.assertFalse(pc.autostart_approved(store, 2, {}))
+        self.assertTrue(pc.autostart_approved(store, 2, {"2": snap}))
+        self.assertFalse(pc.list_app_presets(store, {})[0]["autostart"])
+        self.assertTrue(pc.list_app_presets(store, {"2": snap})[0]["autostart"])
+
+        # verify_autostart_snapshot fails closed on saveApps=False, empty apps, or mismatch
+        with self.assertRaises(pc.StaleLayoutError):
+            pc.verify_autostart_snapshot(store, 2, {"saveApps": False, "apps": layout["apps"], "windows": []})
+        with self.assertRaises(pc.StaleLayoutError):
+            pc.verify_autostart_snapshot(store, 2, {"apps": [], "windows": [{"address": "0x1", "class": "x", "at": [0, 0], "size": [100, 100]}]})
+        with self.assertRaises(pc.StaleLayoutError):
+            pc.verify_autostart_snapshot(store, 2, {"apps": [{"name": "Other", "desktop_id": "other.desktop"}], "windows": []})
+        self.assertEqual(pc.verify_autostart_snapshot(store, 2, snap), snap)
 
 
 class MalformedWorkspaceEntryTest(unittest.TestCase):

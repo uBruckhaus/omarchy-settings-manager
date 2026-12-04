@@ -645,7 +645,7 @@ class PresetsPages(PageGroup):
     def _build_app_presets_group(self) -> Adw.PreferencesGroup:
         ws = self.selected_ws
         if ws == 0:
-            saved_list = presets_core.list_app_presets(self.store)
+            saved_list = presets_core.list_app_presets(self.store, self.snapshots)
             grp = Adw.PreferencesGroup(
                 title=_("App Presets"),
                 description=_("Select a workspace (1–10) to save, restore, or manage its App Preset."),
@@ -672,10 +672,11 @@ class PresetsPages(PageGroup):
             return grp
 
         layout = presets_core.layout_for(self.store, ws)
+        displayed_snapshot = presets_core.snapshot_of(layout)
         apps = presets_core.saved_apps(self.store, ws)
         has_saved = presets_core.has_saved_layout(self.store, ws)
         manual = presets_core.is_manual(self.store, ws)
-        auto_on = presets_core.autostart_on(self.store, ws)
+        auto_on = presets_core.autostart_approved(self.store, ws, self.snapshots)
 
         grp = Adw.PreferencesGroup(
             title=_("App Preset · Workspace {0}").format(ws),
@@ -753,13 +754,19 @@ class PresetsPages(PageGroup):
             grp.add(row)
 
         # Autostart switch
+        can_autostart = bool(apps) and displayed_snapshot is not None
         autostart_row = Adw.SwitchRow(
             title=escape(_("Autostart at login")),
             subtitle=escape(_("Automatically launch this workspace's saved apps on login (stores a private approval snapshot).")),
             active=auto_on and has_saved,
-            sensitive=has_saved,
+            sensitive=can_autostart or auto_on,
         )
-        autostart_row.connect("notify::active", lambda r, _p: self._on_toggle_autostart(ws, r.get_active()))
+        autostart_row.connect(
+            "notify::active",
+            lambda r, _p, snap=displayed_snapshot: self._on_toggle_autostart(
+                ws, r.get_active(), expected_snapshot=snap
+            ),
+        )
         grp.add(autostart_row)
         return grp
 
@@ -853,8 +860,10 @@ class PresetsPages(PageGroup):
         after_toast: str = "",
         error_toast: str = "",
         clear_all_autostart: bool = False,
+        verify=None,
         post_save=None,
         rerender: bool = True,
+        optimistic_update: bool = True,
         busy_text: str | None = None,
     ) -> None:
         if self._rebuilding:
@@ -866,18 +875,21 @@ class PresetsPages(PageGroup):
                     "after_toast": after_toast,
                     "error_toast": error_toast,
                     "clear_all_autostart": clear_all_autostart,
+                    "verify": verify,
                     "post_save": post_save,
                     "rerender": rerender,
+                    "optimistic_update": optimistic_update,
                     "busy_text": busy_text,
                 },
             )
             return
 
-        optimistic = copy.deepcopy(self.store)
-        mutator(optimistic)
-        self.store = presets_core.clean_store(optimistic)
+        if optimistic_update:
+            optimistic = copy.deepcopy(self.store)
+            mutator(optimistic)
+            self.store = presets_core.clean_store(optimistic)
         self._mutating = True
-        if rerender:
+        if rerender and optimistic_update:
             self._render(self.content["presets"])
 
         def worker():
@@ -885,32 +897,49 @@ class PresetsPages(PageGroup):
                 with presets_core.runtime_lock():
                     fresh = presets_core.load_store()
                     before = copy.deepcopy(fresh)
+                    if verify is not None:
+                        verify(fresh)
                     action = mutator(fresh)
                     saved = presets_core.save_store(fresh)
                     if clear_all_autostart:
                         presets_core.save_autostart_snapshots({})
                     if post_save is not None:
                         post_save(saved)
+                    snapshots = presets_core.load_autostart_snapshots()
+            except presets_core.StaleLayoutError as exc:
+                return {"ok": False, "stale": True, "error": str(exc)}
             except (OSError, ValueError, RuntimeError) as exc:
                 return {"ok": False, "error": str(exc)}
             apply_err = ""
             if action:
                 apply_err = self._run_desktop_action(saved, action)
             live = presets_core.read_live_state()
-            return {"ok": True, "before": before, "store": saved, "live": live, "apply_error": apply_err}
+            return {
+                "ok": True,
+                "before": before,
+                "store": saved,
+                "live": live,
+                "snapshots": snapshots,
+                "apply_error": apply_err,
+            }
 
         def done(result):
             self._mutating = False
             if not isinstance(result, dict) or not result.get("ok"):
                 self._pending_commit = None
                 err = (result.get("error") if isinstance(result, dict) else "") or _("unknown error")
-                fmt = error_toast or _("Could not save presets: {0}")
-                self.app.toast(fmt.format(err))
+                if isinstance(result, dict) and result.get("stale"):
+                    self.app.toast(err)
+                else:
+                    fmt = error_toast or _("Could not save presets: {0}")
+                    self.app.toast(fmt.format(err))
                 self.refresh("presets")
                 return
             self.undo.record(result["before"], label_text)
             self.store = result["store"]
             self.live = result["live"]
+            if "snapshots" in result:
+                self.snapshots = result["snapshots"]
             if result.get("apply_error") and self.live.get("ok"):
                 self.app.toast(_("Saved, but Hyprland reported: {0}").format(result["apply_error"]))
             elif after_toast:
@@ -1022,10 +1051,18 @@ class PresetsPages(PageGroup):
                     presets_core.save_capture(fresh, ws, cap_res)
                     saved = presets_core.save_store(fresh)
                     presets_core.approve_autostart(ws, False)
+                    snapshots = presets_core.load_autostart_snapshots()
             except (OSError, ValueError, RuntimeError) as exc:
                 return {"ok": False, "error": str(exc)}
             live = presets_core.read_live_state()
-            return {"ok": True, "before": before, "store": saved, "live": live, "count": cap_res.get("count", 0)}
+            return {
+                "ok": True,
+                "before": before,
+                "store": saved,
+                "live": live,
+                "snapshots": snapshots,
+                "count": cap_res.get("count", 0),
+            }
 
         def done(result):
             self._mutating = False
@@ -1038,6 +1075,8 @@ class PresetsPages(PageGroup):
             self.undo.record(result["before"], _("Save App Preset"))
             self.store = result["store"]
             self.live = result["live"]
+            if "snapshots" in result:
+                self.snapshots = result["snapshots"]
             count = result.get("count", 0)
             self.app.toast(
                 ngettext(
@@ -1055,15 +1094,16 @@ class PresetsPages(PageGroup):
         self._commit(_("Use App Preset"), lambda s: presets_core.use_app_preset(s, ws))
 
     def _on_remove_app(self, ws: int, index: int) -> None:
-        def post_save(saved):
-            auto_now = presets_core.autostart_on(saved, ws)
-            layout = presets_core.layout_for(saved, ws)
-            presets_core.approve_autostart(ws, auto_now, layout if auto_now else None)
-
+        was_approved = presets_core.autostart_approved(self.store, ws, self.snapshots)
         self._commit(
             _("Remove app from preset"),
             lambda s: presets_core.remove_app(s, ws, index),
-            post_save=post_save,
+            after_toast=(
+                _("App removed. Re-enable Autostart at login to approve the updated preset.")
+                if was_approved
+                else ""
+            ),
+            post_save=lambda _s: presets_core.approve_autostart(ws, False),
         )
 
     def _on_remove_app_preset(self, ws: int) -> None:
@@ -1083,24 +1123,58 @@ class PresetsPages(PageGroup):
             destructive=True,
         )
 
-    def _on_toggle_autostart(self, ws: int, enabled: bool) -> None:
+    def _on_toggle_autostart(
+        self,
+        ws: int,
+        enabled: bool,
+        expected_snapshot: dict | None = None,
+    ) -> None:
         if self._rebuilding:
             return
+        stale_msg = _("Saved apps for Workspace {0} changed. Review them again before enabling autostart.").format(ws)
+        if enabled:
+            expected = (
+                presets_core.snapshot_of(expected_snapshot)
+                if expected_snapshot is not None
+                else presets_core.snapshot_of(presets_core.layout_for(self.store, ws))
+            )
+            if expected is None or expected.get("saveApps") is False or not expected.get("apps"):
+                self.app.toast(stale_msg)
+                self.refresh("presets")
+                return
+        else:
+            expected = None
+
+        def verify(fresh):
+            if enabled:
+                try:
+                    presets_core.verify_autostart_snapshot(fresh, ws, expected)
+                except presets_core.StaleLayoutError as exc:
+                    raise presets_core.StaleLayoutError(stale_msg) from exc
 
         def mutate(s):
             presets_core.set_autostart(s, ws, enabled)
             return None
 
         def post_save(saved):
-            auto_now = presets_core.autostart_on(saved, ws)
-            layout = presets_core.layout_for(saved, ws)
-            presets_core.approve_autostart(ws, auto_now, layout if auto_now else None)
+            if enabled:
+                try:
+                    verified = presets_core.verify_autostart_snapshot(saved, ws, expected)
+                except presets_core.StaleLayoutError as exc:
+                    raise presets_core.StaleLayoutError(stale_msg) from exc
+                if not presets_core.autostart_on(saved, ws):
+                    raise presets_core.StaleLayoutError(stale_msg)
+                presets_core.approve_autostart(ws, True, verified)
+            else:
+                presets_core.approve_autostart(ws, False)
 
         self._commit(
             _("Toggle autostart"),
             mutate,
+            verify=verify,
             error_toast=_("Could not update autostart: {0}"),
             post_save=post_save,
+            optimistic_update=not enabled,
         )
 
     def _on_restore_app_preset(self, ws: int, conflict_action: str | None = None) -> None:
@@ -1231,7 +1305,7 @@ class PresetsPages(PageGroup):
                     saved = presets_core.save_store(reconciled)
                 presets_core.apply_all(saved)
                 live = presets_core.read_live_state()
-                return {"ok": True, "store": saved, "live": live}
+                return {"ok": True, "store": saved, "live": live, "snapshots": snapshots}
             except (OSError, ValueError, RuntimeError) as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -1240,6 +1314,8 @@ class PresetsPages(PageGroup):
             if isinstance(result, dict) and result.get("ok"):
                 self.store = result["store"]
                 self.live = result["live"]
+                if "snapshots" in result:
+                    self.snapshots = result["snapshots"]
                 self.app.toast(_("Undid last change."))
             else:
                 self._pending_commit = None

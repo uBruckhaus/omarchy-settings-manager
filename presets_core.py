@@ -714,6 +714,36 @@ def save_autostart_snapshots(snapshots: dict[str, dict]) -> None:
     )
 
 
+class StaleLayoutError(RuntimeError):
+    """Raised when a workspace App Preset changed on disk before approval."""
+
+
+def autostart_approved(store: dict, ws: int, snapshots: dict[str, dict] | None = None) -> bool:
+    """Return True only when ``ws`` has ``autostart=True`` and matches an approved snapshot."""
+    if not autostart_on(store, ws):
+        return False
+    snap = snapshot_of(layout_for(store, ws))
+    if snap is None:
+        return False
+    approved = load_autostart_snapshots() if snapshots is None else snapshots
+    return approved.get(str(ws)) == snap
+
+
+def verify_autostart_snapshot(store: dict, ws: int, expected_snapshot: dict | None) -> dict:
+    """Verify that ``store``'s layout for ``ws`` still matches ``expected_snapshot``.
+
+    Fails closed (raises ``StaleLayoutError``) if the layout is missing, has no
+    displayed saved apps, or differs from the snapshot the user reviewed.
+    """
+    expected = snapshot_of(expected_snapshot)
+    if expected is None or expected.get("saveApps") is False or not expected.get("apps"):
+        raise StaleLayoutError("No saved apps to approve.")
+    current = snapshot_of(layout_for(store, ws))
+    if current is None or current != expected:
+        raise StaleLayoutError("Saved apps changed before approval.")
+    return expected
+
+
 def approve_autostart(ws: int, enabled: bool, confirmed_layout: dict | None = None) -> bool:
     """Record or revoke the owner-only approved autostart snapshot for ``ws``."""
     if not valid_ws(ws):
@@ -1099,14 +1129,13 @@ def remove_app(store: dict, ws: int, index: int) -> None:
     if not (0 <= index < len(apps)):
         return
     removed = apps.pop(index)
-    updated = dict(layout, apps=apps)
+    # Any edit to the saved app list clears autostart until explicitly re-approved.
+    updated = dict(layout, apps=apps, autostart=False)
     if isinstance(layout.get("windows"), list):
         updated["windows"] = [w for w in layout["windows"] if not _app_matches_window(w, removed)]
         updated["count"] = len(updated["windows"])
     else:
         updated["count"] = len(apps)
-    if updated["count"] == 0 and not apps:
-        updated["autostart"] = False
     _map(store, "workspaceLayouts")[str(ws)] = updated
 
 
@@ -1142,7 +1171,7 @@ def set_autostart(store: dict, ws: int, enabled: bool) -> bool:
     return bool(enabled)
 
 
-def list_app_presets(store: dict) -> list[dict]:
+def list_app_presets(store: dict, snapshots: dict[str, dict] | None = None) -> list[dict]:
     """Summary of all saved App Presets across workspaces 1..10."""
     out: list[dict] = []
     for ws in SHOWN_WORKSPACES:
@@ -1152,7 +1181,7 @@ def list_app_presets(store: dict) -> list[dict]:
         out.append({
             "workspace": ws,
             "active": is_manual(store, ws),
-            "autostart": autostart_on(store, ws),
+            "autostart": autostart_on(store, ws) if snapshots is None else autostart_approved(store, ws, snapshots),
             "apps": saved_apps(store, ws),
             "windows": saved_windows(store, ws),
             "count": len(saved_windows(store, ws)) or len(saved_apps(store, ws)),
