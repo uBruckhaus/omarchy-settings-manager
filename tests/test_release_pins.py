@@ -50,8 +50,8 @@ class ReleasePinsTest(unittest.TestCase):
                                   "58c764fbf041f4daf80798199e0f0ec3bf613019658a74b8af7d05425e5823de", 15727096),
             "maprisma/theme": ("v0.8.3", "Maprisma-Theme-0.8.3-x86_64.AppImage",
                                "38676d5e4c909621284d408d2459c54ae8caeb04083fcc7fbc497496840afccb", 27392504),
-            "maprisma/playground": ("v0.4.3", "Maprisma-Playground-0.4.3-x86_64.AppImage",
-                                    "f4f4a8ba08fac9bb0faa3f48dc8f6f2f24822d1f94d810eca5b0450e96d56a56", 26442232),
+            "maprisma/playground": ("v0.4.4", "Maprisma-Playground-0.4.4-x86_64.AppImage",
+                                    "15bfd6198499f7546a0398f54860443f6618f3236acbf0abd6400a9743816cd5", 26450424),
         }
         self.assertEqual(set(rp.RELEASE_PINS), set(reviewed))
         for repo, (tag, name, sha, size) in reviewed.items():
