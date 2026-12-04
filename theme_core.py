@@ -3,7 +3,7 @@
 Standard library only, no GTK. Themes are read the way Omarchy 4.5 lists them
 (`omarchy-theme-list`): the folders in ~/.config/omarchy/themes (a user copy wins) and in
 $OMARCHY_PATH/themes (read only, never written). Applying runs `omarchy-theme-set <slug>` (without
-its background step) and `omarchy-theme-bg-set` with a checked private copy of the wallpaper through
+its background step and its background thumbnail pass) and `omarchy-theme-bg-set` with a checked private copy of the wallpaper through
 `plugins_core.run`, only on the user's click (see apply_theme). Theme Manager's favourites, hidden themes and
 preview settings are read (never written) when it has them.
 
@@ -37,6 +37,16 @@ THEME_BACKGROUND_STATE = Path.home() / ".local/state/omarchy/theme-backgrounds"
 # Checked copies of the wallpapers Apply hands to the shell (0700 folders, 0600 files): the desktop
 # shows such a copy, never the theme's file itself. The one in use and the newest are kept.
 WALLPAPER_SNAPSHOTS = Path.home() / ".local/state/omarchy/settings-manager/wallpapers"
+# omarchy-theme-set ends every switch by warming its background picker's thumbnails:
+# omarchy-theme-bg-cache → omarchy-menu-images --cache-only, which runs vipsthumbnail /
+# ffmpegthumbnailer on every file in the new theme's backgrounds folders (picked or not, unchecked).
+# Apply puts do-nothing stand-ins for exactly these two commands first on the PATH omarchy-theme-set
+# and everything it starts get (0700 folder, 0700 files, rewritten on each Apply), so that pass
+# decodes nothing. Omarchy's own background picker still builds its thumbnails when you open it.
+APPLY_BIN = Path.home() / ".local/state/omarchy/settings-manager/apply-bin"
+NO_THUMBNAIL_COMMANDS = ("omarchy-theme-bg-cache", "omarchy-menu-images")
+NO_THUMBNAIL_SCRIPT = (b"#!/bin/sh\n# Settings Manager: a theme applied from its Theme page skips Omarchy's\n"
+                       b"# background thumbnail pass (only the checked wallpaper copy reaches the desktop).\nexit 0\n")
 THEME_MANAGER_DIR = Path.home() / ".config/omarchy/theme-manager"
 THEME_MANAGER_ID = "ubruckhaus.theme-manager"
 
@@ -986,6 +996,42 @@ def _write_theme_background_state(theme: str, value: bytes | None) -> None:
             pass
 
 
+def _no_thumbnail_path() -> str | None:
+    """APPLY_BIN with fresh do-nothing NO_THUMBNAIL_COMMANDS in it (each written to a new 0700 file,
+    never through a link, then renamed over the old one), or None when that fails. The folder is
+    kept: omarchy-theme-set leaves its retints, the thumbnail pass among them, running after it
+    returns, and they must still find the stand-ins then."""
+    try:
+        dfd = core.private_dir_fd(APPLY_BIN)
+    except OSError:
+        return None
+    try:
+        os.fchmod(dfd, 0o700)
+        for name in NO_THUMBNAIL_COMMANDS:
+            tmp = f".{name}.{os.urandom(6).hex()}.tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o700, dir_fd=dfd)
+            try:
+                try:
+                    if os.write(fd, NO_THUMBNAIL_SCRIPT) != len(NO_THUMBNAIL_SCRIPT):
+                        raise OSError("short write")
+                    os.fchmod(fd, 0o700)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+                os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            except OSError:
+                try:
+                    os.unlink(tmp, dir_fd=dfd)
+                except OSError:
+                    pass
+                raise
+    except OSError:
+        return None
+    finally:
+        os.close(dfd)
+    return str(APPLY_BIN)
+
+
 def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
     """Apply a theme with a checked wallpaper (only on click). Called directly, not through the
     `omarchy` dispatcher: it routes by the longest matching command name, so `omarchy theme set
@@ -1000,6 +1046,11 @@ def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
     3. `omarchy-theme-set <slug>` runs with OMARCHY_THEME_SKIP_BACKGROUND=1: it chooses no
        background (neither the remembered one nor the theme's first), takes no transition copy and
        leaves the link alone; the shell gets only the colours.
+       It also runs with APPLY_BIN first on its PATH (_no_thumbnail_path): its closing thumbnail
+       pass (omarchy-theme-bg-cache → omarchy-menu-images --cache-only, which would decode every
+       file in the theme's backgrounds folders, picked or not) finds do-nothing stand-ins there,
+       so no unchecked picture is decoded either. Without them Apply is refused before anything
+       changes.
     4. `omarchy-theme-bg-set <snapshot>` shows the checked copy.
     omarchy-theme-set remembers the previous theme's wallpaper from the link; since the link now
     names the snapshot, that entry is put back to the picture the theme really showed."""
@@ -1011,6 +1062,9 @@ def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
         return {"ok": False, "error": "omarchy-theme-set: not found"}
     if not can_set_wallpaper():
         return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
+    quiet_bin = _no_thumbnail_path()
+    if quiet_bin is None:
+        return {"ok": False, "error": "could not prepare the theme switch without thumbnails"}
     if wallpaper is not None:
         snapshot, error = _checked_wallpaper(slug, wallpaper)
     else:
@@ -1034,7 +1088,8 @@ def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
         return {"ok": False, "error": "could not point the background at the checked wallpaper"}
 
     result = core.run(["omarchy-theme-set", slug], timeout=APPLY_TIMEOUT, max_bytes=256 * 1024,
-                      env={"OMARCHY_THEME_SKIP_BACKGROUND": "1"})
+                      env={"OMARCHY_THEME_SKIP_BACKGROUND": "1",
+                           "PATH": quiet_bin + os.pathsep + (os.environ.get("PATH") or os.defpath)})
     if previous and read_bytes(THEME_BACKGROUND_STATE / previous, 4096) == (_real(Path(snapshot)) + "\n").encode():
         _write_theme_background_state(previous, remembered)
     if not result.ok:

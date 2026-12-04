@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import struct
+import subprocess
 import zlib
 import sys
 import tempfile
@@ -47,6 +48,7 @@ class ThemeTestCase(unittest.TestCase):
         self.plugins = base / "config/omarchy/plugins"
         self.remembered = base / "state/omarchy/theme-backgrounds"
         self.snapshots = base / "state/omarchy/settings-manager/wallpapers"
+        self.apply_bin = base / "state/omarchy/settings-manager/apply-bin"
         for d in (self.user, self.system, self.backgrounds, self.state, self.tm, self.plugins, self.remembered):
             d.mkdir(parents=True)
         self.patches = [
@@ -57,6 +59,7 @@ class ThemeTestCase(unittest.TestCase):
             mock.patch.object(tc, "THEME_MANAGER_DIR", self.tm),
             mock.patch.object(tc, "THEME_BACKGROUND_STATE", self.remembered),
             mock.patch.object(tc, "WALLPAPER_SNAPSHOTS", self.snapshots),
+            mock.patch.object(tc, "APPLY_BIN", self.apply_bin),
             mock.patch.object(core, "PLUGINS_DIR", self.plugins),
         ]
         for p in self.patches:
@@ -588,7 +591,11 @@ class DecodeThumbnailTests(unittest.TestCase):
 
 
 class ApplyTests(ThemeTestCase):
-    SKIP = {"OMARCHY_THEME_SKIP_BACKGROUND": "1"}
+    @property
+    def SKIP(self):
+        """omarchy-theme-set's env: no background step, and our stand-ins first on its PATH."""
+        return {"OMARCHY_THEME_SKIP_BACKGROUND": "1",
+                "PATH": str(self.apply_bin) + os.pathsep + (os.environ.get("PATH") or os.defpath)}
 
     def calls(self):
         return [c.args[0] for c in self.run.call_args_list]
@@ -613,6 +620,72 @@ class ApplyTests(ThemeTestCase):
         self.assertEqual(snap.name, "1-a.png")
         self.assertEqual(snap.read_bytes(), (folder / "backgrounds/1-a.png").read_bytes())
         self.assertEqual(len(self.calls()), 2)
+
+    def test_apply_skips_omarchys_background_thumbnail_pass(self):
+        # omarchy-theme-set ends with omarchy-theme-bg-cache → omarchy-menu-images --cache-only,
+        # which would decode every file of the theme's backgrounds; on its PATH both are no-ops.
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png"))
+        self.assertTrue(tc.apply_theme("nord")["ok"])
+        env = self.run.call_args_list[0].kwargs["env"]
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], str(self.apply_bin))
+        self.assertEqual(self.apply_bin.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(sorted(os.listdir(self.apply_bin)), sorted(tc.NO_THUMBNAIL_COMMANDS))
+        for name in ("omarchy-theme-bg-cache", "omarchy-menu-images"):
+            stand_in = self.apply_bin / name
+            found = next(os.path.join(d, name) for d in env["PATH"].split(os.pathsep)
+                         if os.access(os.path.join(d, name), os.X_OK))
+            self.assertEqual(found, str(stand_in))                     # what a PATH lookup finds first
+            self.assertFalse(stand_in.is_symlink())
+            self.assertEqual(stand_in.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(stand_in.read_bytes(), tc.NO_THUMBNAIL_SCRIPT)
+        # Run the way omarchy-theme-set runs it: the stand-in does nothing, the real one never starts.
+        marker = self.base / "thumbnails-made"
+        fake = self.base / "real-bin"
+        fake.mkdir()
+        for name in tc.NO_THUMBNAIL_COMMANDS:
+            (fake / name).write_text(f"#!/bin/sh\necho {name} >> '{marker}'\n")
+            (fake / name).chmod(0o755)
+        path = str(self.apply_bin) + os.pathsep + str(fake) + os.pathsep + os.defpath
+        script = ("omarchy-theme-bg-cache </dev/null >/dev/null 2>&1 &\nwait\n"
+                  "omarchy-menu-images --cache-only \"$1\"\n")
+        done = subprocess.run(["bash", "-c", script, "_", str(self.system / "nord/backgrounds")],
+                              env={"PATH": path, "HOME": str(self.base)}, capture_output=True, timeout=10)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        self.assertFalse(marker.exists())
+
+    def test_apply_rewrites_changed_stand_ins(self):
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        self.assertTrue(tc.apply_theme("nord")["ok"])
+        target = self.base / "elsewhere"
+        target.write_text("#!/bin/sh\nvipsthumbnail \"$@\"\n")
+        (self.apply_bin / "omarchy-menu-images").write_text("#!/bin/sh\nexec /usr/bin/omarchy-menu-images \"$@\"\n")
+        (self.apply_bin / "omarchy-theme-bg-cache").unlink()
+        (self.apply_bin / "omarchy-theme-bg-cache").symlink_to(target)
+        self.assertTrue(tc.apply_theme("nord")["ok"])
+        for name in tc.NO_THUMBNAIL_COMMANDS:
+            self.assertFalse((self.apply_bin / name).is_symlink())
+            self.assertEqual((self.apply_bin / name).read_bytes(), tc.NO_THUMBNAIL_SCRIPT)
+        self.assertEqual(target.read_text(), "#!/bin/sh\nvipsthumbnail \"$@\"\n")      # not written through
+        self.assertEqual(sorted(os.listdir(self.apply_bin)), sorted(tc.NO_THUMBNAIL_COMMANDS))   # no temp files
+
+    def test_apply_refuses_when_the_stand_ins_cannot_be_prepared(self):
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        shown = self.base / "shown.png"
+        shown.write_bytes(make_png())
+        (self.state / "background").symlink_to(shown)
+        elsewhere = self.base / "not-ours"
+        elsewhere.mkdir()
+        self.apply_bin.parent.mkdir(parents=True)
+        self.apply_bin.symlink_to(elsewhere)                       # a link: not our private folder
+        error = {"ok": False, "error": "could not prepare the theme switch without thumbnails"}
+        self.assertEqual(tc.apply_theme("nord"), error)
+        self.apply_bin.unlink()
+        self.apply_bin.mkdir(mode=0o700)
+        self.apply_bin.chmod(0o777)                                # writable by others
+        self.assertEqual(tc.apply_theme("nord"), error)
+        self.run.assert_not_called()
+        self.assertEqual(os.listdir(elsewhere), [])
+        self.assertEqual(os.readlink(self.state / "background"), str(shown))
 
     def test_apply_theme_named_like_a_set_hook(self):
         # `omarchy theme set gnome` would route to omarchy-theme-set-gnome; the direct call can't.
