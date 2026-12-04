@@ -287,7 +287,8 @@ are checked again inside the script. Nothing runs as root in the background.
   changed; links and unreadable JSON are refused) and `omarchy toggle idle`, and Applications uses `xdg-mime` and
   `~/.config/autostart`.
 - **Notifications, AI, Voice**: the shell's `notifications` IPC, `omarchy-toggle-crash-capture`,
-  `omarchy-crash-mute`, `omarchy-reminder`, `omarchy-dictation`, `superwhisper` and `voxtype`; the only
+  `omarchy-crash-mute`, `omarchy-reminder`, `omarchy-dictation`, `superwhisper`, `voxtype`, and
+  read-only `systemctl --user is-active` to check whether a dictation service is running; the only
   file written is `~/.config/maprisma-ai/settings.json` (two keys). The admin password is needed only
   for installing or removing a dictation backend, and only in the visible terminal Omarchy's own
   installer opens (`omarchy-launch-floating-terminal-with-presentation omarchy-install-dictation-…`).
