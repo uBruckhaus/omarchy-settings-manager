@@ -872,6 +872,8 @@ def managed_state_lock(timeout: float | None = None):
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
             raise OSError(f"Refusing unsafe lock file: {lock_path}")
+        if st.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
