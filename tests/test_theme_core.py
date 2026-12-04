@@ -45,7 +45,9 @@ class ThemeTestCase(unittest.TestCase):
         self.state = base / "state/omarchy/current"
         self.tm = base / "config/omarchy/theme-manager"
         self.plugins = base / "config/omarchy/plugins"
-        for d in (self.user, self.system, self.backgrounds, self.state, self.tm, self.plugins):
+        self.remembered = base / "state/omarchy/theme-backgrounds"
+        self.snapshots = base / "state/omarchy/settings-manager/wallpapers"
+        for d in (self.user, self.system, self.backgrounds, self.state, self.tm, self.plugins, self.remembered):
             d.mkdir(parents=True)
         self.patches = [
             mock.patch.object(tc, "USER_THEMES", self.user),
@@ -53,6 +55,8 @@ class ThemeTestCase(unittest.TestCase):
             mock.patch.object(tc, "USER_BACKGROUNDS", self.backgrounds),
             mock.patch.object(tc, "STATE_CURRENT", self.state),
             mock.patch.object(tc, "THEME_MANAGER_DIR", self.tm),
+            mock.patch.object(tc, "THEME_BACKGROUND_STATE", self.remembered),
+            mock.patch.object(tc, "WALLPAPER_SNAPSHOTS", self.snapshots),
             mock.patch.object(core, "PLUGINS_DIR", self.plugins),
         ]
         for p in self.patches:
@@ -584,26 +588,46 @@ class DecodeThumbnailTests(unittest.TestCase):
 
 
 class ApplyTests(ThemeTestCase):
-    def test_apply_runs_omarchy_theme_set(self):
-        self.make_theme(self.system, "nord")
+    SKIP = {"OMARCHY_THEME_SKIP_BACKGROUND": "1"}
+
+    def calls(self):
+        return [c.args[0] for c in self.run.call_args_list]
+
+    def snapshot_of(self, argv) -> Path:
+        """The bg-set argument: a 0600 file in a fresh 0700 folder of our snapshot folder."""
+        self.assertEqual(argv[0], "omarchy-theme-bg-set")
+        path = Path(argv[1])
+        self.assertEqual(path.parent.parent, self.snapshots)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.snapshots.stat().st_mode & 0o777, 0o700)
+        return path
+
+    def test_apply_runs_theme_set_without_background_step_then_bg_set_with_a_snapshot(self):
+        folder = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
         self.assertEqual(tc.apply_theme("nord"), {"ok": True, "error": ""})
-        self.run.assert_called_once_with(["omarchy-theme-set", "nord"], timeout=tc.APPLY_TIMEOUT,
-                                         max_bytes=256 * 1024)
+        first = self.run.call_args_list[0]
+        self.assertEqual(first.args[0], ["omarchy-theme-set", "nord"])
+        self.assertEqual(first.kwargs, {"timeout": tc.APPLY_TIMEOUT, "max_bytes": 256 * 1024, "env": self.SKIP})
+        snap = self.snapshot_of(self.calls()[1])
+        self.assertEqual(snap.name, "1-a.png")
+        self.assertEqual(snap.read_bytes(), (folder / "backgrounds/1-a.png").read_bytes())
+        self.assertEqual(len(self.calls()), 2)
 
     def test_apply_theme_named_like_a_set_hook(self):
         # `omarchy theme set gnome` would route to omarchy-theme-set-gnome; the direct call can't.
-        self.make_theme(self.user, "gnome")
+        self.make_theme(self.user, "gnome", backgrounds=("1-a.png",))
         self.assertTrue(tc.apply_theme("gnome")["ok"])
-        self.assertEqual(self.run.call_args.args[0], ["omarchy-theme-set", "gnome"])
+        self.assertEqual(self.calls()[0], ["omarchy-theme-set", "gnome"])
 
     def test_apply_refuses_bad_or_unknown_names_without_running(self):
-        self.make_theme(self.system, "nord")
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
         for slug in ("--help", "../nord", "Nord", "nord; reboot", "", "ghost"):
             self.assertFalse(tc.apply_theme(slug)["ok"], slug)
         self.run.assert_not_called()
 
     def test_apply_reports_failure_and_timeout(self):
-        self.make_theme(self.system, "nord")
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
         self.run.return_value = core.Result(1, "", "Theme 'nord' does not exist\n\x1b[31mmore")
         self.assertEqual(tc.apply_theme("nord"), {"ok": False, "error": "Theme 'nord' does not exist"})
         self.run.return_value = core.Result(None, "", "")
@@ -612,22 +636,98 @@ class ApplyTests(ThemeTestCase):
         self.assertEqual(tc.apply_theme("nord")["error"], "(timed out)")
 
     def test_apply_without_omarchy(self):
-        self.make_theme(self.system, "nord")
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
         with mock.patch.object(tc.shutil, "which", return_value=None):
             self.assertFalse(tc.can_apply())
             self.assertFalse(tc.can_set_wallpaper())
             self.assertFalse(tc.list_themes()["can_apply"])
             self.assertEqual(tc.apply_theme("nord"), {"ok": False, "error": "omarchy-theme-set: not found"})
+        # Apply always ends with omarchy-theme-bg-set, so it needs that too.
+        with mock.patch.object(tc.shutil, "which", side_effect=lambda n: None if n == "omarchy-theme-bg-set" else "/usr/bin/x"):
+            self.assertFalse(tc.can_apply())
+            self.assertEqual(tc.apply_theme("nord"), {"ok": False, "error": "omarchy-theme-bg-set: not found"})
         self.run.assert_not_called()
 
     def test_apply_with_wallpaper_runs_theme_set_then_bg_set(self):
         folder = self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png"))
+        (folder / "backgrounds/2-b.png").write_bytes(make_png(width=7, height=5))
         wall_b = str(folder / "backgrounds/2-b.png")
         self.assertEqual(tc.apply_theme("nord", wall_b), {"ok": True, "error": ""})
-        self.assertEqual(
-            [c.args[0] for c in self.run.call_args_list],
-            [["omarchy-theme-set", "nord"], ["omarchy-theme-bg-set", wall_b]],
-        )
+        self.assertEqual(self.calls()[0], ["omarchy-theme-set", "nord"])
+        snap = self.snapshot_of(self.calls()[1])
+        self.assertEqual((snap.name, snap.read_bytes()), ("2-b.png", make_png(width=7, height=5)))
+
+    def test_apply_points_the_background_link_at_the_snapshot_before_theme_set(self):
+        self.make_theme(self.system, "old", backgrounds=("1-x.png",))
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        (self.state / "theme.name").write_text("old\n")
+        staged = self.state / "theme/backgrounds"
+        staged.mkdir(parents=True)
+        (staged / "1-x.png").write_bytes(make_png())
+        (self.state / "background").symlink_to(staged / "1-x.png")
+        (self.remembered / "old").write_text("/somewhere/else.png\n")
+        seen = {}
+
+        def theme_set(argv, **kwargs):
+            if argv[0] == "omarchy-theme-set":
+                # What the link names while the theme is swapped: the checked snapshot.
+                seen["link"] = os.readlink(self.state / "background")
+                seen["env"] = kwargs.get("env")
+                # omarchy-theme-set remembers the old theme's wallpaper from the link...
+                (self.remembered / "old").write_text(os.path.realpath(self.state / "background") + "\n")
+                # ...and swaps the theme folder (a picture of the new theme under the old name).
+                (staged / "1-x.png").write_bytes(b"not checked")
+            return core.Result(0, "", "")
+
+        self.run.side_effect = theme_set
+        self.assertTrue(tc.apply_theme("nord")["ok"])
+        snap = self.snapshot_of(self.calls()[1])
+        self.assertEqual(seen, {"link": str(snap), "env": self.SKIP})
+        self.assertEqual(os.readlink(self.state / "background"), str(snap))
+        # The old theme keeps the picture it really showed, as Omarchy would have remembered it.
+        self.assertEqual((self.remembered / "old").read_text(), os.path.realpath(staged / "1-x.png") + "\n")
+
+    def test_failed_theme_set_puts_the_old_link_back_only_to_the_same_file(self):
+        self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        shown = self.base / "shown.png"
+        shown.write_bytes(make_png())
+        (self.state / "background").symlink_to(shown)
+        self.run.return_value = core.Result(1, "", "boom")
+        self.assertEqual(tc.apply_theme("nord"), {"ok": False, "error": "boom"})
+        self.assertEqual(os.readlink(self.state / "background"), str(shown))
+        self.assertEqual(self.calls(), [["omarchy-theme-set", "nord"]])
+
+        def replace_shown(argv, **_kwargs):
+            shown.unlink()
+            shown.write_bytes(b"another picture")        # same name, another file
+            return core.Result(1, "", "boom")
+
+        self.run.side_effect = replace_shown
+        self.assertFalse(tc.apply_theme("nord")["ok"])
+        self.assertEqual(Path(os.readlink(self.state / "background")).parent.parent, self.snapshots)
+
+    def test_apply_without_a_pick_uses_the_remembered_then_the_first_checked_wallpaper(self):
+        folder = self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png", "3-c.png"))
+        (self.remembered / "nord").write_text(str(self.snapshots / "0123456789abcdef/2-b.png") + "\n")
+        self.assertTrue(tc.apply_theme("nord")["ok"])
+        self.assertEqual(self.snapshot_of(self.calls()[1]).name, "2-b.png")
+        # None remembered and the first one fails the checks: the next one that passes.
+        self.run.reset_mock()
+        (self.remembered / "nord").unlink()
+        (folder / "backgrounds/1-a.png").write_bytes(make_png(width=17000, height=2))
+        self.assertTrue(tc.apply_theme("nord")["ok"])
+        self.assertEqual(self.snapshot_of(self.calls()[1]).name, "2-b.png")
+
+    def test_apply_refuses_a_theme_without_a_checkable_wallpaper(self):
+        folder = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        (folder / "backgrounds/1-a.png").write_bytes(PNG)                 # broken
+        (folder / "backgrounds/2-b.gif").write_bytes(b"GIF89a")           # not a still picture we check
+        self.make_theme(self.system, "bare")
+        for slug in ("nord", "bare"):
+            self.assertEqual(tc.apply_theme(slug),
+                             {"ok": False, "error": "the theme has no wallpaper that passes the image checks"})
+        self.run.assert_not_called()
+        self.assertFalse((self.state / "background").exists())
 
     def test_apply_with_wallpaper_refuses_hostile_or_other_theme_paths(self):
         nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
@@ -659,12 +759,31 @@ class ApplyTests(ThemeTestCase):
         self.run.assert_not_called()
         (self.state / "theme.name").write_text("nord\n")
         self.assertEqual(tc.set_wallpaper("nord", wall_b), {"ok": True, "error": ""})
-        self.run.assert_called_once_with(["omarchy-theme-bg-set", wall_b], timeout=30, max_bytes=64 * 1024)
+        self.assertEqual(self.run.call_count, 1)
+        self.assertEqual(self.run.call_args.kwargs, {"timeout": 30, "max_bytes": 64 * 1024})
+        self.assertEqual(self.snapshot_of(self.run.call_args.args[0]).read_bytes(), Path(wall_b).read_bytes())
         # Hostile path is refused.
         self.run.reset_mock()
         self.assertFalse(tc.set_wallpaper("nord", str(self.base / "nope.png"))["ok"])
         self.assertFalse(tc.set_wallpaper("nord", f"{wall_a}\n--bad")["ok"])
         self.run.assert_not_called()
+
+    def test_snapshots_are_pruned_but_the_shown_one_stays(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        (self.state / "theme.name").write_text("nord\n")
+        wall = str(nord / "backgrounds/1-a.png")
+        made = []
+        for _ in range(tc.KEEP_SNAPSHOTS + 4):
+            self.assertTrue(tc.set_wallpaper("nord", wall)["ok"])
+            made.append(self.snapshot_of(self.run.call_args.args[0]))
+            if len(made) == 1:
+                (self.state / "background").symlink_to(made[0])          # the shell linked the first one
+        left = {p.parent.name for p in self.snapshots.iterdir() for p in [p / "1-a.png"]}
+        self.assertIn(made[0].parent.name, left)
+        self.assertIn(made[-1].parent.name, left)
+        self.assertLessEqual(len(left), tc.KEEP_SNAPSHOTS + 2)
+        # A snapshot on the desktop counts as the theme's wallpaper of that name.
+        self.assertEqual(tc.current_background_name(), "1-a.png")
 
     def test_current_background_name_and_pinned_wallpaper(self):
         nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png"))
@@ -687,14 +806,10 @@ class ApplyTests(ThemeTestCase):
         stock = self.make_theme(self.system, "stock", backgrounds=("1-a.png", "2-b.png"))
         (self.user / "alias").symlink_to(stock)
         (self.state / "theme.name").write_text("stock\n")
-        # Wallpaper listed via the symlinked folder resolves to the canonical stock realpath.
         listed_wall = self.themes()["alias"]["wallpapers"][1]
-        expected_real = os.path.realpath(stock / "backgrounds/2-b.png")
         self.assertEqual(tc.apply_theme("alias", listed_wall), {"ok": True, "error": ""})
-        self.assertEqual(
-            [c.args[0] for c in self.run.call_args_list],
-            [["omarchy-theme-set", "alias"], ["omarchy-theme-bg-set", expected_real]],
-        )
+        self.assertEqual(self.calls()[0], ["omarchy-theme-set", "alias"])
+        self.assertEqual(self.snapshot_of(self.calls()[1]).name, "2-b.png")
         # Control characters in filenames are excluded from list_wallpapers and refused.
         self.run.reset_mock()
         (stock / "backgrounds/bad\rname.png").write_bytes(PNG)
@@ -703,22 +818,40 @@ class ApplyTests(ThemeTestCase):
         self.assertFalse(tc.apply_theme("stock", str(stock / "backgrounds/bad\rname.png"))["ok"])
         self.run.assert_not_called()
 
-    def test_apply_rechecks_wallpaper_after_theme_set(self):
+    def test_original_swapped_or_grown_during_apply_never_reaches_the_shell(self):
         nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
         wall = nord / "backgrounds/1-a.png"
+        checked = wall.read_bytes()
         outside = self.base / "evil.png"
         outside.write_bytes(PNG)
+        for change in ("relink", "grow"):
+            self.run.reset_mock()
 
-        def swap_during_apply(argv, **_kwargs):
-            if argv[0] == "omarchy-theme-set":
-                wall.unlink()
-                wall.symlink_to(outside)
-            return core.Result(0, "", "")
+            def during_theme_set(argv, **_kwargs):
+                if argv[0] == "omarchy-theme-set":
+                    wall.unlink()
+                    if change == "relink":
+                        wall.symlink_to(outside)
+                    else:
+                        wall.write_bytes(make_png(width=17000, height=2))
+                return core.Result(0, "", "")
 
-        self.run.side_effect = swap_during_apply
-        res = tc.apply_theme("nord", str(wall))
-        self.assertFalse(res["ok"])
-        self.assertEqual([c.args[0] for c in self.run.call_args_list], [["omarchy-theme-set", "nord"]])
+            self.run.side_effect = during_theme_set
+            self.assertTrue(tc.apply_theme("nord", str(wall))["ok"], change)
+            snap = self.snapshot_of(self.calls()[1])
+            self.assertEqual(snap.read_bytes(), checked, change)          # the bytes checked, not the new file
+            wall.unlink()
+            wall.write_bytes(checked)
+
+    def test_read_bytes_refuses_a_file_opened_outside_the_roots(self):
+        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
+        wall = nord / "backgrounds/1-a.png"
+        self.assertIsNotNone(tc.read_image(wall))
+        # A folder swapped for a link between the path check and the open leads elsewhere.
+        with mock.patch.object(tc, "_opened_path", return_value=str(self.base / "elsewhere.png")):
+            self.assertIsNone(tc.read_image(wall))
+        with mock.patch.object(tc, "_opened_path", return_value=""):
+            self.assertIsNone(tc.read_image(wall))
 
     def test_wallpaper_ok_uses_the_preview_checks(self):
         nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
@@ -816,20 +949,6 @@ class ApplyTests(ThemeTestCase):
         head, tail = good.split(scan, 1)
         self.assertIsNotNone(tc.safe_image(head + scan * tc.MAX_JPEG_SCANS + tail))
         self.assertIsNone(tc.safe_image(head + scan * (tc.MAX_JPEG_SCANS + 1) + tail))
-
-    def test_apply_rechecks_image_after_theme_set(self):
-        nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
-        wall = nord / "backgrounds/1-a.png"
-
-        def grow_during_apply(argv, **_kwargs):
-            if argv[0] == "omarchy-theme-set":
-                wall.write_bytes(make_png(width=17000, height=2))
-            return core.Result(0, "", "")
-
-        self.run.side_effect = grow_during_apply
-        res = tc.apply_theme("nord", str(wall))
-        self.assertEqual(res, {"ok": False, "error": "wallpaper is too large or not a supported image"})
-        self.assertEqual([c.args[0] for c in self.run.call_args_list], [["omarchy-theme-set", "nord"]])
 
     def test_pages_theme_set_current_updates_pinned_wallpaper(self):
         import pages_theme

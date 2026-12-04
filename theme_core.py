@@ -2,8 +2,9 @@
 
 Standard library only, no GTK. Themes are read the way Omarchy 4.5 lists them
 (`omarchy-theme-list`): the folders in ~/.config/omarchy/themes (a user copy wins) and in
-$OMARCHY_PATH/themes (read only, never written). Applying runs `omarchy theme set <slug>` through
-`plugins_core.run`, only on the user's click. Theme Manager's favourites, hidden themes and
+$OMARCHY_PATH/themes (read only, never written). Applying runs `omarchy-theme-set <slug>` (without
+its background step) and `omarchy-theme-bg-set` with a checked private copy of the wallpaper through
+`plugins_core.run`, only on the user's click (see apply_theme). Theme Manager's favourites, hidden themes and
 preview settings are read (never written) when it has them.
 
 Every name that goes into an argv matches SLUG_RE. Files are read with O_NOFOLLOW, O_NONBLOCK,
@@ -31,6 +32,11 @@ SYSTEM_THEMES = OMARCHY_PATH / "themes"
 USER_THEMES = Path.home() / ".config/omarchy/themes"
 USER_BACKGROUNDS = Path.home() / ".config/omarchy/backgrounds"
 STATE_CURRENT = Path.home() / ".local/state/omarchy/current"
+# Omarchy's remembered wallpaper per theme (omarchy-theme-set writes <theme> = path on each switch).
+THEME_BACKGROUND_STATE = Path.home() / ".local/state/omarchy/theme-backgrounds"
+# Checked copies of the wallpapers Apply hands to the shell (0700 folders, 0600 files): the desktop
+# shows such a copy, never the theme's file itself. The one in use and the newest are kept.
+WALLPAPER_SNAPSHOTS = Path.home() / ".local/state/omarchy/settings-manager/wallpapers"
 THEME_MANAGER_DIR = Path.home() / ".config/omarchy/theme-manager"
 THEME_MANAGER_ID = "ubruckhaus.theme-manager"
 
@@ -92,6 +98,14 @@ def _real(path: Path) -> str:
         return ""
 
 
+def _opened_path(fd: int) -> str:
+    """The real path of an open descriptor (Linux /proc), or '' when it can't be told."""
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return ""
+
+
 def trusted_roots() -> list[str]:
     roots = []
     for base in (USER_THEMES, SYSTEM_THEMES, USER_BACKGROUNDS):
@@ -125,6 +139,12 @@ def read_bytes(path: Path, max_bytes: int, roots: list[str] | None = None) -> by
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
             return None
+        # The file actually opened (a folder swapped for a link after the check above would lead
+        # elsewhere) must lie inside the roots too.
+        if roots is not None:
+            opened = _opened_path(fd)
+            if not opened or not inside_roots(Path(opened), roots):
+                return None
         chunks, total = [], 0
         while True:
             chunk = os.read(fd, min(1 << 20, max_bytes + 1 - total))
@@ -418,7 +438,8 @@ def wallpaper_ok(path: str | Path) -> bool:
     """A wallpaper Apply may hand to the shared shell (omarchy-theme-bg-set): the same checks a
     preview passes before it is decoded (read_image: regular file in the theme folders, byte cap;
     safe_image: JPEG/PNG/still WebP walked to the end, side and pixel caps), and, because the shell
-    gets the original file and not the cleaned bytes, at most MAX_WALLPAPER_EXTRA bytes of metadata
+    gets the original bytes (as a private snapshot, _snapshot) and not the cleaned ones, at most
+    MAX_WALLPAPER_EXTRA bytes of metadata
     (EXIF, XMP, ICC, APPn, text chunks, data after the end; zTXt/iTXt/iCCP at their inflated size)."""
     return safe_image(read_image(path), MAX_WALLPAPER_EXTRA) is not None
 
@@ -625,6 +646,9 @@ def current_background_name() -> str:
     except OSError:
         return ""
     roots = list(trusted_roots())
+    snapshots = _real(WALLPAPER_SNAPSHOTS)
+    if snapshots:
+        roots.append(snapshots)
     staged_theme = STATE_CURRENT / "theme"
     try:
         if stat.S_ISDIR(os.lstat(staged_theme).st_mode):
@@ -642,7 +666,9 @@ def current_background_name() -> str:
 
 
 def can_apply() -> bool:
-    return shutil.which("omarchy-theme-set") is not None
+    """Apply runs omarchy-theme-set without its background step and then omarchy-theme-bg-set with a
+    checked copy of the wallpaper, so it needs both."""
+    return shutil.which("omarchy-theme-set") is not None and shutil.which("omarchy-theme-bg-set") is not None
 
 
 def can_set_wallpaper() -> bool:
@@ -739,19 +765,142 @@ def _run_error(result: core.Result) -> str:
     return reason or f"exit {result.code}"
 
 
+SNAPSHOT_DIR_RE = re.compile(r"^[0-9a-f]{16}$")
+KEEP_SNAPSHOTS = 3        # newest snapshots kept besides the one on the desktop
+
+
+def _shown_snapshot() -> str:
+    """The snapshot folder the desktop's background link points into, or ''."""
+    root = _real(WALLPAPER_SNAPSHOTS)
+    shown = _real(STATE_CURRENT / "background")
+    if not root or not shown.startswith(root.rstrip("/") + "/"):
+        return ""
+    return shown[len(root.rstrip("/")) + 1:].split("/", 1)[0]
+
+
+def _prune_snapshots(dfd: int, keep: str) -> None:
+    """Remove our snapshot folders except `keep` (the wallpaper the desktop shows now) and the
+    newest few (the shell repoints the link only once its transition is done)."""
+    try:
+        names = [n for n in os.listdir(dfd)[:MAX_DIR_ENTRIES] if SNAPSHOT_DIR_RE.match(n)]
+    except OSError:
+        return
+
+    def age(name):
+        try:
+            return os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime_ns
+        except OSError:
+            return 0
+
+    for name in sorted(names, key=age, reverse=True)[KEEP_SNAPSHOTS:]:
+        if name == keep:
+            continue
+        try:
+            sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+        except OSError:
+            continue
+        try:
+            for inner in os.listdir(sub)[:16]:
+                try:
+                    os.unlink(inner, dir_fd=sub)
+                except OSError:
+                    pass
+        finally:
+            os.close(sub)
+        try:
+            os.rmdir(name, dir_fd=dfd)
+        except OSError:
+            pass
+
+
+def _write_snapshot(name: str, data: bytes) -> str:
+    """`data` in a fresh 0600 file `<WALLPAPER_SNAPSHOTS>/<random>/<name>` (0700 folders, O_EXCL,
+    never through a link, fsync); a new folder each time, so the shell never mistakes it for the
+    picture it shows. Older snapshots go, except the one on the desktop."""
+    dfd = core.private_dir_fd(WALLPAPER_SNAPSHOTS)
+    folder = ""
+    try:
+        os.fchmod(dfd, 0o700)
+        _prune_snapshots(dfd, _shown_snapshot())
+        for _attempt in range(20):
+            folder = os.urandom(8).hex()
+            try:
+                os.mkdir(folder, 0o700, dir_fd=dfd)
+                break
+            except FileExistsError:
+                folder = ""
+        if not folder:
+            raise OSError("no free snapshot name")
+        sub = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+        try:
+            fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=sub)
+            try:
+                view = memoryview(data)
+                while view:
+                    written = os.write(fd, view)
+                    if written <= 0:
+                        raise OSError("write failed")
+                    view = view[written:]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except BaseException:
+            try:
+                os.unlink(name, dir_fd=sub)
+            except OSError:
+                pass
+            os.close(sub)
+            os.rmdir(folder, dir_fd=dfd)
+            raise
+        os.close(sub)
+    finally:
+        os.close(dfd)
+    return str(WALLPAPER_SNAPSHOTS / folder / name)
+
+
+def _snapshot(target: str) -> tuple[str | None, str]:
+    """(snapshot path, "") for a resolved theme wallpaper, else (None, error). The file is read once
+    (read_image: no link followed, a regular file inside the theme folders, byte cap), exactly those
+    bytes are checked (safe_image with the metadata cap, as wallpaper_ok) and written to a private
+    snapshot. Only the snapshot ever reaches the shell; the original is not opened again, so a file
+    swapped, grown or relinked after the check can't get there."""
+    data = read_image(target)
+    if safe_image(data, MAX_WALLPAPER_EXTRA) is None:
+        return None, "wallpaper is too large or not a supported image"
+    try:
+        return _write_snapshot(os.path.basename(target), data), ""
+    except OSError:
+        return None, "could not keep a checked copy of the wallpaper"
+
+
 def _checked_wallpaper(slug: str, wallpaper: str) -> tuple[str | None, str]:
-    """(canonical path, "") for a wallpaper of the theme that passes wallpaper_ok, else (None, error).
-    Run right before omarchy-theme-bg-set, so the file checked is the file passed."""
+    """(snapshot path, "") for a wallpaper of the theme that passes the checks, else (None, error)."""
     target = _resolve_theme_wallpaper(slug, wallpaper)
     if target is None:
         return None, "wallpaper not found"
-    if not wallpaper_ok(target):
-        return None, "wallpaper is too large or not a supported image"
-    return target, ""
+    return _snapshot(target)
+
+
+def _default_wallpaper(slug: str) -> tuple[str | None, str]:
+    """A snapshot of the wallpaper the theme starts with when none was picked: the one Omarchy
+    remembers for it (by file name), else the first of its wallpapers that passes the checks."""
+    roots = trusted_roots()
+    readable = [folder for _scope, folder in theme_folders().get(slug, []) if inside_roots(folder, roots)]
+    walls = list_wallpapers(slug, readable, roots) if readable else []
+    data = read_bytes(THEME_BACKGROUND_STATE / slug, 4096)
+    remembered = os.path.basename(data.decode("utf-8", "replace").strip()) if data else ""
+    walls.sort(key=lambda w: os.path.basename(w) != remembered)
+    for wall in walls:
+        target = _resolve_theme_wallpaper(slug, wall)
+        if target is not None:
+            snapshot, _error = _snapshot(target)
+            if snapshot is not None:
+                return snapshot, ""
+    return None, "the theme has no wallpaper that passes the image checks"
 
 
 def set_wallpaper(slug: str, wallpaper: str) -> dict:
-    """`omarchy-theme-bg-set <path>` for a verified wallpaper of the active theme (only on click)."""
+    """`omarchy-theme-bg-set <snapshot>` for a checked wallpaper of the active theme (only on click)."""
     if not valid_slug(slug):
         return {"ok": False, "error": "invalid theme name"}
     if slug != current_slug():
@@ -767,34 +916,128 @@ def set_wallpaper(slug: str, wallpaper: str) -> dict:
     return {"ok": False, "error": _run_error(result)}
 
 
+def _file_id(path: Path) -> tuple | None:
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (info.st_dev, info.st_ino) if stat.S_ISREG(info.st_mode) else None
+
+
+def _point_background(target: str, expect: tuple | None = None) -> bool:
+    """Point Omarchy's background link (~/.local/state/omarchy/current/background) at `target`,
+    atomically (a new link renamed over it); with `expect`, only when the link would lead to that
+    very file (_file_id). The shell reads the link only when it (re)loads a picture."""
+    link = STATE_CURRENT / "background"
+    tmp = STATE_CURRENT / f".background.{os.urandom(6).hex()}.tmp"
+    try:
+        os.symlink(target, tmp)
+        if expect is None or _file_id(tmp) == expect:
+            os.replace(tmp, link)
+            return True
+    except OSError:
+        pass
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    return False
+
+
+def _theme_name_on_disk() -> str:
+    """theme.name as omarchy-theme-set reads it (any one path element), or ''."""
+    data = read_bytes(STATE_CURRENT / "theme.name", 256)
+    name = data.decode("utf-8", "replace").strip() if data else ""
+    if not name or "/" in name or name in (".", "..") or _has_control(name):
+        return ""
+    return name
+
+
+def _write_theme_background_state(theme: str, value: bytes | None) -> None:
+    """Put Omarchy's remembered wallpaper of `theme` back to `value` (None: no entry)."""
+    path = THEME_BACKGROUND_STATE / theme
+    if value is None:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    tmp = THEME_BACKGROUND_STATE / f".{theme}.{os.urandom(6).hex()}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    except OSError:
+        return
+    try:
+        os.write(fd, value)
+        os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
-    """`omarchy-theme-set <slug>` (and optional `omarchy-theme-bg-set <path>`, only on click).
-    Called directly: the `omarchy` dispatcher routes by the longest matching command name, so
-    `omarchy theme set gnome` would run omarchy-theme-set-gnome instead of applying a theme.
-    A wallpaper that fails the checks is refused before anything runs (the theme stays as it is)."""
+    """Apply a theme with a checked wallpaper (only on click). Called directly, not through the
+    `omarchy` dispatcher: it routes by the longest matching command name, so `omarchy theme set
+    gnome` would run omarchy-theme-set-gnome instead of applying a theme.
+
+    No picture reaches the shell unchecked during the switch:
+    1. The wallpaper (the one picked, else the theme's start wallpaper) is read once, checked and
+       copied to a private snapshot (_snapshot); one that fails is refused before anything changes.
+    2. Omarchy's background link is pointed at the snapshot, so whatever (re)reads it while the
+       theme folder is swapped (the shell's recovery of a vanished picture, the lock screen) gets
+       the checked copy, not a picture of the new theme.
+    3. `omarchy-theme-set <slug>` runs with OMARCHY_THEME_SKIP_BACKGROUND=1: it chooses no
+       background (neither the remembered one nor the theme's first), takes no transition copy and
+       leaves the link alone; the shell gets only the colours.
+    4. `omarchy-theme-bg-set <snapshot>` shows the checked copy.
+    omarchy-theme-set remembers the previous theme's wallpaper from the link; since the link now
+    names the snapshot, that entry is put back to the picture the theme really showed."""
     if not valid_slug(slug):
         return {"ok": False, "error": "invalid theme name"}
     if slug not in theme_folders():
         return {"ok": False, "error": "theme not found"}
-    if wallpaper is not None:
-        target, error = _checked_wallpaper(slug, wallpaper)
-        if target is None:
-            return {"ok": False, "error": error}
-        if not can_set_wallpaper():
-            return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
-    if not can_apply():
+    if shutil.which("omarchy-theme-set") is None:
         return {"ok": False, "error": "omarchy-theme-set: not found"}
-    result = core.run(["omarchy-theme-set", slug], timeout=APPLY_TIMEOUT, max_bytes=256 * 1024)
-    if not result.ok:
-        return {"ok": False, "error": _run_error(result)}
+    if not can_set_wallpaper():
+        return {"ok": False, "error": "omarchy-theme-bg-set: not found"}
     if wallpaper is not None:
-        # Re-verify after omarchy-theme-set finishes so no swapped/symlinked/grown file can slip in.
-        target, error = _checked_wallpaper(slug, wallpaper)
-        if target is None:
-            return {"ok": False, "error": error}
-        bg = core.run(["omarchy-theme-bg-set", target], timeout=30, max_bytes=64 * 1024)
-        if not bg.ok:
-            return {"ok": False, "error": _run_error(bg)}
+        snapshot, error = _checked_wallpaper(slug, wallpaper)
+    else:
+        snapshot, error = _default_wallpaper(slug)
+    if snapshot is None:
+        return {"ok": False, "error": error}
+
+    link = STATE_CURRENT / "background"
+    try:
+        old_link = os.readlink(link)
+    except OSError:
+        old_link = None
+    old_id = _file_id(link)
+    previous = _theme_name_on_disk()
+    remembered = None
+    if previous:
+        remembered = read_bytes(THEME_BACKGROUND_STATE / previous, 4096)
+        if old_id is not None and _real(link):
+            remembered = (_real(link) + "\n").encode()     # what omarchy-theme-set would remember
+    if not _point_background(snapshot):
+        return {"ok": False, "error": "could not point the background at the checked wallpaper"}
+
+    result = core.run(["omarchy-theme-set", slug], timeout=APPLY_TIMEOUT, max_bytes=256 * 1024,
+                      env={"OMARCHY_THEME_SKIP_BACKGROUND": "1"})
+    if previous and read_bytes(THEME_BACKGROUND_STATE / previous, 4096) == (_real(Path(snapshot)) + "\n").encode():
+        _write_theme_background_state(previous, remembered)
+    if not result.ok:
+        # Back to the picture shown before, but only while it is still that very file (a theme
+        # swapped in meanwhile may have put another picture under the same name).
+        if old_link is not None and old_id is not None and _real(link) == _real(Path(snapshot)):
+            _point_background(old_link, expect=old_id)
+        return {"ok": False, "error": _run_error(result)}
+    bg = core.run(["omarchy-theme-bg-set", snapshot], timeout=30, max_bytes=64 * 1024)
+    if not bg.ok:
+        return {"ok": False, "error": _run_error(bg)}
     return {"ok": True, "error": ""}
 
 

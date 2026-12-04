@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.6.7 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.6.8 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -34,7 +34,9 @@ icons), `~/.cache/omarchy-settings-manager/` (cached Iconify gallery packs, only
 Online gallery tab), `~/.config/hypr/settings-manager.lua` (only created if you save Hyprland
 overrides), `~/.config/hypr/settings-manager-shortcuts.lua` (only created if you add, rebind or
 disable shortcuts), `~/.local/state/omarchy/settings-manager/desktop-ids/` (links to launchers whose file
-names are not valid desktop IDs, only if a shortcut or Test needed one), `~/Pictures/Settings Manager/`
+names are not valid desktop IDs, only if a shortcut or Test needed one),
+`~/.local/state/omarchy/settings-manager/wallpapers/` (checked copies of the wallpapers you applied;
+the one on the desktop and the newest three are kept — switch the wallpaper before deleting it), `~/Pictures/Settings Manager/`
 (F12 screenshots, only if you took any), `~/.config/fontconfig/conf.d/60-settings-manager-rendering.conf`
 (only if you applied Text rendering) and the lines marked `# settings-manager` in
 `~/.config/omarchy/shell.toml` (only if you set a Shell text colour; **Reset** on the Appearance page
@@ -131,10 +133,17 @@ automatically when at least one other user plugin is installed besides Settings 
   grid under a big preview of the selected one: rest the pointer on a card, click it or use the arrow
   keys (else the theme in use is shown). The preview steps through the theme's wallpapers with ‹ ›
   (and once by itself after Theme Manager's delay, when animations are on) beside its name, dark/light
-  mode, colours and **Apply theme**; double-click or Enter applies too (`omarchy-theme-set <name>`, no
-  password). When scrolled to a specific wallpaper in the big preview, applying another theme sets that
-  wallpaper too (`omarchy-theme-bg-set <path>`, strictly from the theme's verified wallpaper files that pass the same image checks as the preview, with at most 2 MiB of metadata, compressed metadata counted unpacked; others are refused with a message), and
-  scrolling to a different wallpaper on the active theme enables **Apply** to switch just the wallpaper. Dark/Light/All narrows the grid; the theme in use is framed with a check. When Theme
+  mode, colours and **Apply theme**; double-click or Enter applies too (no password). Applying always
+  sets a checked wallpaper: the one scrolled to in the big preview, else the one Omarchy remembers for
+  the theme or its first one that passes. The picture comes strictly from the theme's own wallpaper
+  files and is read once, checked (the same image checks as the preview, at most 2 MiB of metadata,
+  compressed metadata counted unpacked) and copied to a private snapshot; only that copy goes to the
+  desktop, the original is never opened again (a theme without such a wallpaper, or a picture that
+  fails, is refused with a message before anything changes). Omarchy's background link is pointed at
+  the copy, then `omarchy-theme-set <name>` runs with `OMARCHY_THEME_SKIP_BACKGROUND=1` (so it loads
+  none of the theme's or the remembered pictures) and `omarchy-theme-bg-set <copy>` shows it. Scrolling
+  to a different wallpaper on the active theme enables **Apply** to switch just the wallpaper (the same
+  checked copy, `omarchy-theme-bg-set` only). Dark/Light/All narrows the grid; the theme in use is framed with a check. When Theme
   Manager is installed its favourites get a star, its hidden themes stay out until the eye button
   shows them (both read only), and **More in Theme Manager…** opens it. Only JPEG, PNG and still WebP
   pictures are shown (checked, size-capped, metadata removed before decoding).

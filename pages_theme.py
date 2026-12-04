@@ -1008,8 +1008,8 @@ class ThemePages(PageGroup):
             self._busy_changed()
             self._refresh_current()
 
-        chosen_wp = wp if can_bg else None
-        run_async(self.app, lambda: theme_core.apply_theme(slug, chosen_wp), done, busy_text=_("Applying {0}…").format(name))
+        # Always with a checked wallpaper: the one shown, else the theme's start wallpaper (theme_core).
+        run_async(self.app, lambda: theme_core.apply_theme(slug, wp), done, busy_text=_("Applying {0}…").format(name))
 
     def _busy_changed(self):
         for card in self.cards.values():
