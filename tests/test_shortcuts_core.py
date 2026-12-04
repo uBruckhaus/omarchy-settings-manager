@@ -15,6 +15,20 @@ sys.path.insert(0, str(ROOT))
 import plugins_core as core  # noqa: E402
 import settings_manager as sm  # noqa: E402
 import shortcuts_core as sc  # noqa: E402
+import hypr_core  # noqa: E402
+
+_LOCK_TMP = tempfile.TemporaryDirectory()
+_LOCK_PATCH = mock.patch.object(hypr_core, "STATE_FILE", Path(_LOCK_TMP.name) / "sm" / "hypr-state.json")
+
+
+def setUpModule():
+    # save_and_apply holds hypr_core's lock (hypr-state.lock beside its STATE_FILE): keep it in a temp folder
+    _LOCK_PATCH.start()
+
+
+def tearDownModule():
+    _LOCK_PATCH.stop()
+    _LOCK_TMP.cleanup()
 
 
 class ComboTests(unittest.TestCase):

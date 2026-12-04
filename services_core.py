@@ -14,9 +14,11 @@ crash notifications (`omarchy-toggle-crash-capture`, `omarchy-crash-mute`) and r
 (`omarchy-reminder`).
 AI: the helper every Maprisma app uses ($XDG_CONFIG_HOME/maprisma-ai/settings.json: `helper`,
 `web_search`), the installed helpers (detected as Maprisma's ask_ai.dart does, without running
-any of them), running local LLM servers on loopback (Ollama :11434, llama-server :8080, LM Studio
+any of them), running model servers on loopback (Ollama :11434, llama-server :8080, LM Studio
 :1234 — probed only over 127.0.0.1 after checking the listening socket's UID in /proc/net/tcp),
-and Omarchy's default coding agent (read only).
+and Omarchy's default coding agent (read only). Nothing here sends a question; the page names where
+Maprisma apps send theirs and never calls a helper local or private (any helper, a model server
+included, may pass a question on to other services).
 Voice: Omarchy dictation (`omarchy-dictation`, the backend in ~/.config/omarchy/defaults/dictation),
 Superwhisper's and Voxtype's own CLIs, their Omarchy installers and removers in a terminal.
 """
@@ -416,7 +418,7 @@ LOCAL_LLM_SERVERS = (              # (id prefix, display title, loopback port, m
 LOCAL_LLM_PORTS = {kind: port for kind, _title, port, _path in LOCAL_LLM_SERVERS}
 LOCAL_LLM_TIMEOUT = 0.6            # short loopback probe timeout (connect + headers + body)
 MAX_LOCAL_HTTP_BYTES = 256 * 1024  # bounded response cap (headers + body <= 256 KiB)
-MAX_LOCAL_MODELS = 40              # total discovered local LLM models cap
+MAX_LOCAL_MODELS = 40              # total discovered model-server models cap
 MAX_SOCKETS = 200000
 SYSTEM_UID_MAX = 999               # root (0) and system service accounts (< 1000)
 PROC_NET = ("/proc/net/tcp", "/proc/net/tcp6")
@@ -544,7 +546,7 @@ _YAML_LINE_RE = re.compile(r"^(\s*)([A-Za-z0-9_.-]+):\s*(.*?)\s*$")
 
 def hermes_model() -> dict:
     """Hermes's default model (~/.hermes/config.yaml, a few lines read by indentation) and whether
-    its provider's API runs on this PC."""
+    its provider's API address is on loopback (then it counts as ready without a sign-in; never shown as "local")."""
     data = _read_bytes(HOME / ".hermes/config.yaml", MAX_JSON_FILE)
     if data is None:
         return {"model": None, "local": False}
@@ -582,7 +584,7 @@ def hermes_model() -> dict:
 
 
 def valid_helper_id(value) -> bool:
-    """True for 'auto', catalog helper ids, pi:<provider>/<model>, and direct local LLM ids
+    """True for 'auto', catalog helper ids, pi:<provider>/<model>, and direct model-server ids
     (ollama:<model>, llama:<model>, lmstudio:<model>): ASCII printable, no control chars or
     whitespace, <= 160 chars, non-empty model part, no '..' path traversal."""
     if not isinstance(value, str) or not value or len(value) > MAX_HELPER_ID_LEN:
@@ -773,7 +775,7 @@ def _local_http_get(port: int, path: str, *, timeout: float = LOCAL_LLM_TIMEOUT,
 
 
 def _extract_server_models(kind: str, data) -> list[str]:
-    """Extract valid, deduplicated chat model names from a local LLM server's JSON reply."""
+    """Extract valid, deduplicated chat model names from a model server's JSON reply."""
     if not isinstance(data, dict):
         return []
     items = data.get("models") if kind == "ollama" else data.get("data")
@@ -799,7 +801,7 @@ def _extract_server_models(kind: str, data) -> list[str]:
 
 
 def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT) -> list[dict]:
-    """Probe trusted loopback local LLM servers (Ollama, llama-server, LM Studio) for chat models.
+    """Probe trusted loopback model servers (Ollama, llama-server, LM Studio) for chat models.
     Only connects to 127.0.0.1 after verifying in /proc/net/tcp(6) that every listener on that
     port belongs to this user or a root/system service."""
     out: list[dict] = []
@@ -822,12 +824,12 @@ def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT) -> list[dict]:
                 "ready": True,
                 "local": True,
                 "kind": "local",
-                "tokens": "free",
                 "needs_jail": False,
                 "verified": True,
                 "web": False,
                 "provider": kind,
                 "port": port,
+                "address": _address("127.0.0.1", port),
             })
             if len(out) >= MAX_LOCAL_MODELS:
                 break
@@ -835,9 +837,10 @@ def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT) -> list[dict]:
 
 
 def helper_states() -> list[dict]:
-    """Every helper: installed? signed in (judged by a file or a variable, nothing is run)?
-    on this PC? In the catalog's order, then pi's other local models, then running local LLM
-    servers (Ollama, llama-server, LM Studio)."""
+    """Every helper: installed? signed in (judged by a file or a variable, nothing is run)? In
+    Automatic's order (order_helpers): llama-server / LM Studio models, then Ollama models, then the
+    catalog's agents and pi's other models. A model server or pi model carries its "address"
+    (host:port), so the page can name where a question goes."""
     found: dict[str, str | None] = {}
 
     def has(command):
@@ -871,7 +874,7 @@ def helper_states() -> list[dict]:
         out.append({
             "id": hid, "name": clean_text(name, 96), "installed": installed,
             "ready": installed and (signed or local), "local": local,
-            "kind": "agent", "tokens": "free" if local else "plan",
+            "kind": "agent",
             "needs_jail": needs_jail and present and not jail, "verified": hid in OWN_HELPERS,
             "web": hid in WEB_HELPERS,
         })
@@ -883,14 +886,15 @@ def helper_states() -> list[dict]:
             continue
         ids.add(hid)
         out.append({"id": hid, "name": clean_text(f"pi · {model['model']}", 96), "installed": True, "ready": True,
-                    "local": True, "kind": "local", "tokens": "free", "needs_jail": False, "verified": True,
-                    "web": False, "provider": model["provider"]})
+                    "local": True, "kind": "local", "needs_jail": False, "verified": True,
+                    "web": False, "provider": model["provider"],
+                    "address": _address(model.get("host"), model.get("port"))})
     for helper in discover_local_llms():
         if helper["id"] in ids:
             continue
         ids.add(helper["id"])
         out.append(helper)
-    return out
+    return order_helpers(out)
 
 
 def read_shared_ai() -> dict:
@@ -956,12 +960,37 @@ def omarchy_default_agent() -> str:
     return first if PLAIN_NAME_RE.match(first) else ""
 
 
+def helper_tier(hid: object) -> int:
+    """A helper's place in Automatic's order, by its id alone (as maprisma_core_kit's
+    sharedHelperTier): 0 llama-server / LM Studio, 1 Ollama, 2 an AI agent (pi's models too).
+    Only an order: no text depends on it, and no helper is called "local" or "on this PC"."""
+    hid = str(hid or "")
+    if hid.startswith(("llama:", "lmstudio:")):
+        return 0
+    return 1 if hid.startswith("ollama:") else 2
+
+
+def order_helpers(helpers: list[dict]) -> list[dict]:
+    """``helpers`` in Automatic's order (helper_tier), stable within a tier: the one order every
+    list, the shown helper and Automatic's pick use."""
+    return sorted(helpers, key=lambda h: helper_tier(h.get("id")))
+
+
 def resolve_helper(choice: str, helpers: list[dict]) -> str | None:
-    """The helper in use: the choice when it is ready, else the first ready one (Automatic)."""
-    ready = [h["id"] for h in helpers if h.get("ready")]
-    if choice != "auto" and choice in ready:
-        return choice
+    """The helper Maprisma apps send to: a chosen helper only while it is ready (otherwise None,
+    never another one in its place); Automatic ("auto" or empty) the first ready one in
+    Automatic's order (llama-server / LM Studio, then Ollama, then AI agents)."""
+    ready = [h["id"] for h in order_helpers(helpers) if h.get("ready")]
+    if choice and choice != "auto":
+        return choice if choice in ready else None
     return ready[0] if ready else None
+
+
+def _address(host: object, port: object) -> str:
+    """host:port as shown to the user ([::1]:port for IPv6), "" when either is missing."""
+    if not isinstance(host, str) or not host or isinstance(port, bool) or not isinstance(port, int):
+        return ""
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def read_ai() -> dict:

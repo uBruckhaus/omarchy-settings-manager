@@ -1,7 +1,9 @@
+import fcntl
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -347,7 +349,7 @@ class HookAndPersistenceTest(_HyprTempMixin, unittest.TestCase):
 
 
 class DisplaysRevertAndReadTest(_HyprTempMixin, unittest.TestCase):
-    def test_snapshot_apply_restore_revert_flow(self):
+    def test_apply_revert_flow_restores_only_that_output(self):
         with mock.patch.object(core, "run", side_effect=_hyprctl_ok) as run_mock:
             # Start with an initial saved monitor and an input setting
             self.assertTrue(hypr_core.save_input({"kb_layout": "de"})[0])
@@ -358,9 +360,8 @@ class DisplaysRevertAndReadTest(_HyprTempMixin, unittest.TestCase):
                 )[0]
             )
 
-            snap = hypr_core.snapshot_state()
             # Apply a risky change (e.g. new mode & scale)
-            ok_apply, _ = hypr_core.apply_monitor(
+            ok_apply, _, revert = hypr_core.apply_monitor_revertible(
                 "HDMI-A-1",
                 {"enabled": True, "mode": "3840x2160@120.00", "scale": 2.0, "transform": 1, "vrr": 1},
             )
@@ -370,19 +371,43 @@ class DisplaysRevertAndReadTest(_HyprTempMixin, unittest.TestCase):
             self.assertIn("scale = 2,", changed_lua)
             self.assertIn("transform = 1,", changed_lua)
 
+            # Another page saves while the "Keep these display settings?" countdown runs
+            self.assertTrue(hypr_core.save_animations({"enabled": True, "windows_style": "gnomed"})[0])
+
             # 15-second timer expires or user clicks Revert
-            ok_restore, _ = hypr_core.restore_state(snap)
+            ok_restore, _ = hypr_core.revert_monitor(revert)
             self.assertTrue(ok_restore)
             reverted_lua = (self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).read_text()
             self.assertIn('mode = "3840x2160@60.00",', reverted_lua)
             self.assertIn("scale = 1,", reverted_lua)
             self.assertNotIn("transform = 1,", reverted_lua)
             self.assertIn('kb_layout = "de",', reverted_lua)
+            # The animation save made in between survives the revert
+            self.assertIn('style = "gnomed"', reverted_lua)
+            self.assertEqual(hypr_core.read_managed_state()["animations"]["windows_style"], "gnomed")
 
         # Verify hyprctl reload + configerrors ran on each write
         cmds = [c.args[0][:2] for c in run_mock.call_args_list]
-        self.assertGreaterEqual(cmds.count(["hyprctl", "reload"]), 4)
-        self.assertGreaterEqual(cmds.count(["hyprctl", "configerrors"]), 4)
+        self.assertGreaterEqual(cmds.count(["hyprctl", "reload"]), 5)
+        self.assertGreaterEqual(cmds.count(["hyprctl", "configerrors"]), 5)
+
+    def test_revert_of_a_new_output_removes_only_it_and_skips_a_later_change(self):
+        with mock.patch.object(core, "run", side_effect=_hyprctl_ok):
+            ok, _, revert = hypr_core.apply_monitor_revertible("DP-2", {"enabled": True, "scale": 1.5})
+            self.assertTrue(ok)
+            self.assertIsNone(revert["before"])
+            self.assertTrue(hypr_core.revert_monitor(revert)[0])
+            self.assertNotIn("DP-2", hypr_core.read_managed_state()["monitors"])
+
+            # A later save of the same display is kept: the stale revert changes nothing
+            ok, _, revert = hypr_core.apply_monitor_revertible("DP-2", {"enabled": True, "scale": 1.5})
+            self.assertTrue(ok)
+            self.assertTrue(hypr_core.apply_monitor("DP-2", {"enabled": True, "scale": 2.0})[0])
+            ok, msg = hypr_core.revert_monitor(revert)
+            self.assertFalse(ok)
+            self.assertIn("changed again", msg)
+            self.assertEqual(hypr_core.read_managed_state()["monitors"]["DP-2"]["scale"], 2.0)
+            self.assertFalse(hypr_core.revert_monitor({"output": "bad name;", "before": None})[0])
 
     def test_list_monitors_parses_dedupes_sorts_and_merges_saved(self):
         with mock.patch.object(core, "run", side_effect=_hyprctl_ok):
@@ -689,3 +714,165 @@ class HostileInputTest(_HyprTempMixin, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OverlappingSavesTest(_HyprTempMixin, unittest.TestCase):
+    """Two saves at once: the second waits for the first (one lock), re-reads the state under it,
+    and a rollback only puts back what its own save changed."""
+
+    def _start(self, name, target):
+        result = {}
+
+        def run():
+            result["res"] = target()
+
+        thread = threading.Thread(target=run, name=name, daemon=True)
+        thread.start()
+        return thread, result
+
+    def _gated_run(self, entered, release, first_reload_fails=False):
+        """hyprctl mock: thread "A" stops in its reload until ``release``; its reload may fail."""
+        def run(argv, **_kwargs):
+            if argv[:2] == ["hyprctl", "reload"] and threading.current_thread().name == "A":
+                if not entered.is_set():
+                    entered.set()
+                    release.wait(10)
+                    if first_reload_fails:
+                        return core.Result(1, "", "reload failed")
+            return _hyprctl_ok(argv)
+        return run
+
+    def _overlap(self, first, second, first_reload_fails=False):
+        entered, release = threading.Event(), threading.Event()
+        with mock.patch.object(core, "run", side_effect=self._gated_run(entered, release, first_reload_fails)):
+            a, res_a = self._start("A", first)
+            self.assertTrue(entered.wait(5))
+            # A has written its files and is reloading Hyprland; B starts now and must wait
+            b, res_b = self._start("B", second)
+            b.join(0.3)
+            self.assertTrue(b.is_alive(), "second save did not wait for the first")
+            release.set()
+            a.join(10)
+            b.join(10)
+        self.assertFalse(a.is_alive() or b.is_alive())
+        return res_a["res"], res_b["res"]
+
+    def test_two_overlapping_saves_both_survive(self):
+        ok_a, ok_b = self._overlap(
+            lambda: hypr_core.save_animations({"enabled": True, "windows_style": "gnomed"}),
+            lambda: hypr_core.save_input({"kb_layout": "de"}),
+        )
+        self.assertTrue(ok_a[0], ok_a)
+        self.assertTrue(ok_b[0], ok_b)
+        state = hypr_core.read_managed_state()
+        self.assertEqual(state["animations"]["windows_style"], "gnomed")
+        self.assertEqual(state["input"]["kb_layout"], "de")
+        lua = (self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).read_text()
+        self.assertIn('style = "gnomed"', lua)
+        self.assertIn('kb_layout = "de",', lua)
+
+    def test_failed_first_save_rolls_back_only_itself(self):
+        ok_a, ok_b = self._overlap(
+            lambda: hypr_core.save_animations({"enabled": True, "windows_style": "gnomed"}),
+            lambda: hypr_core.save_input({"kb_layout": "de"}),
+            first_reload_fails=True,
+        )
+        self.assertFalse(ok_a[0])
+        self.assertTrue(ok_b[0], ok_b)
+        state = hypr_core.read_managed_state()
+        self.assertEqual(state["animations"], {})
+        self.assertEqual(state["input"]["kb_layout"], "de")
+        lua = (self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).read_text()
+        self.assertNotIn("gnomed", lua)
+        self.assertIn('kb_layout = "de",', lua)
+
+    def test_failed_later_save_keeps_the_earlier_success(self):
+        with mock.patch.object(core, "run", side_effect=_hyprctl_ok):
+            self.assertTrue(hypr_core.save_animations({"enabled": True, "windows_style": "gnomed"})[0])
+
+        def config_error(argv, **_kwargs):
+            if argv[:2] == ["hyprctl", "configerrors"] and config_error.reloaded:
+                return core.Result(0, "line 3: bad input\n")
+            if argv[:2] == ["hyprctl", "reload"]:
+                config_error.reloaded = True
+            return _hyprctl_ok(argv)
+        config_error.reloaded = False
+
+        with mock.patch.object(core, "run", side_effect=config_error):
+            ok, msg = hypr_core.save_input({"kb_layout": "de"})
+        self.assertFalse(ok)
+        self.assertIn("config errors", msg)
+        state = hypr_core.read_managed_state()
+        self.assertEqual(state["animations"]["windows_style"], "gnomed")
+        self.assertEqual(state["input"], {})
+        self.assertIn('style = "gnomed"', (self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).read_text())
+
+    def test_lock_held_by_another_process_makes_the_save_wait_then_give_up(self):
+        lock_path = hypr_core._lock_path()
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+") as other:                 # another Settings Manager process
+            fcntl.flock(other.fileno(), fcntl.LOCK_EX)
+            with mock.patch.object(hypr_core, "LOCK_WAIT_SECONDS", 0.2), \
+                    mock.patch.object(core, "run", side_effect=_hyprctl_ok) as run_mock:
+                ok, msg = hypr_core.save_animations({"enabled": False})
+            self.assertFalse(ok)
+            self.assertEqual(msg, hypr_core.LOCK_BUSY_MESSAGE)
+            run_mock.assert_not_called()
+            self.assertFalse(self.state_file.exists())
+        with mock.patch.object(core, "run", side_effect=_hyprctl_ok):
+            self.assertTrue(hypr_core.save_animations({"enabled": False})[0])
+
+    def test_lock_is_reentrant_and_refuses_a_symlinked_lock_file(self):
+        with mock.patch.object(core, "run", side_effect=_hyprctl_ok):
+            with hypr_core.managed_state_lock():
+                self.assertTrue(hypr_core.save_input({"kb_layout": "de"})[0])
+        self.assertEqual(os.stat(hypr_core._lock_path()).st_mode & 0o777, 0o600)
+        hypr_core._lock_path().unlink()
+        target = self.root / "elsewhere"
+        target.write_text("")
+        hypr_core._lock_path().symlink_to(target)
+        ok, _msg = hypr_core.save_input({"kb_layout": "us"})
+        self.assertFalse(ok)
+
+
+class ShortcutsShareTheLockTest(_HyprTempMixin, unittest.TestCase):
+    """Keyboard Shortcuts writes the same hyprland.lua (its hook) and reloads the same Hyprland:
+    its save waits for a running Displays/Input/Animations/Cursor save."""
+
+    def test_shortcuts_save_waits_for_a_running_hypr_save(self):
+        import shortcuts_core as sc
+
+        (self.hypr_dir / "hyprland.lua").write_text("-- user config\n")
+        entered, release = threading.Event(), threading.Event()
+
+        def run(argv, **_kwargs):
+            if argv[:2] == ["hyprctl", "reload"] and threading.current_thread().name == "A" \
+                    and not entered.is_set():
+                entered.set()
+                release.wait(10)
+            return _hyprctl_ok(argv)
+
+        results = {}
+        state, _ = sc.add_custom(sc._empty_state(), sc.make_combo(["SUPER", "ALT"], "T"), "Test", "command", "true")
+        with mock.patch.object(sc, "HYPR_DIR", self.hypr_dir), \
+                mock.patch.object(sc, "STATE_FILE", self.state_dir / "shortcuts.json"), \
+                mock.patch.object(core, "run", side_effect=run):
+            a = threading.Thread(name="A", daemon=True, target=lambda: results.__setitem__(
+                "A", hypr_core.save_animations({"enabled": True, "windows_style": "gnomed"})))
+            a.start()
+            self.assertTrue(entered.wait(5))
+            b = threading.Thread(name="B", daemon=True, target=lambda: results.__setitem__(
+                "B", sc.save_and_apply(state)))
+            b.start()
+            b.join(0.3)
+            self.assertTrue(b.is_alive(), "shortcuts save did not wait")
+            self.assertFalse((self.hypr_dir / sc.SHORTCUTS_LUA_NAME).exists())
+            release.set()
+            a.join(10)
+            b.join(10)
+        self.assertTrue(results["A"][0], results["A"])
+        self.assertTrue(results["B"][0], results["B"])
+        main = (self.hypr_dir / "hyprland.lua").read_text()
+        self.assertIn(hypr_core.HOOK_MARKER, main)
+        self.assertIn(sc.HOOK_MARKER, main)
+        self.assertIn('style = "gnomed"', (self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).read_text())

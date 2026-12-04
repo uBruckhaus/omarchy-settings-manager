@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -568,7 +569,8 @@ class HelperDetectionTests(TempHome):
         helpers = list(states.values())
         self.assertEqual(sc.resolve_helper("auto", helpers), "claude")
         self.assertEqual(sc.resolve_helper("pi:llama/big", helpers), "pi:llama/big")
-        self.assertEqual(sc.resolve_helper("codex", helpers), "claude")     # not ready: Automatic
+        self.assertEqual(states["pi:llama/big"]["address"], "127.0.0.1:8080")
+        self.assertIsNone(sc.resolve_helper("codex", helpers))    # not ready: no other helper instead
         self.assertIsNone(sc.resolve_helper("auto", []))
 
     def test_short_home_needs_a_folder_boundary(self):
@@ -932,7 +934,8 @@ class LocalLlmDiscoveryTests(TempHome):
             self.assertTrue(helper["ready"])
             self.assertTrue(helper["installed"])
             self.assertEqual(helper["kind"], "local")
-            self.assertEqual(helper["tokens"], "free")
+            self.assertNotIn("tokens", helper)              # no "free" claim travels with a helper
+            self.assertEqual(helper["address"], f"127.0.0.1:{helper['port']}")
 
     def test_untrusted_uid_is_rejected_without_connecting(self):
         untrusted = os.getuid() + 42 if os.getuid() >= 1000 else 1042
@@ -1033,20 +1036,61 @@ class LocalLlmDiscoveryTests(TempHome):
                 mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "GEMINI_API_KEY": ""}):
             helpers = sc.helper_states()
         ids = [h["id"] for h in helpers]
-        self.assertIn("ollama:qwen3:8b", ids)
-        self.assertIn("llama:gemma-3-12b", ids)
-        self.assertIn("lmstudio:meta-llama-3.1", ids)
-        self.assertEqual(sc.resolve_helper("auto", helpers), "claude")
+        # One order everywhere: llama-server / LM Studio, then Ollama, then AI agents
+        self.assertEqual(ids[:3], ["llama:gemma-3-12b", "lmstudio:meta-llama-3.1", "ollama:qwen3:8b"])
+        self.assertEqual(ids.index("claude"), 3)
+        self.assertEqual([sc.helper_tier(i) for i in ids], sorted(sc.helper_tier(i) for i in ids))
+        by_id = {h["id"]: h for h in helpers}
+        self.assertEqual(by_id["ollama:qwen3:8b"]["address"], "127.0.0.1:11434")
+        self.assertEqual(by_id["llama:gemma-3-12b"]["address"], "127.0.0.1:8080")
+        self.assertNotIn("tokens", by_id["ollama:qwen3:8b"])
+        self.assertEqual(sc.resolve_helper("auto", helpers), "llama:gemma-3-12b")
+        self.assertEqual(sc.helper_tier(sc.resolve_helper("auto", list(reversed(helpers)))), 0)
         self.assertEqual(sc.resolve_helper("ollama:qwen3:8b", helpers), "ollama:qwen3:8b")
         self.assertEqual(sc.resolve_helper("llama:gemma-3-12b", helpers), "llama:gemma-3-12b")
         self.assertEqual(sc.resolve_helper("lmstudio:meta-llama-3.1", helpers), "lmstudio:meta-llama-3.1")
-        self.assertEqual(sc.resolve_helper("ollama:offline", helpers), "claude")
-        # When no CLI agent is installed, Automatic resolves to the first running local LLM
-        with mock.patch.object(sc, "find_command", return_value=None), \
-                mock.patch.object(sc.shutil, "which", return_value=None), \
-                mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket):
-            local_only = sc.helper_states()
-        self.assertEqual(sc.resolve_helper("auto", local_only), "ollama:qwen3:8b")
+        self.assertEqual(sc.resolve_helper("claude", helpers), "claude")
+        # A chosen helper that is not ready is never replaced by another one
+        self.assertIsNone(sc.resolve_helper("ollama:offline", helpers))
+        # Only Ollama and an agent: Ollama comes first
+        no_llama = [h for h in helpers if sc.helper_tier(h["id"]) != 0]
+        self.assertEqual(sc.resolve_helper("auto", no_llama), "ollama:qwen3:8b")
+        self.assertEqual(sc.resolve_helper("", [by_id["claude"]]), "claude")
+
+
+
+class AiPageWordingTests(unittest.TestCase):
+    """The AI page (read from its source, no display) never promises locality and always names the
+    destination with the forwarding warning."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+    CLAIM = re.compile(r"on this PC|leaves|stays on|offline|\(local\)|runs here|private|\blocal\b", re.I)
+
+    def _strings(self, func_names):
+        import ast
+        tree = ast.parse((self.ROOT / "pages_services.py").read_text(encoding="utf-8"))
+        out, calls = [], []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name in func_names:
+                for sub in ast.walk(node):
+                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "_" \
+                            and sub.args and isinstance(sub.args[0], ast.Constant):
+                        out.append(sub.args[0].value)
+                    if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                        calls.append(sub.func.attr)
+        return out, calls
+
+    def test_no_locality_promise_and_destination_with_warning(self):
+        texts, calls = self._strings({"_fill_ai", "_ai_destination_row"})
+        self.assertTrue(texts)
+        for text in texts:
+            self.assertIsNone(self.CLAIM.search(text), text)
+        self.assertIn("_ai_destination_row", calls)
+        self.assertIn("Questions from Maprisma apps go to {0}.", texts)
+        self.assertIn("{0} may pass your question on to other services (for example a cloud model); "
+                      "Settings Manager cannot check this.", texts)
+        manifest = json.loads((self.ROOT / "manifest.json").read_text(encoding="utf-8"))
+        self.assertNotRegex(manifest["description"], r"(?i)local LLM")
 
 
 if __name__ == "__main__":

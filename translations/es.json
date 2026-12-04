@@ -309,7 +309,6 @@
   "Manage audio output, input, application volumes, and hardware profiles.": "Gestiona salida y entrada de audio, volumen por aplicación y perfiles de hardware.",
   "Manage installed Omarchy shell plugins and updates in the sidebar, when other plugins are installed.": "Gestionar los plugins instalados del shell de Omarchy y sus actualizaciones en la barra lateral, cuando haya otros plugins instalados.",
   "Manage the installed Omarchy plugins: bar places, settings, updates, removal.": "Gestiona los plugins de Omarchy instalados: lugares en la barra, ajustes, actualizaciones, eliminación.",
-  "Maprisma AI helper, web search, local & coding agents": "Asistente de IA Maprisma, búsqueda web, agentes locales y de código",
   "Maprisma Apps": "Apps Maprisma",
   "Maprisma apps": "Apps de Maprisma",
   "Maprisma apps and AI (the helper Maprisma apps share) in the sidebar, when a Maprisma app is installed.": "Apps de Maprisma e IA (el asistente que comparten las apps de Maprisma) en la barra lateral, si hay una app de Maprisma instalada.",
@@ -619,5 +618,6 @@
   "{0} total · {1} external · {2} listening": "{0} en total · {1} externas · {2} escuchando",
   "{0} will no longer launch automatically at login.": "{0} ya no se abrirá automáticamente al iniciar sesión.",
   "{0} · Gateway: {1}": "{0} · Puerta de enlace: {1}",
-  "Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.": "No se actualiza: su carpeta tiene cambios sin confirmar (commit). Confírmalos o descártalos allí y luego actualiza."
+  "Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.": "No se actualiza: su carpeta tiene cambios sin confirmar (commit). Confírmalos o descártalos allí y luego actualiza.",
+  "Maprisma AI helper, web search, model servers & coding agents": "Asistente de IA Maprisma, búsqueda web, servidores de modelos y agentes de código"
 }

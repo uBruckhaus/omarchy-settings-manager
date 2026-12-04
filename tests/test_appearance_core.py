@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -488,6 +489,82 @@ class CursorTests(AppearanceTestBase):
         ok, msg = ac.set_cursor("Adwaita", 32)
         self.assertTrue(ok, msg)
         self.assertFalse(any(c[0] == "hyprctl" for c in self.fake.calls))
+
+    def _overlap_animation_and_cursor(self, animation_reload_fails: bool):
+        """Animations (thread A) stop inside their Hyprland reload; a cursor save (B) starts then."""
+        self.make_theme(self.home / ".icons", "Bibata", hyprcursor=True)
+        (self.home / ".config/hypr").mkdir()
+        (self.home / ".config/hypr/hyprland.lua").write_text("-- user config\n")
+        entered, release = threading.Event(), threading.Event()
+        fake_run = self.fake.run
+
+        def run(argv, **kwargs):
+            if list(argv[:2]) == ["hyprctl", "reload"] and threading.current_thread().name == "A" \
+                    and not entered.is_set():
+                entered.set()
+                release.wait(10)
+                if animation_reload_fails:
+                    return core.Result(1, "", "reload failed")
+            return fake_run(argv, **kwargs)
+
+        results = {}
+
+        def worker(name, fn):
+            results[name] = fn()
+
+        with mock.patch.object(core, "run", run), \
+                mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}):
+            a = threading.Thread(target=worker, name="A", daemon=True, args=(
+                "A", lambda: hypr_core.save_animations({"enabled": True, "windows_style": "gnomed"})))
+            a.start()
+            self.assertTrue(entered.wait(5))
+            b = threading.Thread(target=worker, name="B", daemon=True, args=(
+                "B", lambda: ac.set_cursor("Bibata", 32)))
+            b.start()
+            b.join(0.3)
+            self.assertTrue(b.is_alive(), "cursor save did not wait for the animation save")
+            self.assertNotIn(["hyprctl", "setcursor", "Bibata", "32"], self.fake.calls)
+            release.set()
+            a.join(10)
+            b.join(10)
+        return results["A"], results["B"]
+
+    def test_overlapping_animation_and_cursor_saves_both_survive(self):
+        res_a, res_b = self._overlap_animation_and_cursor(animation_reload_fails=False)
+        self.assertTrue(res_a[0], res_a)
+        self.assertTrue(res_b[0], res_b)
+        state = hypr_core.read_managed_state()
+        self.assertEqual(state["animations"]["windows_style"], "gnomed")
+        self.assertEqual(state["cursor"]["theme"], "Bibata")
+        lua = (self.home / ".config/hypr/settings-manager.lua").read_text()
+        self.assertIn('style = "gnomed"', lua)
+        self.assertIn('hl.env("XCURSOR_THEME", "Bibata")', lua)
+
+    def test_failed_animation_save_rolls_back_only_itself_not_the_cursor(self):
+        res_a, res_b = self._overlap_animation_and_cursor(animation_reload_fails=True)
+        self.assertFalse(res_a[0])
+        self.assertTrue(res_b[0], res_b)
+        state = hypr_core.read_managed_state()
+        self.assertEqual(state["animations"], {})
+        self.assertEqual(state["cursor"]["theme"], "Bibata")
+        lua = (self.home / ".config/hypr/settings-manager.lua").read_text()
+        self.assertNotIn("gnomed", lua)
+        self.assertIn('hl.env("XCURSOR_THEME", "Bibata")', lua)
+
+    def test_failed_cursor_save_keeps_a_saved_animation(self):
+        self.make_theme(self.home / ".icons", "Bibata", hyprcursor=True)
+        (self.home / ".config/hypr").mkdir()
+        with mock.patch.dict(os.environ, {"HYPRLAND_INSTANCE_SIGNATURE": "test"}):
+            self.assertTrue(hypr_core.save_animations({"enabled": True, "windows_style": "gnomed"})[0])
+            self.fake.fail.add("hyprctl reload")
+            ok, _msg = ac.set_cursor("Bibata", 32)
+        self.assertFalse(ok)
+        state = hypr_core.read_managed_state()
+        self.assertEqual(state["animations"]["windows_style"], "gnomed")
+        self.assertNotIn("cursor", state)
+        lua = (self.home / ".config/hypr/settings-manager.lua").read_text()
+        self.assertIn('style = "gnomed"', lua)
+        self.assertNotIn("XCURSOR", lua)
 
     def test_render_lua_ignores_bad_cursor_state(self):
         lua = hypr_core.render_lua({"cursor": {"theme": 'x")\nos.execute("y', "size": 24}})

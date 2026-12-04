@@ -2356,7 +2356,19 @@ def remove_hook() -> tuple[bool, str]:
 
 
 def save_and_apply(state: dict, *, reload_hypr: bool = True) -> tuple[bool, str]:
-    """Persist shortcuts.json + settings-manager-shortcuts.lua, reload Hyprland, rollback on error."""
+    """Persist shortcuts.json + settings-manager-shortcuts.lua, reload Hyprland, rollback on error.
+
+    Holds hypr_core.managed_state_lock() for the whole save: it shares hyprland.lua (hook lines)
+    and the Hyprland reload/config-error check with the Displays/Input/Animations/Cursor saves, so
+    it waits for a running one and its rollback can only put back files it found itself."""
+    try:
+        with hypr_core.managed_state_lock():
+            return _save_and_apply_locked(state, reload_hypr=reload_hypr)
+    except OSError as exc:
+        return False, str(exc)
+
+
+def _save_and_apply_locked(state: dict, *, reload_hypr: bool) -> tuple[bool, str]:
     clean = _normalize_state(state)
     lua_path = shortcuts_lua_path()
 

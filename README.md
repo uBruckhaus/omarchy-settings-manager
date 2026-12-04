@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.6.10 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.6.11 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -184,11 +184,17 @@ automatically when at least one other user plugin is installed besides Settings 
   position, duration and count are fixed in Omarchy 4.5, so there are no settings for them.
 - **AI**: the AI helper all Maprisma apps use (`helper` and `web_search` in
   `~/.config/maprisma-ai/settings.json`, written under its `settings.lock` as the Maprisma apps do,
-  every other key kept, a broken file never rewritten), the helpers found on this PC (agent CLIs,
-  pi/Hermes local models, and running local LLM servers on loopback — Ollama `:11434`, llama-server
-  `:8080`, LM Studio `:1234`, probed only over `127.0.0.1` with a 0.6 s deadline and 256 KiB cap
-  after verifying the listening socket's UID in `/proc/net/tcp`; none is started, no tokens)
-  and Omarchy's default coding agent (read only).
+  every other key kept, a broken file never rewritten), the installed helpers (agent CLIs, pi/Hermes
+  models, and running model servers on loopback — Ollama `:11434`, llama-server `:8080`, LM Studio
+  `:1234`, probed only over `127.0.0.1` with a 0.6 s deadline and 256 KiB cap after verifying the
+  listening socket's UID in `/proc/net/tcp`; none is started, the probe spends no tokens) and
+  Omarchy's default coding agent (read only). Every list and Automatic use one order: llama-server
+  and LM Studio, then Ollama, then AI agents; a chosen helper that is not ready is shown as not
+  ready and never replaced by another one. The page names where Maprisma apps send their questions
+  (the helper, and for a model server its address, e.g. "Ollama · qwen3 at 127.0.0.1:11434") with an
+  always-visible warning that the helper may pass a question on to other services (for example a
+  cloud model), which Settings Manager cannot check. No helper is called local or private, and
+  nothing on this page sends a question.
 - **Voice**: Omarchy dictation (`omarchy dictation`, backend in `~/.config/omarchy/defaults/dictation`):
   status, Start/Stop to try it, Superwhisper and Voxtype with Use/Install and Remove (Omarchy's own
   installer or remover in a visible terminal, which asks for the admin password there; Remove asks
@@ -283,7 +289,12 @@ are checked again inside the script. Nothing runs as root in the background.
   (`~/.config/hypr/settings-manager.lua` or `~/.config/hypr/settings-manager-shortcuts.lua`, backed by
   private `0600` JSON state in `~/.config/omarchy/settings-manager/`), append one marked `pcall(dofile, ...)`
   line to `~/.config/hypr/hyprland.lua` (refusing symlinks or non-owned files), reload Hyprland, and
-  roll back automatically if `hyprctl configerrors` reports any new error. While the Shortcut Overlay
+  roll back automatically if `hyprctl configerrors` reports any new error. Displays, Input,
+  Animations, Cursor and Shortcuts save one at a time: each save holds one lock (a lock in the
+  process plus an `flock` on `~/.config/omarchy/settings-manager/hypr-state.lock`) from re-reading the
+  state through writing, reloading and any rollback, so a save started meanwhile waits for it, and a
+  rollback puts back only the files that save found (every earlier successful save stays). The
+  display "Keep these settings?" revert puts back only that display's entry. While the Shortcut Overlay
   Dialog is capturing keys, it enters an isolated empty capture submap (`settings-manager-capture`,
   escaped with `Super + Esc` or dialog close) via `hyprctl dispatch` / `hyprctl eval` of a constant Lua
   string. Testing a shortcut runs only on explicit click of the **Test** button via `hyprctl dispatch`.

@@ -1042,60 +1042,65 @@ def _apply_cursor_live(theme: str, size: int) -> tuple[bool, str]:
 def set_cursor(theme: object, size: object) -> tuple[bool, str]:
     """Cursor theme + size: gsettings (GTK apps), the Hyprland env (XCURSOR_*/HYPRCURSOR_* in the
     managed settings-manager.lua, for apps started later and the next login) and live with
-    `hyprctl setcursor`."""
+    `hyprctl setcursor`.
+
+    Runs under hypr_core.managed_state_lock(): it waits for a running Displays/Input/Animations/
+    Shortcuts save, and its read-modify-write + rollback touch only the cursor entry of the state
+    re-read under the lock."""
     themes = {t["name"]: t for t in list_cursor_themes()}
     if not isinstance(theme, str) or theme not in themes:
         return False, "Cursor theme not found"
     value = int(round(clamp(size, CURSOR_SIZE_MIN, CURSOR_SIZE_MAX, CURSOR_SIZE_DEFAULT)))
-    errors = []
-    if gsettings_available():
-        for key, val in (("cursor-theme", theme), ("cursor-size", value)):
-            ok, msg = gsettings_set(key, val)
+    entry = {"theme": theme, "size": value, "hyprcursor": bool(themes[theme]["hyprcursor"])}
+    try:
+        with hypr_core.managed_state_lock():
+            errors = []
+            if gsettings_available():
+                for key, val in (("cursor-theme", theme), ("cursor-size", value)):
+                    ok, msg = gsettings_set(key, val)
+                    if not ok:
+                        errors.append(msg)
+
+            def change(state: dict) -> None:
+                state["cursor"] = dict(entry)
+
+            ok, msg = hypr_core.update_managed_state(change, reload=on_hyprland())
             if not ok:
                 errors.append(msg)
-    state = hypr_core.read_managed_state()
-    state["cursor"] = {"theme": theme, "size": value, "hyprcursor": bool(themes[theme]["hyprcursor"])}
-    ok, msg = hypr_core.write_managed_state(state) if on_hyprland() else _write_state_only(state)
-    if not ok:
-        errors.append(msg)
-    ok, msg = _apply_cursor_live(theme, value)
-    if not ok:
-        errors.append(msg)
-    return (False, _join(errors)) if errors else (True, "")
-
-
-def _write_state_only(state: dict) -> tuple[bool, str]:
-    """Off Hyprland (tests, a TTY): write the Lua and the state, no reload."""
-    try:
-        hypr_core._verify_safe_dir(hypr_core.HYPR_DIR, create=True)
-        core.write_private_json(hypr_core.STATE_FILE, hypr_core._normalize_state(state))
-        hypr_core._atomic_write_text(hypr_core.settings_lua_path(), hypr_core.render_lua(state), mode=0o600)
+            ok, msg = _apply_cursor_live(theme, value)
+            if not ok:
+                errors.append(msg)
     except OSError as exc:
         return False, str(exc)
-    ok, _added, msg = hypr_core.ensure_hook()
-    return (True, "") if ok else (False, msg)
+    return (False, _join(errors)) if errors else (True, "")
 
 
 def reset_cursor() -> tuple[bool, str]:
     """gsettings back to their defaults, the cursor lines out of settings-manager.lua (Omarchy's
-    XCURSOR_SIZE 24 applies again), and live to the default theme at 24."""
-    errors = []
-    if gsettings_available():
-        for key in ("cursor-theme", "cursor-size"):
-            ok, msg = gsettings_reset(key)
+    XCURSOR_SIZE 24 applies again), and live to the default theme at 24 (locked like set_cursor)."""
+    try:
+        with hypr_core.managed_state_lock():
+            errors = []
+            if gsettings_available():
+                for key in ("cursor-theme", "cursor-size"):
+                    ok, msg = gsettings_reset(key)
+                    if not ok:
+                        errors.append(msg)
+            if "cursor" in hypr_core.read_managed_state():
+                def change(state: dict) -> None:
+                    state.pop("cursor", None)
+
+                ok, msg = hypr_core.update_managed_state(change, reload=on_hyprland())
+                if not ok:
+                    errors.append(msg)
+            theme = gsettings_get("cursor-theme") if gsettings_available() else None
+            if not isinstance(theme, str) or not CURSOR_THEME_RE.match(theme):
+                theme = "Adwaita"
+            ok, msg = _apply_cursor_live(theme, CURSOR_SIZE_DEFAULT)
             if not ok:
                 errors.append(msg)
-    state = hypr_core.read_managed_state()
-    if state.pop("cursor", None) is not None:
-        ok, msg = hypr_core.write_managed_state(state) if on_hyprland() else _write_state_only(state)
-        if not ok:
-            errors.append(msg)
-    theme = gsettings_get("cursor-theme") if gsettings_available() else None
-    if not isinstance(theme, str) or not CURSOR_THEME_RE.match(theme):
-        theme = "Adwaita"
-    ok, msg = _apply_cursor_live(theme, CURSOR_SIZE_DEFAULT)
-    if not ok:
-        errors.append(msg)
+    except OSError as exc:
+        return False, str(exc)
     return (False, _join(errors)) if errors else (True, "")
 
 

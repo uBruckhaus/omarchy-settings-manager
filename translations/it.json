@@ -309,7 +309,6 @@
   "Manage audio output, input, application volumes, and hardware profiles.": "Gestisci uscita audio, ingresso, volumi delle applicazioni e profili hardware.",
   "Manage installed Omarchy shell plugins and updates in the sidebar, when other plugins are installed.": "Gestisci i plugin installati della shell di Omarchy e gli aggiornamenti nella barra laterale, quando sono installati altri plugin.",
   "Manage the installed Omarchy plugins: bar places, settings, updates, removal.": "Gestisci i plugin Omarchy installati: posti nella barra, impostazioni, aggiornamenti, rimozione.",
-  "Maprisma AI helper, web search, local & coding agents": "Assistente IA Maprisma, ricerca web, agenti locali e di codice",
   "Maprisma Apps": "App Maprisma",
   "Maprisma apps": "App Maprisma",
   "Maprisma apps and AI (the helper Maprisma apps share) in the sidebar, when a Maprisma app is installed.": "App Maprisma e IA (l’assistente condiviso dalle app Maprisma) nella barra laterale, se è installata un’app Maprisma.",
@@ -619,5 +618,6 @@
   "{0} total · {1} external · {2} listening": "{0} totali · {1} esterne · {2} in ascolto",
   "{0} will no longer launch automatically at login.": "{0} non verrà più avviata automaticamente all'accesso.",
   "{0} · Gateway: {1}": "{0} · Gateway: {1}",
-  "Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.": "Non aggiornato: la sua cartella ha modifiche non committate. Esegui il commit o scartale lì, poi aggiorna."
+  "Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.": "Non aggiornato: la sua cartella ha modifiche non committate. Esegui il commit o scartale lì, poi aggiorna.",
+  "Maprisma AI helper, web search, model servers & coding agents": "Assistente IA Maprisma, ricerca web, server di modelli e agenti di codice"
 }

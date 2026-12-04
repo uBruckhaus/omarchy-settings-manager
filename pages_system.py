@@ -406,9 +406,10 @@ class SystemPages:
             apply_btn.set_sensitive(False)
 
             def _worker():
-                snap = hypr_core.snapshot_state()
-                ok, msg = hypr_core.apply_monitor(output, cfg)
-                return {"ok": ok, "msg": msg, "snap": snap}
+                # The revert data (this output's entry before the change) is captured inside the
+                # same locked read-modify-write as the change itself.
+                ok, msg, revert = hypr_core.apply_monitor_revertible(output, cfg)
+                return {"ok": ok, "msg": msg, "revert": revert}
 
             def _done(res):
                 apply_btn.set_sensitive(True)
@@ -416,14 +417,14 @@ class SystemPages:
                     err = res.get("msg") or res.get("error") if isinstance(res, dict) else ""
                     self.app.toast(err or _("Could not apply display settings."))
                     return
-                self._confirm_display_settings(res["snap"])
+                self._confirm_display_settings(res["revert"])
 
             run_async(self.app, _worker, _done, busy_text=_("Applying display settings…"))
 
         apply_btn.connect("clicked", _on_apply)
         return group
 
-    def _confirm_display_settings(self, snap: dict) -> None:
+    def _confirm_display_settings(self, revert: dict) -> None:
         remaining = [_DISPLAY_REVERT_SECONDS]
         resolved = [False]
         timer_id = [0]
@@ -457,7 +458,7 @@ class SystemPages:
 
             run_async(
                 self.app,
-                lambda: hypr_core.restore_state(snap),
+                lambda: hypr_core.revert_monitor(revert),
                 _done,
                 busy_text=_("Reverting display settings…"),
             )

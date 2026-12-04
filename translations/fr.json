@@ -309,7 +309,6 @@
   "Manage audio output, input, application volumes, and hardware profiles.": "Gérez la sortie audio, l'entrée, le volume des applications et les profils matériels.",
   "Manage installed Omarchy shell plugins and updates in the sidebar, when other plugins are installed.": "Gérer les plugins installés du shell Omarchy et leurs mises à jour dans la barre latérale, lorsque d’autres plugins sont installés.",
   "Manage the installed Omarchy plugins: bar places, settings, updates, removal.": "Gérer les plugins Omarchy installés : places dans la barre, réglages, mises à jour, suppression.",
-  "Maprisma AI helper, web search, local & coding agents": "Assistant IA Maprisma, recherche web, agents locaux et de code",
   "Maprisma Apps": "Apps Maprisma",
   "Maprisma apps": "Apps Maprisma",
   "Maprisma apps and AI (the helper Maprisma apps share) in the sidebar, when a Maprisma app is installed.": "Apps Maprisma et IA (l’assistant partagé par les apps Maprisma) dans la barre latérale, si une app Maprisma est installée.",
@@ -619,5 +618,6 @@
   "{0} total · {1} external · {2} listening": "{0} au total · {1} externes · {2} en écoute",
   "{0} will no longer launch automatically at login.": "{0} ne se lancera plus automatiquement à la connexion.",
   "{0} · Gateway: {1}": "{0} · Passerelle : {1}",
-  "Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.": "Non mis à jour : son dossier contient des modifications non validées (commit). Validez-les ou annulez-les, puis mettez à jour."
+  "Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.": "Non mis à jour : son dossier contient des modifications non validées (commit). Validez-les ou annulez-les, puis mettez à jour.",
+  "Maprisma AI helper, web search, model servers & coding agents": "Assistant IA Maprisma, recherche web, serveurs de modèles et agents de code"
 }

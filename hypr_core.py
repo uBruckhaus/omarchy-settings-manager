@@ -12,13 +12,17 @@ does this module append a single marked hook line (`-- omarchy-settings-manager`
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import fcntl
 import json
 import math
 import os
 import re
 import stat
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import plugins_core as core
@@ -35,6 +39,11 @@ HOOK_LINE = (
 )
 
 MAX_HYPRLAND_LUA_BYTES = 512 * 1024
+
+# One writer at a time for everything Settings Manager writes into Hyprland's config (see
+# managed_state_lock). A queued save waits this long for the one before it, then gives up.
+LOCK_WAIT_SECONDS = 120.0
+LOCK_BUSY_MESSAGE = "Another Hyprland settings change is still being applied; try again"
 
 # --- Displays constants --------------------------------------------------------------------------
 
@@ -483,10 +492,6 @@ def read_managed_state() -> dict:
     return _normalize_state(data)
 
 
-def snapshot_state() -> dict:
-    """Return a deep copy of the current managed state (for revert flows)."""
-    return copy.deepcopy(read_managed_state())
-
 
 def _compose_kb_options(inp: dict, combined_layout: str) -> list[str]:
     opts: list[str] = []
@@ -815,8 +820,109 @@ def remove_hook() -> tuple[bool, str]:
     return True, "Removed hook from hyprland.lua"
 
 
-def write_managed_state(state: dict) -> tuple[bool, str]:
-    """Save state JSON privately, write settings-manager.lua atomically, ensure hook, reload Hyprland."""
+# --- One writer at a time ------------------------------------------------------------------------
+#
+# Displays, Input, Animations and Appearance → Cursor all keep their settings in the one
+# hypr-state.json and render them into the one settings-manager.lua; Keyboard Shortcuts adds its
+# hook to the same hyprland.lua. Every save is a read-modify-write of those files followed by a
+# Hyprland reload and, on failure, a rollback to what it found. All of that runs inside
+# managed_state_lock(): a thread lock for this process plus an flock on hypr-state.lock for a second
+# Settings Manager process. A save that starts while another runs waits for it (queued), re-reads
+# the state under the lock, and its rollback puts back exactly the files it found, which already
+# hold every earlier successful save.
+
+_PROCESS_LOCK = threading.Lock()
+_HELD = threading.local()
+
+
+def _lock_path() -> Path:
+    return STATE_FILE.with_name("hypr-state.lock")
+
+
+@contextlib.contextmanager
+def managed_state_lock(timeout: float | None = None):
+    """Hold the one writer lock for the managed Hyprland state (re-entrant in the same thread).
+
+    Raises TimeoutError (an OSError) when another save still holds it after ``timeout`` seconds."""
+    depth = getattr(_HELD, "depth", 0)
+    if depth:
+        _HELD.depth = depth + 1
+        try:
+            yield
+        finally:
+            _HELD.depth -= 1
+        return
+    wait = LOCK_WAIT_SECONDS if timeout is None else max(0.0, float(timeout))
+    deadline = time.monotonic() + wait
+    if not _PROCESS_LOCK.acquire(timeout=wait):
+        raise TimeoutError(LOCK_BUSY_MESSAGE)
+    fd = -1
+    try:
+        lock_path = _lock_path()
+        dfd = core.private_dir_fd(lock_path.parent)
+        try:
+            fd = os.open(
+                lock_path.name,
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                0o600,
+                dir_fd=dfd,
+            )
+        finally:
+            os.close(dfd)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError(f"Refusing unsafe lock file: {lock_path}")
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(LOCK_BUSY_MESSAGE) from None
+                time.sleep(0.05)
+        _HELD.depth = 1
+        try:
+            yield
+        finally:
+            _HELD.depth = 0
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        _PROCESS_LOCK.release()
+
+
+def update_managed_state(change, *, reload: bool = True) -> tuple[bool, str]:
+    """Change the managed state as one critical section: lock, re-read the state, let ``change``
+    edit it in place (it returns an error text to stop, or None), write the files, reload Hyprland
+    and roll back on failure, then unlock. ``reload=False`` (off Hyprland: tests, a TTY) writes the
+    files without reloading."""
+    try:
+        with managed_state_lock():
+            state = read_managed_state()
+            err = change(state)
+            if err:
+                return False, str(err)
+            return _write_managed_state_locked(state, reload=reload)
+    except OSError as exc:
+        return False, str(exc)
+
+
+def _save_section(key: str, value: dict) -> tuple[bool, str]:
+    """Replace one section (monitors, input, animations) of the freshly re-read state, locked."""
+    def change(state: dict) -> None:
+        state[key] = copy.deepcopy(value)
+    return update_managed_state(change)
+
+
+def _write_managed_state_locked(state: dict, *, reload: bool = True) -> tuple[bool, str]:
+    """Save state JSON privately, write settings-manager.lua atomically, ensure hook, reload Hyprland.
+
+    Only called by update_managed_state with managed_state_lock held, so the files snapshotted for
+    the rollback are the ones this save found and no other save can change them meanwhile."""
     clean = _normalize_state(state)
     lua_text = render_lua(clean)
 
@@ -836,9 +942,12 @@ def write_managed_state(state: dict) -> tuple[bool, str]:
         old_lua = _read_regular_text(lua_path)
     except OSError as exc:
         return False, str(exc)
-    pre = core.run(["hyprctl", "configerrors"], timeout=5.0)
-    if not pre.ok:
-        return False, pre.text() or "hyprctl configerrors failed"
+    errors_before = ""
+    if reload:
+        pre = core.run(["hyprctl", "configerrors"], timeout=5.0)
+        if not pre.ok:
+            return False, pre.text() or "hyprctl configerrors failed"
+        errors_before = pre.out.strip()
 
     hook_added = False
 
@@ -858,7 +967,9 @@ def write_managed_state(state: dict) -> tuple[bool, str]:
         rollback()
         return False, str(exc)
 
-    ok, msg = _reload_and_check(pre.out.strip())
+    if not reload:
+        return True, ""
+    ok, msg = _reload_and_check(errors_before)
     if not ok:
         rollback()
         core.run(["hyprctl", "reload"], timeout=5.0)
@@ -867,6 +978,14 @@ def write_managed_state(state: dict) -> tuple[bool, str]:
 
 def reset_all() -> tuple[bool, str]:
     """Full reset: remove hook from hyprland.lua, clear state & settings-manager.lua, reload Hyprland."""
+    try:
+        with managed_state_lock():
+            return _reset_all_locked()
+    except OSError as exc:
+        return False, str(exc)
+
+
+def _reset_all_locked() -> tuple[bool, str]:
     ok_hook, hook_msg = remove_hook()
     if not ok_hook:
         return False, hook_msg
@@ -1037,23 +1156,54 @@ def apply_monitor(output: str, cfg: dict) -> tuple[bool, str]:
     validated, err = _validate_monitor_cfg(output, cfg)
     if validated is None:
         return False, err
-    state = read_managed_state()
-    state["monitors"][output] = validated
-    return write_managed_state(state)
+    ok, msg, _before = apply_monitor_revertible(output, cfg)
+    return ok, msg
 
 
-def restore_state(snapshot: dict) -> tuple[bool, str]:
-    """Restore a previously captured state snapshot (e.g. after 15-second display revert)."""
-    if not isinstance(snapshot, dict):
-        return False, "Invalid snapshot"
-    return write_managed_state(snapshot)
+def apply_monitor_revertible(output: str, cfg: dict) -> tuple[bool, str, dict]:
+    """apply_monitor that also returns what the 15-second revert needs: {"output", "before" (this
+    output's saved entry before the change, None when it had none), "applied"}. Only this one
+    output's entry is captured, inside the same locked read-modify-write as the change."""
+    validated, err = _validate_monitor_cfg(output, cfg)
+    if validated is None:
+        return False, err, {}
+    revert: dict = {"output": output, "applied": copy.deepcopy(validated)}
+
+    def change(state: dict) -> None:
+        before = state["monitors"].get(output)
+        revert["before"] = copy.deepcopy(before) if isinstance(before, dict) else None
+        state["monitors"][output] = validated
+
+    ok, msg = update_managed_state(change)
+    return ok, msg, (revert if ok else {})
+
+
+def revert_monitor(revert: object) -> tuple[bool, str]:
+    """Undo one apply_monitor_revertible: put back only that output's earlier entry, and only while
+    the entry still is the one that apply wrote (a later save of the same display is kept). Every
+    other display, input, animation and cursor setting stays as it is now."""
+    if not isinstance(revert, dict) or not valid_output(revert.get("output")):
+        return False, "Invalid revert data"
+    output = revert["output"]
+    before, applied = revert.get("before"), revert.get("applied")
+    if before is not None and not isinstance(before, dict):
+        return False, "Invalid revert data"
+
+    def change(state: dict) -> str | None:
+        if state["monitors"].get(output) != applied:
+            return "Display settings were changed again; nothing reverted"
+        if before is None:
+            state["monitors"].pop(output, None)
+        else:
+            state["monitors"][output] = copy.deepcopy(before)
+        return None
+
+    return update_managed_state(change)
 
 
 def reset_monitors() -> tuple[bool, str]:
     """Clear all managed monitor overrides, rewrite Lua, and reload Hyprland."""
-    state = read_managed_state()
-    state["monitors"] = {}
-    return write_managed_state(state)
+    return _save_section("monitors", {})
 
 
 # --- Input devices API ---------------------------------------------------------------------------
@@ -1269,16 +1419,12 @@ def save_input(cfg: dict) -> tuple[bool, str]:
     validated, err = _validate_input_cfg(cfg)
     if validated is None:
         return False, err
-    state = read_managed_state()
-    state["input"] = validated
-    return write_managed_state(state)
+    return _save_section("input", validated)
 
 
 def reset_input() -> tuple[bool, str]:
     """Remove all managed input overrides, rewrite Lua, and reload Hyprland."""
-    state = read_managed_state()
-    state["input"] = {}
-    return write_managed_state(state)
+    return _save_section("input", {})
 
 
 # --- Animations API ------------------------------------------------------------------------------
@@ -1423,13 +1569,9 @@ def save_animations(cfg: dict) -> tuple[bool, str]:
     validated, err = _validate_animations_cfg(cfg)
     if validated is None:
         return False, err
-    state = read_managed_state()
-    state["animations"] = validated
-    return write_managed_state(state)
+    return _save_section("animations", validated)
 
 
 def reset_animations() -> tuple[bool, str]:
     """Clear managed animation overrides, rewrite Lua, and reload Hyprland."""
-    state = read_managed_state()
-    state["animations"] = {}
-    return write_managed_state(state)
+    return _save_section("animations", {})

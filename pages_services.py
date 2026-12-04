@@ -129,8 +129,8 @@ class ServicesPages(PageGroup):
         return {
             "notifications": _("Do not disturb, the notification history, crash notifications and reminders of "
                                "the Omarchy shell."),
-            "ai": _("The AI helper all Maprisma apps use and the helpers installed on this PC. Nothing on this "
-                    "page runs a helper or spends tokens."),
+            "ai": _("The AI helper all Maprisma apps use and the helpers that are installed. Nothing on this "
+                    "page sends a question, runs a helper or spends tokens."),
             "voice": _("Omarchy dictation types what you say where the cursor is. Pick and set up a backend, "
                        "test it and see its settings."),
         }.get(key, "")
@@ -367,11 +367,28 @@ class ServicesPages(PageGroup):
 
     # --- 2. AI -------------------------------------------------------------------------------------
 
+    @staticmethod
+    def _ai_destination_row(helper: dict) -> Adw.ActionRow:
+        """Where Maprisma apps send a question now (the helper, and a model server's address) and
+        the warning that it may pass it on. Always shown while a helper is in use: no switch or
+        dismissed hint hides it."""
+        name = str(helper.get("name") or helper.get("id") or "")
+        address = str(helper.get("address") or "")
+        where = _("{0} at {1}").format(name, address) if address else name
+        row = _dim_row(_("Questions from Maprisma apps go to {0}.").format(where),
+                       _("{0} may pass your question on to other services (for example a cloud model); "
+                         "Settings Manager cannot check this.").format(name))
+        row.remove_css_class("sm-dim")
+        row.add_css_class("sm-warn")
+        return row
+
+
     def _fill_ai(self, data: dict) -> list:
         key = "ai"
         groups = []
-        helpers = [h for h in data.get("helpers") or [] if isinstance(h, dict)]
+        helpers = sc.order_helpers([h for h in data.get("helpers") or [] if isinstance(h, dict)])
         names = {h["id"]: h["name"] for h in helpers}
+        by_id = {h["id"]: h for h in helpers}
         shared = data.get("shared") if isinstance(data.get("shared"), dict) else {}
         choice = str(shared.get("helper") or "auto")
         resolved = data.get("resolved")
@@ -383,8 +400,8 @@ class ServicesPages(PageGroup):
         for helper in ready:
             values.append(helper["id"])
             label = helper["name"]
-            if helper.get("local"):
-                label = _("{0} · on this PC").format(label)
+            if helper.get("address"):
+                label = _("{0} at {1}").format(label, helper["address"])
             elif not helper.get("verified"):
                 label = f"{label} {_('(untested)')}"
             labels.append(label)
@@ -392,7 +409,9 @@ class ServicesPages(PageGroup):
                                                 lambda c: _("{0} (not ready)").format(names.get(c, c)))
         combo = _combo(_("AI helper for all Maprisma apps"), labels, index,
                        _("Maprisma Launcher, Theme, Playground, Notifier, Mail and the AI updates of Maprisma "
-                         "Settings use it. Automatic picks the first ready helper that can do the job."))
+                         "Settings use it. Automatic picks the first ready helper in this order: llama-server "
+                         "and LM Studio, then Ollama, then AI agents. A chosen helper that is not ready is not "
+                         "replaced by another one."))
         combo.set_sensitive(not shared.get("broken"))
         self._on_combo(combo, values, lambda helper: self._act(
             key, lambda: sc.set_shared_helper(helper), _("Saving…"), _("Saved."), _("Could not save the AI helper.")))
@@ -406,10 +425,12 @@ class ServicesPages(PageGroup):
         elif not ready:
             group.add(_dim_row(_("No AI helper is installed and signed in.")))
         elif choice != "auto" and resolved != choice:
-            group.add(_dim_row(_("{0} is not installed or not ready here, so Automatic is used.").format(
-                names.get(choice, choice))))
+            group.add(_dim_row(_("{0} is not ready. Maprisma apps then ask no other helper: start or set it up, "
+                                 "or choose another one.").format(names.get(choice, choice))))
         else:
             group.add(_dim_row(_("Saved in {0}").format(sc.short_home(path))))
+        if resolved and not shared.get("broken"):
+            group.add(self._ai_destination_row(by_id.get(resolved) or {"id": resolved, "name": resolved}))
         groups.append(group)
 
         web = Adw.PreferencesGroup(title=escape(_("Web search")))
@@ -431,9 +452,9 @@ class ServicesPages(PageGroup):
         groups.append(web)
 
         agent_helpers = [h for h in helpers if h.get("kind") != "local"]
-        local_helpers = [h for h in helpers if h.get("kind") == "local"]
+        server_helpers = [h for h in helpers if h.get("kind") == "local"]
 
-        found = Adw.PreferencesGroup(title=escape(_("Helpers on this PC")),
+        found = Adw.PreferencesGroup(title=escape(_("Installed helpers")),
                                      description=escape(_("Found by their programs and sign-in files; none of them "
                                                           "was started.")))
         missing = []
@@ -443,8 +464,6 @@ class ServicesPages(PageGroup):
                 continue
             if helper.get("needs_jail"):
                 state = _("Needs bubblewrap (bwrap) to run jailed.")
-            elif helper.get("local"):
-                state = _("On this PC: no tokens, nothing leaves the computer.")
             elif not helper.get("verified"):
                 state = _("Installed; not tested with Maprisma apps yet, its sign-in shows on first use.")
             elif helper.get("ready"):
@@ -463,29 +482,26 @@ class ServicesPages(PageGroup):
             found.add(expander)
         groups.append(found)
 
-        local_group = Adw.PreferencesGroup(
-            title=escape(_("Local LLMs")),
-            description=escape(_("Detected on loopback (Ollama, llama.cpp, LM Studio) and from pi: no tokens, "
-                                 "nothing leaves the computer.")),
+        server_group = Adw.PreferencesGroup(
+            title=escape(_("Model servers")),
+            description=escape(_("Ollama, llama.cpp and LM Studio found on 127.0.0.1, and pi's models; none of "
+                                 "them was started. A model server may pass a question on to other services "
+                                 "(for example a cloud model); Settings Manager cannot check this.")),
         )
-        if local_helpers:
-            for helper in local_helpers:
-                port = helper.get("port")
-                if isinstance(port, int) and not isinstance(port, bool) and port > 0:
-                    state = _("On this PC (127.0.0.1:{0}): no tokens, nothing leaves the computer.").format(port)
-                else:
-                    state = _("On this PC: no tokens, nothing leaves the computer.")
-                row = _row(helper["name"], state)
+        if server_helpers:
+            for helper in server_helpers:
+                address = str(helper.get("address") or "")
+                row = _row(helper["name"], _("Model server at {0}").format(address) if address else _("Ready"))
                 if helper["id"] == resolved:
                     row.add_suffix(_value_label(_("In use")))
-                local_group.add(row)
+                server_group.add(row)
         else:
-            local_group.add(_dim_row(
-                _("No local LLM running"),
-                _("Start Ollama (:11434), llama-server (:8080) or LM Studio (:1234), then refresh to select a local "
-                  "model."),
+            server_group.add(_dim_row(
+                _("No model server running"),
+                _("Start Ollama (:11434), llama-server (:8080) or LM Studio (:1234), then refresh to choose one of "
+                  "its models."),
             ))
-        groups.append(local_group)
+        groups.append(server_group)
 
         omarchy = Adw.PreferencesGroup(title=escape(_("Omarchy and its plugins")))
         agent = str(data.get("omarchy_agent_name") or "")
