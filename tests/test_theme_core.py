@@ -853,6 +853,19 @@ class ApplyTests(ThemeTestCase):
         with mock.patch.object(tc, "_opened_path", return_value=""):
             self.assertIsNone(tc.read_image(wall))
 
+    def test_write_theme_background_state_closes_fd_on_write_error(self):
+        real_close = os.close
+        closed = []
+
+        def counting_close(fd):
+            closed.append(fd)
+            real_close(fd)
+
+        with mock.patch.object(tc.os, "write", side_effect=OSError("disk full")), \
+                mock.patch.object(tc.os, "close", side_effect=counting_close):
+            tc._write_theme_background_state("nord", b"1-a.png\n")
+        self.assertEqual(len(closed), 1)
+
     def test_wallpaper_ok_uses_the_preview_checks(self):
         nord = self.make_theme(self.system, "nord", backgrounds=("1-a.png",))
         wall = nord / "backgrounds/1-a.png"

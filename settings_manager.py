@@ -78,7 +78,7 @@ def _load_version() -> str:
             return ver.strip()
     except (OSError, ValueError):
         pass
-    return "1.6.8"
+    return "1.6.9"
 
 
 VERSION = _load_version()
@@ -1571,14 +1571,22 @@ class SettingsManager(Adw.Application):
         self.updates_status.set_visible(True)
 
         def one(p):
-            folder = Path(p["folder"])
-            count = core.behind_count(folder, fetch=fetch)
-            return p["id"], count, core.incoming_log(folder) if count else ""
+            try:
+                folder = Path(p["folder"])
+                count = core.behind_count(folder, fetch=fetch)
+                return p["id"], count, core.incoming_log(folder) if count else ""
+            except Exception:
+                return p["id"], None, ""
 
         def work():
-            with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
-                results = list(pool.map(one, targets))
-            GLib.idle_add(done, results)
+            results = []
+            try:
+                with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+                    results = list(pool.map(one, targets))
+            except Exception:
+                results = []
+            finally:
+                GLib.idle_add(done, results)
 
         def done(results):
             self.checking = False

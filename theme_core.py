@@ -140,10 +140,10 @@ def read_bytes(path: Path, max_bytes: int, roots: list[str] | None = None) -> by
         if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
             return None
         # The file actually opened (a folder swapped for a link after the check above would lead
-        # elsewhere) must lie inside the roots too.
+        # elsewhere) must lie inside the roots too; /proc/self/fd/<fd> is already canonical.
         if roots is not None:
             opened = _opened_path(fd)
-            if not opened or not inside_roots(Path(opened), roots):
+            if not opened or not any(opened == root or opened.startswith(root.rstrip("/") + "/") for root in roots):
                 return None
         chunks, total = [], 0
         while True:
@@ -968,8 +968,16 @@ def _write_theme_background_state(theme: str, value: bytes | None) -> None:
     except OSError:
         return
     try:
-        os.write(fd, value)
-        os.close(fd)
+        try:
+            view = memoryview(value)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("short write")
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         os.replace(tmp, path)
     except OSError:
         try:

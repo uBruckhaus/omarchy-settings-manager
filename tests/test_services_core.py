@@ -406,6 +406,24 @@ class SharedAiFileTests(TempHome):
         self.assertEqual(sc.set_helper("codex")[0], False)
         self.assertEqual(victim.read_text(), "keep")
 
+    def test_refuses_fifo_lock_and_bounds_flock_wait(self):
+        import fcntl as _fcntl
+        folder = self.root / "config/maprisma-ai"
+        folder.mkdir(parents=True, mode=0o700)
+        lock_path = folder / "settings.lock"
+        os.mkfifo(lock_path)
+        self.assertEqual(sc.set_helper("codex")[0], False)
+        lock_path.unlink()
+        # A held exclusive lock times out cleanly rather than hanging indefinitely.
+        with open(lock_path, "wb") as held:
+            _fcntl.flock(held.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            t = iter([0.0, 6.0])
+            with mock.patch.object(sc.time, "monotonic", side_effect=lambda: next(t, 6.0)), \
+                    mock.patch.object(sc.time, "sleep"):
+                ok, err = sc.set_helper("codex")
+        self.assertFalse(ok)
+        self.assertIn("timed out", err)
+
     def test_validates_values_and_keys(self):
         for bad in ("", " claude", "-x", "a b", "x" * 200, "../etc/passwd" + "\n", "café", None, 5, True,
                     "claude;rm"):

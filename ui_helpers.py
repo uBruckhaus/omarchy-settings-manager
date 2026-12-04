@@ -73,6 +73,13 @@ def guard_text_fields(root: Gtk.Widget, app) -> None:
         if isinstance(widget, Gtk.Text):
             guard_text(widget, app)
             continue
+        # An Adw.Dialog mounts its child (an Adw.AlertDialog its extra child) into the widget tree only
+        # when it is presented, so before present() get_first_child() does not reach them.
+        if isinstance(widget, Adw.Dialog):
+            stack.append(widget.get_child())
+            if isinstance(widget, Adw.AlertDialog):
+                stack.append(widget.get_extra_child())
+            stack = [item for item in stack if item is not None]
         child = widget.get_first_child()
         while child is not None:
             stack.append(child)

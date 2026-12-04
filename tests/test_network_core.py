@@ -709,6 +709,23 @@ class NetworkMonitorTest(unittest.TestCase):
         self.assertNotIn("\x1b", table)
         self.assertIn("DNS: 1.1.1.1, 9.9.9.9", table)
 
+    def test_nmcli_passwd_file_requires_private_0700_dir_and_catches_oserror_on_known(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            permissive = Path(tmp) / "runtime-0755"
+            permissive.mkdir(mode=0o755)
+            permissive.chmod(0o755)
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(permissive)}, clear=False):
+                # Permissive XDG_RUNTIME_DIR is rejected; fallback /tmp/omarchy-wifi-<uid> is 0700.
+                chosen = net._private_temp_dir()
+                self.assertNotEqual(chosen, str(permissive))
+                self.assertEqual(os.stat(chosen).st_mode & 0o077, 0)
+            # If no private dir is available, _connect_nmcli (known_name + password) catches OSError cleanly.
+            with mock.patch.object(core, "run", return_value=core.Result(0, "")), \
+                    mock.patch.object(net, "_private_temp_dir", side_effect=OSError("no private dir")):
+                ok, err = net._connect_nmcli("HomeWiFi", "s3cr3t", "HomeWiFi")
+                self.assertFalse(ok)
+                self.assertIn("no private dir", err)
+
 
 if __name__ == "__main__":
     unittest.main()

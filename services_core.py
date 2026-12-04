@@ -1041,11 +1041,29 @@ def update_shared_ai(key: str, value) -> tuple[bool, str]:
         return False, str(exc)
     try:
         try:
-            lock = os.open("settings.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dfd)
+            lock = os.open(
+                "settings.lock",
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dfd,
+            )
         except OSError as exc:
             return False, f"settings.lock: {exc}"
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_st = os.fstat(lock)
+            if not stat.S_ISREG(lock_st.st_mode) or lock_st.st_uid != os.getuid():
+                return False, "settings.lock: refusing non-regular or foreign file"
+            if lock_st.st_mode & 0o077:
+                os.fchmod(lock, 0o600)
+            deadline = time.monotonic() + 5.0
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        return False, "settings.lock: timed out waiting for lock"
+                    time.sleep(0.05)
             exists, raw = _read_at(dfd, "settings.json", MAX_AI_FILE)
             values: dict = {}
             if exists:

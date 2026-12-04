@@ -315,10 +315,8 @@ def _read_regular_text(path: Path, max_bytes: int = MAX_HYPRLAND_LUA_BYTES) -> s
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
-            os.close(fd)
             raise OSError(f"Refusing non-regular file: {path}")
         if st.st_uid != os.getuid():
-            os.close(fd)
             raise PermissionError(f"File is not owned by current user: {path}")
     except BaseException:
         try:
@@ -390,7 +388,8 @@ def _hyprctl_option(name: str, timeout: float = 5.0):
     return None
 
 
-def _reload_and_check() -> tuple[bool, str]:
+def _reload_and_check(errors_before: str = "") -> tuple[bool, str]:
+    """Reload Hyprland; fail on a reload error or on config errors other than ``errors_before``."""
     reloaded = core.run(["hyprctl", "reload"], timeout=10.0)
     if not reloaded.ok:
         return False, reloaded.text() or "hyprctl reload failed"
@@ -398,9 +397,53 @@ def _reload_and_check() -> tuple[bool, str]:
     if not errors.ok:
         return False, errors.text() or "hyprctl configerrors failed"
     err_text = errors.out.strip()
-    if err_text:
+    if err_text and err_text.lower() not in ("no errors", "none") and err_text != errors_before:
         return False, f"Hyprland config errors: {err_text}"
     return True, "Applied and reloaded Hyprland"
+
+
+def _safe_unlink_regular(path: Path) -> None:
+    """Unlink ``path`` via ``dir_fd`` only after verifying it is a user-owned regular file (no symlink)."""
+    dir_fd = -1
+    try:
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        dir_st = os.fstat(dir_fd)
+        if dir_st.st_uid != os.getuid():
+            return
+        try:
+            file_fd = os.open(
+                path.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                dir_fd=dir_fd,
+            )
+        except OSError:
+            return
+        try:
+            file_st = os.fstat(file_fd)
+            if not stat.S_ISREG(file_st.st_mode) or file_st.st_uid != os.getuid():
+                return
+        finally:
+            os.close(file_fd)
+        os.unlink(path.name, dir_fd=dir_fd)
+    except OSError:
+        pass
+    finally:
+        if dir_fd >= 0:
+            try:
+                os.close(dir_fd)
+            except OSError:
+                pass
+
+
+def _restore_text(path: Path, old_text: str | None) -> None:
+    """Put back a file found before a save: its old text, or no file where there was none."""
+    try:
+        if old_text is None:
+            _safe_unlink_regular(path)
+        else:
+            _atomic_write_text(path, old_text, mode=0o600)
+    except OSError:
+        pass
 
 
 # --- Managed state & Lua rendering ---------------------------------------------------------------
@@ -785,17 +828,41 @@ def write_managed_state(state: dict) -> tuple[bool, str]:
     except OSError as exc:
         return False, str(exc)
 
+    # Snapshot what is there now, so any failure below puts it back. A file that exists but
+    # cannot be read safely stops the save (a rollback would otherwise replace it with nothing).
+    lua_path = settings_lua_path()
     try:
-        core.write_private_json(STATE_FILE, clean)
-        _atomic_write_text(settings_lua_path(), lua_text, mode=0o600)
+        old_state = _read_regular_text(STATE_FILE, max_bytes=core.MAX_MANIFEST)
+        old_lua = _read_regular_text(lua_path)
     except OSError as exc:
         return False, str(exc)
+    pre = core.run(["hyprctl", "configerrors"], timeout=5.0)
+    if not pre.ok:
+        return False, pre.text() or "hyprctl configerrors failed"
 
-    hook_ok, _added, hook_msg = ensure_hook()
-    if not hook_ok:
-        return False, hook_msg
+    hook_added = False
 
-    return _reload_and_check()
+    def rollback() -> None:
+        if hook_added:
+            remove_hook()
+        _restore_text(lua_path, old_lua)
+        _restore_text(STATE_FILE, old_state)
+
+    try:
+        _atomic_write_text(lua_path, lua_text, mode=0o600)
+        hook_ok, hook_added, hook_msg = ensure_hook()
+        if not hook_ok:
+            raise OSError(hook_msg)
+        core.write_private_json(STATE_FILE, clean)
+    except OSError as exc:
+        rollback()
+        return False, str(exc)
+
+    ok, msg = _reload_and_check(pre.out.strip())
+    if not ok:
+        rollback()
+        core.run(["hyprctl", "reload"], timeout=5.0)
+    return ok, msg
 
 
 def reset_all() -> tuple[bool, str]:

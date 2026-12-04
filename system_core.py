@@ -32,6 +32,8 @@ PROC_CPUINFO = Path("/proc/cpuinfo")
 PROC_MEMINFO = Path("/proc/meminfo")
 OS_RELEASE_FILE = Path("/etc/os-release")
 HOSTNAME_FILE = Path("/etc/hostname")
+MAX_BT_DEVICES = 200   # devices parsed from one bluetoothctl listing
+MAX_BT_NEARBY = 100    # nearby devices shown / paired devices queried with `info`
 
 
 def _default_app_dirs() -> list[Path]:
@@ -163,50 +165,86 @@ def _read_text_file(path: Path, max_bytes: int = MAX_CONFIG_BYTES, *, nofollow: 
     return data.decode("utf-8", "replace")
 
 
+def _check_own_dir(dfd: int) -> None:
+    """The directory open on ``dfd`` belongs to this user and nobody else can write into it."""
+    st = os.fstat(dfd)
+    if st.st_uid != os.getuid() or st.st_mode & 0o022:
+        raise OSError("refusing a directory that is not yours or that others can write to")
+
+
 def _atomic_write_text(path: Path, content: str, mode: int = 0o600) -> None:
-    """Atomically write UTF-8 text via mkstemp + fchmod + flush + fsync + replace, refusing symlinks."""
+    """Atomically write UTF-8 text under a pinned parent dir_fd, refusing symlinks.
+
+    The parent must be a real directory owned by this user that nobody else can write to, so no
+    other user can swap the target or the temp file between the checks and the replace."""
     parent = path.parent
     if parent.is_symlink():
         raise OSError("refusing symlink directory")
-    parent.mkdir(parents=True, exist_ok=True)
-    if parent.is_symlink() or not parent.is_dir():
-        raise OSError("target parent is not a real directory")
-
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        st = None
-    if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
-        raise OSError("refusing to overwrite symlink or non-regular file")
-
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dfd = os.open(str(parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    mode = (mode & 0o644) or 0o600
     encoded = content.encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(parent))
-    closed = False
+    tmp_name = ""
+    fd = -1
     try:
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "wb") as handle:
-            closed = True
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
+        _check_own_dir(dfd)
         try:
-            st_after = os.lstat(path)
+            st = os.lstat(path.name, dir_fd=dfd)
+        except FileNotFoundError:
+            st = None
+        if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
+            raise OSError("refusing to overwrite symlink or non-regular file")
+
+        for _attempt in range(20):
+            candidate = f".{path.name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+            try:
+                fd = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    mode,
+                    dir_fd=dfd,
+                )
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise OSError("no free temporary name")
+
+        os.fchmod(fd, mode)
+        view = memoryview(encoded)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+
+        try:
+            st_after = os.lstat(path.name, dir_fd=dfd)
         except FileNotFoundError:
             st_after = None
         if st_after is not None and (stat.S_ISLNK(st_after.st_mode) or not stat.S_ISREG(st_after.st_mode)):
             raise OSError("refusing to overwrite symlink or non-regular file")
-        os.replace(tmp_name, str(path))
-    except BaseException:
-        if not closed:
+        os.replace(tmp_name, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        tmp_name = ""
+    finally:
+        if fd >= 0:
             try:
                 os.close(fd)
             except OSError:
                 pass
+        if tmp_name:
+            try:
+                os.unlink(tmp_name, dir_fd=dfd)
+            except OSError:
+                pass
         try:
-            os.unlink(tmp_name)
+            os.close(dfd)
         except OSError:
             pass
-        raise
 
 
 # --- 1. Sound (PipeWire / PulseAudio via pactl) --------------------------------------------------
@@ -441,9 +479,12 @@ def _parse_bt_kv(text: str) -> dict[str, str]:
 
 
 def _parse_bt_devices(text: str) -> list[tuple[str, str]]:
+    """At most MAX_BT_DEVICES devices: nearby advertisers can fill BlueZ's list with thousands."""
     devices: list[tuple[str, str]] = []
     seen: set[str] = set()
     for raw in text.splitlines():
+        if len(devices) >= MAX_BT_DEVICES:
+            break
         line = _ANSI_RE.sub("", raw).strip()
         match = _BT_DEVICE_RE.match(line)
         if not match:
@@ -529,7 +570,7 @@ def read_bluetooth() -> dict:
     paired_list = _parse_bt_devices(paired_res.out) if paired_res.ok else []
 
     paired: list[dict] = []
-    for mac, fallback_name in paired_list:
+    for mac, fallback_name in paired_list[:MAX_BT_NEARBY]:
         info_res = core.run(["bluetoothctl", "--", "info", mac], timeout=10)
         info = _parse_bt_kv(info_res.out) if info_res.ok else {}
         paired.append({
@@ -604,6 +645,8 @@ def bt_scan(seconds: int = 6) -> dict:
         if not name or name.replace("-", ":").upper() == mac.upper():
             continue
         nearby.append({"mac": mac, "name": name})
+        if len(nearby) >= MAX_BT_NEARBY:
+            break
     return {"ok": True, "error": "", "devices": nearby}
 
 
@@ -744,7 +787,7 @@ def save_idle_timeouts(screensaver_s: int, lock_s: int) -> tuple[bool, str]:
         return True, ""
 
     try:
-        mode = stat.S_IMODE(os.lstat(SHELL_JSON).st_mode) or 0o644
+        mode = (stat.S_IMODE(os.lstat(SHELL_JSON).st_mode) & 0o644) or 0o644
     except OSError as exc:
         return False, str(exc)
     if _read_text_file(SHELL_JSON, max_bytes=MAX_SHELL_JSON_BYTES, nofollow=True) != text:
@@ -1014,21 +1057,60 @@ def add_autostart(desktop_id: str) -> tuple[bool, str]:
     if cleaned is None:
         return False, "invalid desktop entry"
 
-    target = AUTOSTART_DIR / desktop_id
     try:
-        st = os.lstat(target)
-    except FileNotFoundError:
-        st = None
-    if st is not None:
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            return False, "refusing symlink or non-regular target"
-        return False, "already in autostart"
-
-    try:
-        _atomic_write_text(target, cleaned, mode=0o644)
+        AUTOSTART_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dfd = os.open(str(AUTOSTART_DIR), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as exc:
         return False, str(exc)
-    return True, ""
+    fd = -1
+    created = False
+    try:
+        _check_own_dir(dfd)
+        try:
+            fd = os.open(
+                desktop_id,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o644,
+                dir_fd=dfd,
+            )
+            created = True
+        except FileExistsError:
+            try:
+                st = os.lstat(desktop_id, dir_fd=dfd)
+            except OSError as exc:
+                return False, str(exc)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                return False, "refusing symlink or non-regular target"
+            return False, "already in autostart"
+        os.fchmod(fd, 0o644)
+        view = memoryview(cleaned.encode("utf-8"))
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = -1
+        created = False
+        return True, ""
+    except OSError as exc:
+        return False, str(exc)
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if created:
+            try:
+                os.unlink(desktop_id, dir_fd=dfd)
+            except OSError:
+                pass
+        try:
+            os.close(dfd)
+        except OSError:
+            pass
 
 
 def remove_autostart(desktop_id: str) -> tuple[bool, str]:
@@ -1043,6 +1125,7 @@ def remove_autostart(desktop_id: str) -> tuple[bool, str]:
     except OSError as exc:
         return False, str(exc)
     try:
+        _check_own_dir(dfd)
         try:
             st = os.lstat(desktop_id, dir_fd=dfd)
         except FileNotFoundError:

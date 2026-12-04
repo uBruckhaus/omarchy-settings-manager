@@ -344,28 +344,69 @@ def _dbm_to_percent(dbm: int) -> int:
 
 # --- secret-safe command helpers -----------------------------------------------------------------
 
-def _private_temp_dir() -> str | None:
-    """Return $XDG_RUNTIME_DIR if it is a verified private directory owned by us, else None."""
-    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
-    if not runtime or not os.path.isabs(runtime):
-        return None
+def _verify_private_dir(path: str) -> bool:
+    """Return True iff `path` is a real directory owned by us with mode 0700 (no group/other bits)."""
+    if not path or not os.path.isabs(path):
+        return False
     try:
-        st = os.lstat(runtime)
+        dfd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
-        return None
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o022):
-        return None
-    return runtime
+        return False
+    try:
+        st = os.fstat(dfd)
+        return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (st.st_mode & 0o077) == 0
+    except OSError:
+        return False
+    finally:
+        os.close(dfd)
+
+
+def _private_temp_dir() -> str:
+    """Return a verified 0700 private directory owned by us ($XDG_RUNTIME_DIR or /tmp/omarchy-wifi-<uid>).
+
+    Raises OSError if neither can be verified as a private directory (never falls back to shared /tmp).
+    """
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if _verify_private_dir(runtime):
+        return runtime
+    fallback = f"/tmp/omarchy-wifi-{os.getuid()}"
+    try:
+        os.mkdir(fallback, 0o700)
+    except FileExistsError:
+        pass
+    if _verify_private_dir(fallback):
+        return fallback
+    raise OSError("no private temporary directory available for Wi-Fi credentials")
 
 
 def _with_nmcli_passwd_file(password: str, fn):
-    """Create a private 0600 temp file for nmcli passwd-file, run fn(path), and always delete it."""
+    """Create a private 0600 temp file under a pinned 0700 dir for nmcli passwd-file, run fn(path), and delete it."""
     base_dir = _private_temp_dir()
-    fd, tmp_path = tempfile.mkstemp(prefix="omarchy-wifi-", dir=base_dir)
+    dfd = os.open(base_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    tmp_name = ""
+    fd = -1
     try:
-        os.fchmod(fd, 0o600)
-        payload = f"802-11-wireless-security.psk:{password}\n".encode("utf-8")
+        st = os.fstat(dfd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or (st.st_mode & 0o077) != 0:
+            raise OSError("temporary directory is not private")
+        for _attempt in range(20):
+            candidate = f"omarchy-wifi-{os.getpid()}-{os.urandom(6).hex()}"
+            try:
+                fd = os.open(
+                    candidate,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    0o600,
+                    dir_fd=dfd,
+                )
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise OSError("no free temporary name for Wi-Fi credentials")
         try:
+            os.fchmod(fd, 0o600)
+            payload = f"802-11-wireless-security.psk:{password}\n".encode("utf-8")
             view = memoryview(payload)
             while view:
                 written = os.write(fd, view)
@@ -375,10 +416,21 @@ def _with_nmcli_passwd_file(password: str, fn):
             os.fsync(fd)
         finally:
             os.close(fd)
-        return fn(tmp_path)
+            fd = -1
+        return fn(os.path.join(base_dir, tmp_name))
     finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_name:
+            try:
+                os.unlink(tmp_name, dir_fd=dfd)
+            except OSError:
+                pass
         try:
-            os.unlink(tmp_path)
+            os.close(dfd)
         except OSError:
             pass
 
@@ -968,13 +1020,16 @@ def _connect_nmcli(ssid: str, password: str | None, known_name: str | None) -> t
             res = core.run(["nmcli", "-w", "20", "connection", "up", "id", known_name], timeout=30)
         else:
             core.run(["nmcli", "connection", "modify", "id", known_name, "wifi-sec.psk-flags", "0"], timeout=15)
-            res = _with_nmcli_passwd_file(
-                password,
-                lambda tmp: core.run(
-                    ["nmcli", "-w", "20", "connection", "up", "id", known_name, "passwd-file", tmp],
-                    timeout=30,
-                ),
-            )
+            try:
+                res = _with_nmcli_passwd_file(
+                    password,
+                    lambda tmp: core.run(
+                        ["nmcli", "-w", "20", "connection", "up", "id", known_name, "passwd-file", tmp],
+                        timeout=30,
+                    ),
+                )
+            except OSError as exc:
+                return False, clean_text(str(exc), 160) or "Failed to write temporary credentials file"
         if res.ok:
             return True, f"Connected to {clean_text(ssid, MAX_SSID)}"
         msg = _extract_error(res)

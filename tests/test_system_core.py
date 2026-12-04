@@ -361,6 +361,22 @@ class BluetoothTest(unittest.TestCase):
             run.assert_not_called()
 
 
+    def test_bt_device_lists_are_capped(self):
+        flood = "".join(f"Device AA:BB:CC:{i // 65536 % 256:02X}:{i // 256 % 256:02X}:{i % 256:02X} Spam{i}\n"
+                        for i in range(5000))
+        self.assertEqual(len(sc._parse_bt_devices(flood)), sc.MAX_BT_DEVICES)
+
+        def fake_run(argv, **_kw):
+            if argv[:2] == ["bluetoothctl", "devices"] and len(argv) == 2:
+                return core.Result(0, flood)
+            return core.Result(0, "")
+
+        with mock.patch.object(core, "run", side_effect=fake_run):
+            res = sc.bt_scan(2)
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(res["devices"]), sc.MAX_BT_NEARBY)
+
+
 # --- 3. Power tests ------------------------------------------------------------------------------
 
 class PowerTest(unittest.TestCase):
@@ -451,6 +467,25 @@ class PowerTest(unittest.TestCase):
             self.assertIn("\U000f02dc", updated)          # written as UTF-8, not \\u escapes
             self.assertEqual(conf.stat().st_mode & 0o777, 0o644)
             self.assertEqual(list(Path(tmp).iterdir()), [conf])   # no temp file left
+
+    def test_save_idle_timeouts_drops_write_and_special_bits_and_refuses_shared_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "shell.json"
+            conf.write_text(SAMPLE_SHELL_JSON)
+            conf.chmod(0o4777)
+            with self._patch_paths(conf, Path(tmp) / "awake"):
+                self.assertEqual(sc.save_idle_timeouts(0, 900), (True, ""))
+            self.assertEqual(conf.stat().st_mode & 0o7777, 0o644)
+
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            shared.chmod(0o777)
+            other = shared / "shell.json"
+            other.write_text(SAMPLE_SHELL_JSON)
+            with self._patch_paths(other, Path(tmp) / "awake"):
+                ok, _err = sc.save_idle_timeouts(0, 900)
+            self.assertFalse(ok)
+            self.assertEqual(other.read_text(), SAMPLE_SHELL_JSON)
 
     def test_save_idle_timeouts_adds_missing_idle_section(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -619,6 +654,17 @@ Exec=notes
                 # Remove
                 self.assertEqual(sc.remove_autostart("notes.desktop"), (True, ""))
                 self.assertFalse(created.exists())
+
+    def test_remove_autostart_refuses_a_directory_others_can_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            auto_dir = Path(tmp) / "autostart"
+            auto_dir.mkdir()
+            entry = auto_dir / "notes.desktop"
+            entry.write_text("[Desktop Entry]\nName=Notes\n")
+            auto_dir.chmod(0o777)
+            with mock.patch.object(sc, "AUTOSTART_DIR", auto_dir):
+                self.assertFalse(sc.remove_autostart("notes.desktop")[0])
+            self.assertTrue(entry.exists())
 
     def test_applications_hostile_inputs_symlinks_and_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -887,7 +887,7 @@ class TunePages(PageGroup):
 
         toolbar.set_content(content)
         dialog.set_child(toolbar)
-        guard_text_fields(dialog, self.app)
+        guard_text_fields(toolbar, self.app)
         dialog.present(self.app.window)
         search.grab_focus()
 

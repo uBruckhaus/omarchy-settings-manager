@@ -2408,37 +2408,7 @@ def save_and_apply(state: dict, *, reload_hypr: bool = True) -> tuple[bool, str]
     return True, "Applied and reloaded Hyprland"
 
 
-def _safe_unlink_regular(path: Path) -> None:
-    """Unlink ``path`` via ``dir_fd`` only after verifying it is a user-owned regular file (no symlink)."""
-    dir_fd = -1
-    try:
-        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        dir_st = os.fstat(dir_fd)
-        if dir_st.st_uid != os.getuid():
-            return
-        try:
-            file_fd = os.open(
-                path.name,
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
-                dir_fd=dir_fd,
-            )
-        except OSError:
-            return
-        try:
-            file_st = os.fstat(file_fd)
-            if not stat.S_ISREG(file_st.st_mode) or file_st.st_uid != os.getuid():
-                return
-        finally:
-            os.close(file_fd)
-        os.unlink(path.name, dir_fd=dir_fd)
-    except OSError:
-        pass
-    finally:
-        if dir_fd >= 0:
-            try:
-                os.close(dir_fd)
-            except OSError:
-                pass
+_safe_unlink_regular = hypr_core._safe_unlink_regular
 
 
 def _rollback(lua_path: Path, old_lua: str | None, old_state: str | None, hook_added: bool = False) -> None:

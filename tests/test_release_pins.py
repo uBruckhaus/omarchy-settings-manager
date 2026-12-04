@@ -27,25 +27,25 @@ class ReleasePinsTest(unittest.TestCase):
                     self.assertGreater(size, 0)
                     self.assertIn(tag.lstrip("v"), name)
 
-    def test_settings_pin_is_the_reviewed_0160_build(self):
-        # Maprisma Settings 0.16.0 (verified against the built and uploaded release asset)
+    def test_settings_pin_is_the_reviewed_0161_build(self):
+        # Maprisma Settings 0.16.1 (verified against the built and uploaded release asset)
         tag, files = rp.RELEASE_PINS["maprisma/settings"]
-        self.assertEqual(tag, "v0.16.0")
-        self.assertEqual(files["x86_64"], ("Maprisma-Settings-0.16.0-x86_64.AppImage",
-                                           "51166d23a7c2773eb8c7f14c809186c3c1d4de5b6379fd5bae050856b83e0b61",
-                                           27515384))
+        self.assertEqual(tag, "v0.16.1")
+        self.assertEqual(files["x86_64"], ("Maprisma-Settings-0.16.1-x86_64.AppImage",
+                                           "7f53652d3e6646f9e80623164fb6b5a06ec92cd929402ede88057a2e94bfa595",
+                                           27519480))
         release = rp.pinned_release("maprisma/settings", arch="x86_64")
         self.assertEqual(release["appimage"]["url"], "https://github.com/maprisma/settings/releases/download/"
-                                                     "v0.16.0/Maprisma-Settings-0.16.0-x86_64.AppImage")
-        self.assertEqual(release["version"], "0.16.0")
+                                                     "v0.16.1/Maprisma-Settings-0.16.1-x86_64.AppImage")
+        self.assertEqual(release["version"], "0.16.1")
 
     def test_every_pin_is_the_reviewed_build(self):
         # Exact values per app, so an accidental edit of one pin fails here and not only on install.
         reviewed = {
             "maprisma/maprisma": ("v2.2.0", "Maprisma-2.2.0-x86_64.AppImage",
                                   "847c61d2a34c04137e65f95d90e0911fff2de3d7822bce8db62c5be393cdb9b8", 59152888),
-            "maprisma/settings": ("v0.16.0", "Maprisma-Settings-0.16.0-x86_64.AppImage",
-                                  "51166d23a7c2773eb8c7f14c809186c3c1d4de5b6379fd5bae050856b83e0b61", 27515384),
+            "maprisma/settings": ("v0.16.1", "Maprisma-Settings-0.16.1-x86_64.AppImage",
+                                  "7f53652d3e6646f9e80623164fb6b5a06ec92cd929402ede88057a2e94bfa595", 27519480),
             "maprisma/launcher": ("v0.5.3", "Maprisma-Launcher-0.5.3-x86_64.AppImage",
                                   "58c764fbf041f4daf80798199e0f0ec3bf613019658a74b8af7d05425e5823de", 15727096),
             "maprisma/theme": ("v0.8.3", "Maprisma-Theme-0.8.3-x86_64.AppImage",

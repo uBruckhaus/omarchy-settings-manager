@@ -251,18 +251,80 @@ class HookAndPersistenceTest(_HyprTempMixin, unittest.TestCase):
         self.assertTrue((self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).exists())
         self.assertFalse((self.hypr_dir / "hyprland.lua").exists())
 
-    def test_configerrors_reported_as_failure(self):
+    def test_configerrors_reported_as_failure_and_rolled_back(self):
+        hyprland = self.hypr_dir / "hyprland.lua"
+        original = "-- user hyprland.lua\n"
+        hyprland.write_text(original)
+        lua_file = self.hypr_dir / hypr_core.SETTINGS_LUA_NAME
+        calls = {"configerrors": 0}
+
         def fake_err(argv, **_kw):
             if argv[:2] == ["hyprctl", "reload"]:
                 return core.Result(0, "ok\n")
             if argv[:2] == ["hyprctl", "configerrors"]:
-                return core.Result(0, "config error at line 3\n")
+                calls["configerrors"] += 1
+                return core.Result(0, "\n" if calls["configerrors"] == 1 else "config error at line 3\n")
             return core.Result(1, "", "unexpected")
 
         with mock.patch.object(core, "run", side_effect=fake_err):
             ok, msg = hypr_core.save_input({"kb_layout": "us"})
         self.assertFalse(ok)
         self.assertIn("config error at line 3", msg)
+        # Nothing of the failed save is left behind: no Lua file, no state, no hook.
+        self.assertFalse(lua_file.exists())
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(hyprland.read_text(), original)
+
+    def test_failed_save_restores_previous_files(self):
+        hyprland = self.hypr_dir / "hyprland.lua"
+        hyprland.write_text("-- user hyprland.lua\n")
+        with mock.patch.object(core, "run", side_effect=_hyprctl_ok):
+            self.assertTrue(hypr_core.save_input({"kb_layout": "de"})[0])
+        lua_file = self.hypr_dir / hypr_core.SETTINGS_LUA_NAME
+        lua_before = lua_file.read_text()
+        state_before = self.state_file.read_text()
+        hook_before = hyprland.read_text()
+
+        def reload_fails(argv, **_kw):
+            if argv[:2] == ["hyprctl", "reload"]:
+                return core.Result(1, "", "reload broke")
+            return _hyprctl_ok(argv)
+
+        with mock.patch.object(core, "run", side_effect=reload_fails):
+            ok, msg = hypr_core.save_input({"kb_layout": "fr"})
+        self.assertFalse(ok)
+        self.assertIn("reload broke", msg)
+        self.assertEqual(lua_file.read_text(), lua_before)
+        self.assertEqual(self.state_file.read_text(), state_before)
+        self.assertEqual(hyprland.read_text(), hook_before)
+
+    def test_pre_existing_config_error_does_not_fail_the_save(self):
+        def same_error(argv, **_kw):
+            if argv[:2] == ["hyprctl", "reload"]:
+                return core.Result(0, "ok\n")
+            if argv[:2] == ["hyprctl", "configerrors"]:
+                return core.Result(0, "user error at line 9\n")
+            return core.Result(1, "", "unexpected")
+
+        with mock.patch.object(core, "run", side_effect=same_error):
+            ok, _msg = hypr_core.save_input({"kb_layout": "us"})
+        self.assertTrue(ok)
+        self.assertTrue((self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).exists())
+
+    def test_read_regular_text_closes_a_refused_fd_once(self):
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        real_close = os.close
+        closed = []
+
+        def counting_close(fd):
+            closed.append(fd)
+            real_close(fd)
+
+        with mock.patch.object(hypr_core.os, "close", side_effect=counting_close):
+            with self.assertRaises(OSError):
+                hypr_core._read_regular_text(fifo)
+        self.assertEqual(len(closed), 1)
 
     def test_sections_compose_without_losing_each_other(self):
         with mock.patch.object(core, "run", side_effect=_hyprctl_ok):
