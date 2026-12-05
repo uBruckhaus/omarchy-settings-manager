@@ -13,15 +13,15 @@ import platform
 
 # repo: (tag, {machine: (AppImage file name, SHA-256, size in bytes)})
 RELEASE_PINS: dict[str, tuple[str, dict[str, tuple[str, str, int]]]] = {
-    "maprisma/maprisma": ("v2.2.4", {
-        "x86_64": ("Maprisma-2.2.4-x86_64.AppImage",
-                   "549ad629746fbb9e0cd7a7b3d008d055f0d2686672e78bcf91e079d692547ee7", 59124216)}),
+    "maprisma/maprisma": ("v2.2.5", {
+        "x86_64": ("Maprisma-2.2.5-x86_64.AppImage",
+                   "8bf1a596101cbae569887e1686764367683a886429ad1f0a5ae94c48cd8455d5", 59030008)}),
     "maprisma/settings": ("v0.16.4", {
         "x86_64": ("Maprisma-Settings-0.16.4-x86_64.AppImage",
                    "518c87487e0f74aecd21e4de0c8caf7ac55e8b88d64d526ac52fcb929d7462a2", 27548152)}),
-    "maprisma/launcher": ("v0.5.5", {
-        "x86_64": ("Maprisma-Launcher-0.5.5-x86_64.AppImage",
-                   "4d3a7cbbce3bc6d006eaf84695f1d4ff913951810add7af848d7392c0636be6b", 15731192)}),
+    "maprisma/launcher": ("v0.5.7", {
+        "x86_64": ("Maprisma-Launcher-0.5.7-x86_64.AppImage",
+                   "02b5f588440a73fb435354d5a7c8d1ef731ec388f96265fde07f73f3a6ba6924", 15759864)}),
     "maprisma/theme": ("v0.8.6", {
         "x86_64": ("Maprisma-Theme-0.8.6-x86_64.AppImage",
                    "3c21df5194a454a30956a10c6009e493029399b5cd4ab930bcb76aec541bc929", 27417080)}),
