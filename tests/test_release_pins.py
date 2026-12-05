@@ -42,8 +42,8 @@ class ReleasePinsTest(unittest.TestCase):
     def test_every_pin_is_the_reviewed_build(self):
         # Exact values per app, so an accidental edit of one pin fails here and not only on install.
         reviewed = {
-            "maprisma/maprisma": ("v2.2.7", "Maprisma-2.2.7-x86_64.AppImage",
-                                  "19e1fd448b7fa0fa6b68624bd08868d44612d89f1fdffba1fea3d10f4c7fc429", 59070968),
+            "maprisma/maprisma": ("v2.2.8", "Maprisma-2.2.8-x86_64.AppImage",
+                                  "be2d51520ca9f6ce9bd64a5367f9f1e33168dcefc77e16f390f26d7c217f1c1e", 59083256),
             "maprisma/settings": ("v0.16.5", "Maprisma-Settings-0.16.5-x86_64.AppImage",
                                   "11a7291b0ea2d5339d84a8a6965a9d426410647a3509a75065027b99e6aabb5b", 27548152),
             "maprisma/launcher": ("v0.5.8", "Maprisma-Launcher-0.5.8-x86_64.AppImage",
