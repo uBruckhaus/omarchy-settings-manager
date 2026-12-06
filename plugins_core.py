@@ -33,10 +33,10 @@ SECTIONS = ("left", "centerBegin", "center", "centerEnd", "tray", "right")
 # "center" means beside the clock, Omarchy itself turns it into centerEnd).
 PUT_SECTIONS = ("left", "centerBegin", "centerEnd", "tray", "right")
 
-ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-SETTING_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-GITHUB_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
-SSH_GITHUB_RE = re.compile(r"^git@github\.com:([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?$")
+ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+SETTING_KEY_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]{0,63}\Z")
+GITHUB_RE = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?\Z")
+SSH_GITHUB_RE = re.compile(r"\Agit@github\.com:([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\Z")
 
 MAX_MANIFEST = 256 * 1024
 MAX_OUTPUT = 4 * 1024 * 1024

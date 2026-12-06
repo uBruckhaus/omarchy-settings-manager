@@ -179,7 +179,8 @@ class AppsPages(PageGroup):
             self._discover_on_next_load = False
         self.checking_releases = True
         force = bool(self.releases_at)
-        self._set_status("apps", _("Asking GitHub for the latest releases…"))
+        self._asking_releases = bool(repos)
+        self._set_status("apps", self._checking_text())
 
         def work():
             releases = apps_core.check_releases(repos, force=force) if repos else {}
@@ -204,6 +205,11 @@ class AppsPages(PageGroup):
             self.render("apps")
 
         run_async(self.app, work, done)
+
+    def _checking_text(self) -> str:
+        if getattr(self, "_asking_releases", True):
+            return _("Asking GitHub for the latest releases…")
+        return _("Checking GitHub for Maprisma apps…")
 
     def _set_status(self, key: str, text: str) -> None:
         status = self.status.get(key)
@@ -301,7 +307,7 @@ class AppsPages(PageGroup):
         available = [a for a in [*data.get("available", []), *extra]
                      if self._matches(words, a["name"], a.get("repo"), a.get("description"))]
         if self.checking_releases:
-            self._set_status("apps", _("Asking GitHub for the latest releases…"))
+            self._set_status("apps", self._checking_text())
         elif self.releases_at:
             pending = sum(1 for a in data.get("installed", []) if self._maprisma_update(a))
             asked = [a for a in [*data.get("installed", []), *data.get("available", [])]

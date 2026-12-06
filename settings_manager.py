@@ -1470,9 +1470,9 @@ class SettingsManager(Adw.Application):
         self.stack.add_named(scrolled(box), "plugins")
 
     def refresh_plugins_page(self):
-        """Reload installed plugins and discover uninstalled uBruckhaus plugins on explicit Refresh."""
+        """Reload the installed plugins (local only). Asking the Marketplace and GitHub for new
+        plugins happens only from the Refresh buttons of the "New Omarchy Plugins" group."""
         self.reload()
-        self.discover_new_plugins(force=self.plugins_discovered_once)
 
     def discover_new_plugins(self, force: bool = False):
         if self.discovering_plugins:

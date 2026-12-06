@@ -154,5 +154,6 @@
   "Apps with a reviewed AppImage can be installed here; the others are available on GitHub.": "Le app con un'AppImage verificata si possono installare qui; le altre sono disponibili su GitHub.",
   "Available on GitHub": "Disponibile su GitHub",
   "Available on GitHub · {0}": "Disponibile su GitHub · {0}",
-  "GitHub couldn't be reached (offline or rate limit).": "Impossibile raggiungere GitHub (offline o limite di richieste)."
+  "GitHub couldn't be reached (offline or rate limit).": "Impossibile raggiungere GitHub (offline o limite di richieste).",
+  "Checking GitHub for Maprisma apps…": "Ricerca di app Maprisma su GitHub…"
 }

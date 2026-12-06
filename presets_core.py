@@ -1303,7 +1303,7 @@ def apply_scoped_undo(fresh: dict, before: dict, after: dict) -> dict:
     return clean_store(merged)
 
 
-_UNDO_GLOBAL_LIVE_KEYS = ("active", "maxWindows", "defaultSplit", "defaultAutoPresets")
+_UNDO_GLOBAL_LIVE_KEYS = ("maxWindows", "defaultSplit", "defaultAutoPresets")
 _UNDO_WS_LIVE_MAPS = ("workspaceCaps", "workspaceAutoPresets", "workspaceModes", "workspaceSplits")
 
 
@@ -1312,8 +1312,9 @@ def undo_live_workspaces(before: dict, after: dict) -> list[int]:
 
     Mirrors :func:`apply_scoped_undo`: a per-workspace change re-applies only
     that workspace; only a change of a global layout setting re-applies all of
-    them. Saved App Preset contents and ``autoMoveOnRestore`` never touch the
-    live layout (except a change of a workspace's manual mode).
+    them. Saved App Preset contents, ``active`` and ``autoMoveOnRestore`` never
+    touch the live layout (except a change of a workspace's manual mode), just
+    as the original actions did not.
     """
     prev = clean_store(before)
     post = clean_store(after)

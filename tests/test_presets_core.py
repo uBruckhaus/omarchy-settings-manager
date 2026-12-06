@@ -1448,6 +1448,8 @@ class ReviewRound1620Tests(unittest.TestCase):
         self.assertEqual(pc.undo_live_workspaces(apps_before, manual_after), [2])
         # A global layout setting re-applies every workspace.
         self.assertEqual(pc.undo_live_workspaces({"maxWindows": 2}, {"maxWindows": 3}), list(pc.SHOWN_WORKSPACES))
+        # The tiling switch itself never changed live layouts, so its Undo doesn't either.
+        self.assertEqual(pc.undo_live_workspaces({"active": True}, {"active": False}), [])
 
     def test_apply_all_limits_live_change_to_given_workspaces(self):
         calls = []

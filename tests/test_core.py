@@ -74,6 +74,8 @@ class ValuesTest(unittest.TestCase):
         self.assertTrue(core.valid_id("ubruckhaus.wlan-monitor"))
         for bad in ("", "../x", "a/b", "-x", "a..b", None, "x" * 200):
             self.assertFalse(core.valid_id(bad))
+        self.assertFalse(core.valid_id("ubruckhaus.test\n"))
+        self.assertFalse(core.valid_marketplace_url(core.MARKETPLACE_PLUGIN_URL.format("ubruckhaus.test\n")))
         self.assertEqual(core.repo_web_url("git@github.com:me/repo.git"), "https://github.com/me/repo")
         self.assertEqual(core.repo_web_url("https://github.com/me/repo.git"), "https://github.com/me/repo")
         self.assertEqual(core.repo_web_url("/mnt/Data/Projects/x"), "")

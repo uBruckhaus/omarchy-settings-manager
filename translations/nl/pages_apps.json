@@ -154,5 +154,6 @@
   "Apps with a reviewed AppImage can be installed here; the others are available on GitHub.": "Apps met een gecontroleerde AppImage kun je hier installeren; de andere zijn beschikbaar op GitHub.",
   "Available on GitHub": "Beschikbaar op GitHub",
   "Available on GitHub · {0}": "Beschikbaar op GitHub · {0}",
-  "GitHub couldn't be reached (offline or rate limit).": "GitHub kon niet worden bereikt (offline of limiet bereikt)."
+  "GitHub couldn't be reached (offline or rate limit).": "GitHub kon niet worden bereikt (offline of limiet bereikt).",
+  "Checking GitHub for Maprisma apps…": "GitHub doorzoeken naar Maprisma-apps…"
 }

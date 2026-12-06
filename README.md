@@ -86,14 +86,24 @@ automatically when at least one other user plugin is installed besides Settings 
   the Maprisma plugin pins its build): a visible terminal downloads that file into `~/Applications`,
   checks the pinned SHA-256 and never replaces a file. The update mark, Details and Release page name
   the pinned release too, never GitHub's current "latest". A newer release comes with a Settings
-  Manager update that pins it. No password needed.
+  Manager update that pins it. No password needed. The page's **Refresh** button (only that, never
+  page load or `F5`) also lists public Maprisma apps that are not in the catalog yet: it reads the
+  repository lists of the `maprisma` GitHub organization and the `uBruckhaus` user's `maprisma-*`
+  repositories (two unauthenticated GitHub API requests, 2 MiB cap each, cached 10 min). Such apps,
+  and catalog apps without a pin, only get **Open on GitHub**, never a one-click install.
 - **Plugins**: every installed plugin, grouped *In the bar*, *Running in the background* and *Not in
   use*, with a filter, inline update checks (**Check for updates**, **Update all**, and an *Updates
   available* group with expandable incoming commit lists), and a ⋮ menu: put it in the bar (left,
   before or after the centre, tray, right), take it out, switch services and panels on or off, update,
   open its folder, GitHub and marketplace pages, remove. A click opens its **details**: what it is,
   where it sits in the bar (move it with ← / → or "Move to"), and the settings stored in its bar entry
-  in `shell.json`, editable (switches, numbers, text; lists and objects as JSON).
+  in `shell.json`, editable (switches, numbers, text; lists and objects as JSON). The group **New
+  Omarchy Plugins** lists published plugins by uBruckhaus that aren't installed. It is filled only
+  when you click its own **Refresh** button (page load, `F5` and the page's top Refresh stay local):
+  it reads the Omarchy Marketplace `registry.json` (`raw.githubusercontent.com`, 32 MiB cap) and the
+  `uBruckhaus` repository list (GitHub API, 1 MiB cap), unauthenticated, cached 10 min. Each entry
+  offers the marketplace page, the GitHub page and **Copy install command** (puts the
+  `omarchy plugin add …` line on the clipboard); nothing is installed from here.
 - **Network & Wireless**: Wi-Fi, wired and VPN connections via NetworkManager (`nmcli`) or `iwd` (`iwctl`),
   LAN devices and live traffic/socket monitor. Wi-Fi passphrases are never passed on a command line.
 - **Bluetooth**: adapter power, scan, pair/connect/disconnect, trust and remove Bluetooth devices via
@@ -333,6 +343,10 @@ with its process group. Text from manifests and system tools is cleaned before i
   Maprisma Apps asks GitHub's releases API for the latest release of an app that has no pin (`curl`,
   unauthenticated, cached 10 min; every catalog app with a release is pinned now) and Apps asks the update tools (`checkupdates`, `yay`/`paru -Qua`,
   `flatpak remote-ls --updates`). Everything else only when you click it: Update (Omarchy's `git pull`),
+  the Maprisma Apps **Refresh** button (GitHub API: `orgs/maprisma/repos` and `users/uBruckhaus/repos`,
+  2 MiB cap each), the **New Omarchy Plugins** Refresh button (the marketplace `registry.json` from
+  `raw.githubusercontent.com`, 32 MiB cap, and `users/uBruckhaus/repos`, 1 MiB cap; all unauthenticated
+  `curl --proto =https` without redirects, cached 10 min),
   installing a Maprisma AppImage from GitHub (the pinned release, size and SHA-256 checked), system/Flatpak updates, dictation
   installers and Voxtype model setup in a visible terminal, mirror ranking (on non-pinned systems),
   the DNS speed test (two small UDP queries per resolver), Network page connection actions, the Icon
