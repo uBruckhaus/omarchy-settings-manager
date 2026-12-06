@@ -66,8 +66,27 @@ MAX_CMDLINE = 8192
 MAX_LIST_OUTPUT = 4 * 1024 * 1024
 MAX_INFO_OUTPUT = 256 * 1024
 MAX_RELEASE_JSON = 2 * 1024 * 1024
+MAX_ORG_REPOS_JSON = 2 * 1024 * 1024
+MAX_ORG_REPOS = 100
 OWNER_CHUNK = 400                 # .desktop paths per `pacman -Qo` call (argv stays small)
 RELEASE_CACHE_SECONDS = 600
+ORG_FAIL_CACHE_SECONDS = 60
+GITHUB_ORG = "maprisma"
+GITHUB_ORG_REPOS_URL = f"https://api.github.com/orgs/{GITHUB_ORG}/repos?per_page=100"
+_REPO_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
+_NON_APP_REPOS = frozenset({
+    "website",
+    "maprisma-kit",
+    "maprisma-kit-rs",
+    "maprisma-addons",
+    "maprisma-de-redirect",
+    "maprisma-kwin-scripts",
+    "libcosmic",
+    "shell",
+    "icons",
+})
+_NON_APP_PREFIXES = ("macos-", "omarchy-", "aur-")
+_ACRONYMS = frozenset({"ai", "llm", "wlan", "pdf", "ui", "mcp", "ocr", "kde"})
 
 PACKAGE_RE = re.compile(r"\A[a-z0-9@_+][a-z0-9@._+-]{0,127}\Z")
 VERSION_TEXT_RE = re.compile(r"\A[A-Za-z0-9:._+~-]{1,64}\Z")
@@ -1025,13 +1044,17 @@ def trash_appimages(paths: list[str]) -> tuple[bool, str]:
 
 # --- Maprisma apps --------------------------------------------------------------------------------
 
-def _entry(key, name, repo, icon, *, desktops=(), lib="", bins=(), appimage="", pacman="", release=False):
+def _entry(key, name, repo, icon, *, desktops=(), lib="", bins=(), appimage="", pacman="", release=False,
+           github_ready=False):
     return {"key": key, "name": name, "repo": repo, "icon": icon, "desktops": tuple(desktops), "lib": lib,
-            "bins": tuple(bins), "appimage": appimage, "pacman": pacman, "release": release}
+            "bins": tuple(bins), "appimage": appimage, "pacman": pacman, "release": release,
+            "github_ready": github_ready}
 
 
 # The Maprisma apps (from Maprisma Settings' catalog, catalog.dart, and maprisma.com). `release`:
-# each GitHub release has a checked AppImage (and a tarball); the others are built from source.
+# each GitHub release has a reviewed, pinned AppImage in release_pins.py; the others are either
+# ready on GitHub (`github_ready=True`, opened on GitHub without an unpinned one-click install)
+# or built from source.
 CATALOG = (
     _entry("maprisma", "Maprisma", "maprisma/maprisma", "com.maprisma.Maprisma",
            desktops=("com.maprisma.Maprisma.desktop",), lib="maprisma", bins=("maprisma",),
@@ -1048,6 +1071,21 @@ CATALOG = (
     _entry("playground", "Maprisma Playground", "maprisma/playground", "com.maprisma.Playground",
            desktops=("com.maprisma.Playground.desktop",), lib="maprisma-playground", bins=("maprisma-playground",),
            appimage="Maprisma-Playground", release=True),
+    _entry("chords", "Maprisma Chords", "maprisma/chords", "com.maprisma.Chords",
+           desktops=("com.maprisma.Chords.desktop",), lib="maprisma-chords", bins=("maprisma-chords",),
+           appimage="Maprisma-Chords", github_ready=True),
+    _entry("radio", "Maprisma Radio", "maprisma/radio", "com.maprisma.Radio",
+           desktops=("com.maprisma.Radio.desktop",), lib="maprisma-radio", bins=("maprisma-radio",),
+           appimage="Maprisma-Radio", github_ready=True),
+    _entry("price-watch", "Maprisma Price Watch", "maprisma/price-watch", "com.maprisma.PriceWatch",
+           desktops=("com.maprisma.PriceWatch.desktop",), lib="maprisma-price-watch", bins=("maprisma-price-watch",),
+           appimage="Maprisma-Price-Watch", github_ready=True),
+    _entry("ai-monitor", "Maprisma AI Monitor", "maprisma/ai-monitor", "com.maprisma.AiMonitor",
+           desktops=("com.maprisma.AiMonitor.desktop",), lib="maprisma-ai-monitor", bins=("maprisma-ai-monitor",),
+           appimage="Maprisma-AI-Monitor", github_ready=True),
+    _entry("control", "Maprisma Control", "maprisma/control", "io.github.ubruckhaus.CosmicMaprisma-symbolic",
+           desktops=("com.maprisma.Control.Tray.desktop", "io.github.ubruckhaus.CosmicMaprisma.desktop"),
+           lib="maprisma-control", bins=("maprisma-applet", "maprisma-control-tray"), github_ready=True),
     _entry("lights", "Maprisma Lights", "maprisma/hue-lights", "io.github.ubruckhaus.CosmicMaprismaHueLights-symbolic",
            bins=("maprisma-hue-lights",)),
     _entry("narrator", "Maprisma Narrator", "maprisma/narrator", "com.maprisma.Narrator",
@@ -1064,6 +1102,7 @@ CATALOG = (
     _entry("bluetooth", "Maprisma Bluetooth Monitor", "maprisma/bluetooth-monitor", "",
            bins=("maprisma-bluetooth-monitor",)),
 )
+_CATALOG_REPOS = frozenset(e["repo"].lower() for e in CATALOG)
 _VARIANT_RE = re.compile(r"\.(Toggle|Tray|Window|Desktop)\.desktop\Z")
 
 
@@ -1133,8 +1172,13 @@ def detect_maprisma(entry: dict, desktop: dict, pacman_versions: dict, procs: di
     else:
         return None
     under = app["folder"] if app["how"] == "tarball" else ""
-    tray = [p.with_name(p.name + "-tray") for p in bin_paths]
-    app["running"] = _is_running(procs, app["program"], under) or any(_is_running(procs, str(t)) for t in tray if t.exists())
+    extra_bins = [p for p in bin_paths if p.exists()]
+    tray = [p.with_name(p.name + "-tray") for p in bin_paths if not p.name.endswith("-tray")]
+    app["running"] = (
+        _is_running(procs, app["program"], under)
+        or any(_is_running(procs, _real(p)) for p in extra_bins)
+        or any(_is_running(procs, str(t)) for t in tray if t.exists())
+    )
     return app
 
 
@@ -1157,7 +1201,8 @@ def read_maprisma_apps() -> dict:
             installed.append(app)
         else:
             available.append({"key": entry["key"], "name": entry["name"], "repo": entry["repo"],
-                              "icon": entry["icon"], "release": entry["release"]})
+                              "icon": entry["icon"], "release": entry["release"],
+                              "github_ready": entry["github_ready"]})
     # Other com.maprisma.* apps (not in the catalog): listed as they are, without update checks.
     for e in entries:
         if not e["id"].startswith("com.maprisma.") or e["id"] in claimed or _VARIANT_RE.search(e["id"]):
@@ -1187,7 +1232,179 @@ def read_maprisma_apps() -> dict:
 # load or Refresh asks again only after RELEASE_CACHE_SECONDS, unless forced (and then only after
 # a minute), so the unauthenticated API limit (60 an hour) is never near.
 _release_cache: dict = {}
+_org_cache: tuple[float, list[dict] | None] | None = None
 _cache_lock = threading.Lock()
+
+
+def _github_get_json(url: str, max_bytes: int = MAX_RELEASE_JSON):
+    """Fetch a bounded JSON payload from api.github.com over HTTPS only."""
+    if not isinstance(url, str) or not url.startswith("https://api.github.com/") or not _safe_arg(url) \
+            or any(ch.isspace() for ch in url):
+        return None
+    if not _which("curl"):
+        return None
+    res = core.run(
+        [
+            "curl", "-fsS",
+            "--proto", "=https",
+            "--proto-redir", "=https",
+            "--max-redirs", "3",
+            "--connect-timeout", "10",
+            "--max-time", "15",
+            "--max-filesize", str(max_bytes),
+            "-H", "Accept: application/vnd.github+json",
+            "-A", "Settings-Manager",
+            "--",
+            url,
+        ],
+        timeout=20,
+        max_bytes=max_bytes,
+    )
+    if not res.ok:
+        return None
+    try:
+        return json.loads(res.out)
+    except (ValueError, RecursionError):
+        return None
+
+
+def _norm_slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").casefold())
+
+
+def _repo_display_name(slug: str) -> str:
+    """Human-readable display name derived strictly from a validated repo slug."""
+    base = slug[len("maprisma-"):] if slug.lower().startswith("maprisma-") else slug
+    words = [w for w in re.split(r"[-_.]+", base) if w]
+    if not words:
+        return "Maprisma"
+    formatted = [w.upper() if w.lower() in _ACRONYMS else w.capitalize() for w in words]
+    return _clean("Maprisma " + " ".join(formatted), 120)
+
+
+def parse_org_repos(data) -> list[dict] | None:
+    """Parse `/orgs/maprisma/repos` into ready, public, non-catalog Maprisma app dicts.
+
+    Returns None when `data` is not a list (e.g. a rate-limit error object). Every discovered app
+    has `release=False` so it never offers an unpinned one-click install."""
+    if not isinstance(data, list):
+        return None
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in data[:MAX_ORG_REPOS]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("private") is not False:
+            continue
+        vis = item.get("visibility")
+        if vis is not None and vis != "public":
+            continue
+        if item.get("archived") or item.get("fork") or item.get("disabled") or item.get("is_template"):
+            continue
+        size = item.get("size")
+        if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size <= 0):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not _REPO_NAME_RE.match(name) or ".." in name:
+            continue
+        lower = name.lower()
+        if lower in _NON_APP_REPOS or any(lower.startswith(p) for p in _NON_APP_PREFIXES):
+            continue
+        repo = f"{GITHUB_ORG}/{name}"
+        if not SLUG_RE.match(repo) or ".." in repo:
+            continue
+        full_name = item.get("full_name")
+        if full_name is not None and (not isinstance(full_name, str) or full_name.lower() != repo.lower()):
+            continue
+        repo_lower = repo.lower()
+        if repo_lower in _CATALOG_REPOS or repo_lower in seen:
+            continue
+        seen.add(repo_lower)
+        out.append({
+            "key": f"github:{lower}",
+            "name": _repo_display_name(name),
+            "repo": repo,
+            "icon": "",
+            "release": False,
+            "github_ready": True,
+            "discovered": True,
+            "description": _clean(item.get("description") or "", 180),
+        })
+    out.sort(key=lambda a: a["name"].casefold())
+    return out
+
+
+def fetch_org_repos() -> list[dict] | None:
+    """Fetch public ready apps from the maprisma GitHub org (strict HTTPS, bounded JSON)."""
+    data = _github_get_json(GITHUB_ORG_REPOS_URL, max_bytes=MAX_ORG_REPOS_JSON)
+    return parse_org_repos(data)
+
+
+def discover_github_apps(force: bool = False) -> list[dict] | None:
+    """Other ready public Maprisma apps from GitHub org discovery, cached in this process.
+
+    Returns None when GitHub could not be reached or answered with an error; failures are also
+    briefly cached so offline refreshes don't repeatedly stall on curl timeouts."""
+    global _org_cache
+    now = time.monotonic()
+    with _cache_lock:
+        if _org_cache is not None:
+            ts, cached = _org_cache
+            if cached is None:
+                if now - ts < (15 if force else ORG_FAIL_CACHE_SECONDS):
+                    return None
+            elif now - ts < (60 if force else RELEASE_CACHE_SECONDS):
+                return [dict(a) for a in cached]
+    found = fetch_org_repos()
+    with _cache_lock:
+        _org_cache = (time.monotonic(), None if found is None else [dict(a) for a in found])
+    return None if found is None else [dict(a) for a in found]
+
+
+def filter_discovered_apps(discovered: list[dict], installed: list[dict], available: list[dict]) -> list[dict]:
+    """Keep only discovered GitHub org apps not already in `CATALOG`, `installed`, or `available`."""
+    if not isinstance(discovered, list):
+        return []
+    known_repos = set(_CATALOG_REPOS)
+    for app in (*installed, *available):
+        if isinstance(app, dict) and isinstance(app.get("repo"), str) and app["repo"]:
+            known_repos.add(app["repo"].lower())
+    installed_tokens: set[str] = set()
+    for app in installed:
+        if not isinstance(app, dict):
+            continue
+        desktop_id = app.get("id") or ""
+        if isinstance(desktop_id, str) and desktop_id.startswith("com.maprisma.") and desktop_id.endswith(".desktop"):
+            mid = desktop_id[len("com.maprisma."):-len(".desktop")]
+            tok = _norm_slug(mid)
+            if tok:
+                installed_tokens.add(tok)
+        for field in ("program", "folder"):
+            val = app.get(field)
+            if isinstance(val, str) and val:
+                base = os.path.basename(val).casefold()
+                if base.startswith("maprisma-"):
+                    tok = _norm_slug(base[len("maprisma-"):])
+                    if tok:
+                        installed_tokens.add(tok)
+    kept: list[dict] = []
+    seen: set[str] = set()
+    for app in discovered[:MAX_ORG_REPOS]:
+        if not isinstance(app, dict) or app.get("release"):
+            continue
+        repo = app.get("repo")
+        if not isinstance(repo, str) or not SLUG_RE.match(repo) or ".." in repo:
+            continue
+        repo_lower = repo.lower()
+        if not repo_lower.startswith(f"{GITHUB_ORG}/") or repo_lower in known_repos or repo_lower in seen:
+            continue
+        slug = repo.split("/", 1)[1]
+        base = slug[len("maprisma-"):] if slug.lower().startswith("maprisma-") else slug
+        if _norm_slug(base) in installed_tokens:
+            continue
+        seen.add(repo_lower)
+        kept.append(app)
+    return kept
 
 
 def parse_release(data, repo: str, arch: str | None = None) -> dict | None:
@@ -1225,16 +1442,7 @@ def parse_release(data, repo: str, arch: str | None = None) -> dict | None:
 def fetch_release(repo: str) -> dict | None:
     if not isinstance(repo, str) or not SLUG_RE.match(repo) or ".." in repo:
         return None
-    res = core.run(["curl", "-fsS", "--proto", "=https", "--max-time", "15", "--max-filesize", str(MAX_RELEASE_JSON),
-                    "-H", "Accept: application/vnd.github+json", "-A", "Settings-Manager",
-                    f"https://api.github.com/repos/{repo}/releases/latest"],
-                   timeout=20, max_bytes=MAX_RELEASE_JSON)
-    if not res.ok:
-        return None
-    try:
-        data = json.loads(res.out)
-    except (ValueError, RecursionError):
-        return None
+    data = _github_get_json(f"https://api.github.com/repos/{repo}/releases/latest")
     return parse_release(data, repo)
 
 

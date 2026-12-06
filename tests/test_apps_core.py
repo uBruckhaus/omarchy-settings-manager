@@ -90,6 +90,7 @@ class Sandbox(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         ac._release_cache.clear()
+        ac._org_cache = None
         self.addCleanup(self.tmp.cleanup)
 
     def write(self, path: Path, text: str | bytes, mode: int = 0o644) -> Path:
@@ -853,6 +854,229 @@ class MaprismaAppsTests(Sandbox):
         self.assertEqual(data["installed"], [])
         self.assertEqual(len(data["available"]), len(ac.CATALOG))
         self.assertEqual(self.fake.calls, [])
+
+    def test_new_catalog_apps_detection_and_pin_invariant(self):
+        import release_pins
+        new_keys = ("chords", "radio", "price-watch", "ai-monitor", "control")
+        self.tools.discard("pacman")
+
+        # When not installed: all five appear in available with github_ready=True, release=False, no install pin.
+        data = ac.read_maprisma_apps()
+        avail = {a["key"]: a for a in data["available"]}
+        for key in new_keys:
+            self.assertIn(key, avail)
+            self.assertFalse(avail[key]["release"])
+            self.assertTrue(avail[key]["github_ready"])
+            self.assertIsNone(release_pins.pinned_release(avail[key]["repo"]))
+            self.assertIsNone(ac.install_command(avail[key]["repo"]))
+        self.assertEqual(self.fake.calls, [])
+
+        # Install each of the 5 via a different realistic mechanism:
+        # 1. chords: tarball in ~/.local/lib/maprisma-chords
+        chords_lib = self.local_lib / "maprisma-chords"
+        self.write(chords_lib / "maprisma-chords", b"ELF", 0o755)
+        self.write(chords_lib / "data/flutter_assets/version.json", json.dumps({"version": "1.7.15"}))
+        # 2. radio: AppImage in ~/Applications
+        self.write(self.applications / "Maprisma-Radio-0.9.12-x86_64.AppImage", b"ELF", 0o755)
+        # 3. price-watch: desktop entry
+        self.write(self.user_apps / "com.maprisma.PriceWatch.desktop",
+                   desktop("Maprisma Price Watch", "/opt/price-watch/maprisma-price-watch", "com.maprisma.PriceWatch"))
+        # 4. ai-monitor: symlink in ~/.local/bin -> ~/.local/opt/maprisma-ai-monitor/maprisma-ai-monitor
+        ai_bin = self.write(self.root / "home/.local/opt/maprisma-ai-monitor/maprisma-ai-monitor", b"ELF", 0o755)
+        os.symlink(ai_bin, self.local_bin / "maprisma-ai-monitor")
+        # 5. control: binaries in ~/.local/bin, with only maprisma-control-tray running
+        self.write(self.local_bin / "maprisma-applet", b"ELF", 0o755)
+        tray = self.write(self.local_bin / "maprisma-control-tray", b"ELF", 0o755)
+        self.process(42, str(tray), str(tray))
+
+        data2 = ac.read_maprisma_apps()
+        inst = {a["key"]: a for a in data2["installed"]}
+        avail2 = {a["key"] for a in data2["available"]}
+        for key in new_keys:
+            self.assertIn(key, inst)
+            self.assertNotIn(key, avail2)
+        self.assertEqual(inst["chords"]["how"], "tarball")
+        self.assertEqual(inst["chords"]["version"], "1.7.15")
+        self.assertEqual(inst["radio"]["how"], "appimage")
+        self.assertEqual(inst["radio"]["version"], "0.9.12")
+        self.assertEqual(inst["price-watch"]["how"], "desktop")
+        self.assertEqual(inst["ai-monitor"]["how"], "source")
+        self.assertEqual(inst["ai-monitor"]["program"], str(ai_bin))
+        self.assertEqual(inst["control"]["how"], "source")
+        self.assertTrue(inst["control"]["running"])
+
+
+def org_repo(name: str, **over) -> dict:
+    item = {
+        "name": name,
+        "full_name": f"maprisma/{name}",
+        "private": False,
+        "visibility": "public",
+        "archived": False,
+        "fork": False,
+        "disabled": False,
+        "is_template": False,
+        "size": 120,
+        "description": f"Description of {name}",
+    }
+    item.update(over)
+    return item
+
+
+class OrgDiscoveryTests(Sandbox):
+    def test_parse_org_repos_filters_strictly(self):
+        payload = [
+            org_repo("mail", description="Fast desktop email"),
+            org_repo("spark-amp", description="Guitar amp controller"),
+            org_repo("ai-tools", description="AI helper tools"),
+            # Duplicates (case-insensitive)
+            org_repo("Mail", description="Duplicate"),
+            # Already in CATALOG (exact and different case)
+            org_repo("chords"),
+            org_repo("Settings"),
+            org_repo("maprisma"),
+            # Non-app repos and prefixes
+            org_repo("website"),
+            org_repo("maprisma-kit"),
+            org_repo("maprisma-kit-rs"),
+            org_repo("maprisma-addons"),
+            org_repo("maprisma-de-redirect"),
+            org_repo("maprisma-kwin-scripts"),
+            org_repo("libcosmic"),
+            org_repo("shell"),
+            org_repo("icons"),
+            org_repo("macos-maprisma"),
+            org_repo("omarchy-maprisma"),
+            org_repo("aur-maprisma-bin"),
+            # Not ready / not public
+            org_repo("secret", private=True),
+            org_repo("missing-private", private=None),
+            {k: v for k, v in org_repo("no-private-key").items() if k != "private"},
+            org_repo("internal-app", visibility="internal"),
+            org_repo("old-app", archived=True),
+            org_repo("forked-app", fork=True),
+            org_repo("disabled-app", disabled=True),
+            org_repo("template-app", is_template=True),
+            org_repo("empty-app", size=0),
+            org_repo("bool-size", size=True),
+            # Hostile / invalid repo names and mismatched org
+            org_repo("../etc"),
+            org_repo(".github"),
+            org_repo("bad name"),
+            org_repo("a/b"),
+            org_repo("-leading-dash"),
+            org_repo("a..b"),
+            org_repo("x" * 120),
+            org_repo("spoofed", full_name="evil/spoofed"),
+            "not-a-dict",
+            None,
+        ]
+        found = ac.parse_org_repos(payload)
+        self.assertEqual([a["repo"] for a in found], [
+            "maprisma/ai-tools",
+            "maprisma/mail",
+            "maprisma/spark-amp",
+        ])
+        self.assertEqual([a["name"] for a in found], [
+            "Maprisma AI Tools",
+            "Maprisma Mail",
+            "Maprisma Spark Amp",
+        ])
+        for app in found:
+            self.assertFalse(app["release"])
+            self.assertTrue(app["discovered"])
+            self.assertTrue(app["github_ready"])
+            self.assertIsNone(ac.install_command(app["repo"]))
+            self.assertIsNone(ac.offered_release(app, {app["repo"]: {"tag": "v1.0.0", "version": "1.0.0"}}))
+
+    def test_parse_org_repos_bounds_and_sanitizes_hostile_descriptions(self):
+        # Non-list (e.g. GitHub rate-limit error object) -> None
+        self.assertIsNone(ac.parse_org_repos({"message": "API rate limit exceeded"}))
+        self.assertIsNone(ac.parse_org_repos("not json"))
+
+        # Hostile markup, ANSI escapes, control chars, and oversized description
+        hostile_desc = "\x1b[31m<b>Evil</b> & <i>tag</i>\n\t\x00" + "A" * 300
+        found = ac.parse_org_repos([org_repo("mail", description=hostile_desc)])
+        self.assertEqual(len(found), 1)
+        desc = found[0]["description"]
+        self.assertNotIn("\x1b", desc)
+        self.assertNotIn("\n", desc)
+        self.assertNotIn("\t", desc)
+        self.assertNotIn("\x00", desc)
+        self.assertLessEqual(len(desc), 180)
+        self.assertIn("<b>Evil</b> & <i>tag</i>", desc)
+
+        # Page escaping neutralizes Pango markup cleanly
+        import ui_helpers
+        escaped = ui_helpers.escape(desc)
+        self.assertNotIn("<b>", escaped)
+        self.assertIn("&lt;b&gt;Evil&lt;/b&gt; &amp; &lt;i&gt;tag&lt;/i&gt;", escaped)
+
+        # Bounded count: > MAX_ORG_REPOS entries are truncated at MAX_ORG_REPOS
+        many = [org_repo(f"app-{i:03d}") for i in range(ac.MAX_ORG_REPOS + 50)]
+        self.assertEqual(len(ac.parse_org_repos(many)), ac.MAX_ORG_REPOS)
+
+    def test_discover_github_apps_https_only_cached_and_safe_on_errors(self):
+        self.fake.table[("curl",)] = core.Result(0, json.dumps([org_repo("mail", description="Mail app")]))
+        first = ac.discover_github_apps()
+        second = ac.discover_github_apps()
+        self.assertEqual(first, second)
+        self.assertEqual([a["repo"] for a in first], ["maprisma/mail"])
+        curl_calls = [c for c in self.fake.calls if c[0] == "curl"]
+        self.assertEqual(len(curl_calls), 1)
+        argv = curl_calls[0]
+        self.assertEqual(argv[-1], ac.GITHUB_ORG_REPOS_URL)
+        self.assertIn("--proto", argv)
+        self.assertIn("--proto-redir", argv)
+        self.assertEqual(argv[argv.index("--proto") + 1], "=https")
+        self.assertEqual(argv[argv.index("--proto-redir") + 1], "=https")
+        self.assertIn("--max-filesize", argv)
+
+        # Offline / bad JSON / deeply nested JSON / missing curl fail safely with None,
+        # and an offline failure is briefly cached so repeated calls don't re-run curl immediately.
+        ac._org_cache = None
+        self.fake.table[("curl",)] = core.Result(6, "", "Could not resolve host")
+        self.assertIsNone(ac.discover_github_apps())
+        calls_after_fail = len(self.fake.calls)
+        self.assertIsNone(ac.discover_github_apps())
+        self.assertEqual(len(self.fake.calls), calls_after_fail)
+        ac._org_cache = None
+        self.fake.table[("curl",)] = core.Result(0, "{broken json")
+        self.assertIsNone(ac.discover_github_apps())
+        ac._org_cache = None
+        self.fake.table[("curl",)] = core.Result(0, "[" * 100000)
+        self.assertIsNone(ac.discover_github_apps())
+        ac._org_cache = None
+        self.tools.discard("curl")
+        calls_before = len(self.fake.calls)
+        self.assertIsNone(ac.discover_github_apps())
+        self.assertEqual(len(self.fake.calls), calls_before)
+
+    def test_filter_discovered_apps_excludes_installed_catalog_and_hostile(self):
+        discovered = [
+            {"key": "github:mail", "name": "Maprisma Mail", "repo": "maprisma/mail", "release": False,
+             "discovered": True, "github_ready": True, "description": "Mail"},
+            {"key": "github:my-apps", "name": "Maprisma My Apps", "repo": "maprisma/my-apps", "release": False,
+             "discovered": True, "github_ready": True, "description": "My Apps"},
+            {"key": "github:spark-amp", "name": "Maprisma Spark Amp", "repo": "maprisma/spark-amp", "release": False,
+             "discovered": True, "github_ready": True, "description": "Amp"},
+            {"key": "github:chords", "name": "Maprisma Chords", "repo": "maprisma/chords", "release": False,
+             "discovered": True, "github_ready": True, "description": "Chords"},
+            # Hostile entries: release=True or foreign org or path traversal
+            {"key": "github:evil1", "name": "Evil 1", "repo": "maprisma/evil1", "release": True},
+            {"key": "github:evil2", "name": "Evil 2", "repo": "otherorg/evil2", "release": False},
+            {"key": "github:evil3", "name": "Evil 3", "repo": "maprisma/../evil3", "release": False},
+        ]
+        installed = [
+            {"key": "desktop:com.maprisma.MyApps.desktop", "name": "My Apps", "repo": "",
+             "id": "com.maprisma.MyApps.desktop", "program": "/home/u/.local/lib/maprisma-my-apps/maprisma-my-apps"},
+            {"key": "desktop:mail", "name": "Mail", "repo": "", "id": "", "program": "/home/u/.local/bin/maprisma-mail"},
+        ]
+        available = [
+            {"key": "chords", "name": "Maprisma Chords", "repo": "maprisma/chords", "release": False},
+        ]
+        kept = ac.filter_discovered_apps(discovered, installed, available)
+        self.assertEqual([a["repo"] for a in kept], ["maprisma/spark-amp"])
 
 
 if __name__ == "__main__":

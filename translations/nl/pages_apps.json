@@ -28,7 +28,6 @@
   "AUR": "AUR",
   "AppImage": "AppImage",
   "AppImages": "AppImages",
-  "Apps with a release AppImage can be installed here; the others are built from source (see their GitHub page).": "Apps met een release-AppImage kun je hier installeren; de andere worden uit de broncode gebouwd (zie hun GitHub-pagina).",
   "Asking GitHub for the latest releases…": "GitHub vragen naar de nieuwste releases…",
   "Asking GitHub…": "GitHub vragen…",
   "Built from source": "Gebouwd uit de broncode",
@@ -151,5 +150,9 @@
   "{0} · AppImage, {1}": "{0} · AppImage, {1}",
   "… and {0} more": "… en nog {0}",
   "Not installed yet": "Nog niet geïnstalleerd",
-  "no release": "geen release"
+  "no release": "geen release",
+  "Apps with a reviewed AppImage can be installed here; the others are available on GitHub.": "Apps met een gecontroleerde AppImage kun je hier installeren; de andere zijn beschikbaar op GitHub.",
+  "Available on GitHub": "Beschikbaar op GitHub",
+  "Available on GitHub · {0}": "Beschikbaar op GitHub · {0}",
+  "GitHub couldn't be reached (offline or rate limit).": "GitHub kon niet worden bereikt (offline of limiet bereikt)."
 }

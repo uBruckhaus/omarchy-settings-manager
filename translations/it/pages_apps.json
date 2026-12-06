@@ -28,7 +28,6 @@
   "AUR": "AUR",
   "AppImage": "AppImage",
   "AppImages": "AppImage",
-  "Apps with a release AppImage can be installed here; the others are built from source (see their GitHub page).": "Le app con un'AppImage di rilascio si possono installare qui; le altre si compilano dai sorgenti (vedi la loro pagina GitHub).",
   "Asking GitHub for the latest releases…": "Richiesta a GitHub delle ultime versioni…",
   "Asking GitHub…": "Richiesta a GitHub…",
   "Built from source": "Compilato dai sorgenti",
@@ -151,5 +150,9 @@
   "{0} · AppImage, {1}": "{0} · AppImage, {1}",
   "… and {0} more": "… e altri {0}",
   "Not installed yet": "Non ancora installate",
-  "no release": "nessuna versione pubblicata"
+  "no release": "nessuna versione pubblicata",
+  "Apps with a reviewed AppImage can be installed here; the others are available on GitHub.": "Le app con un'AppImage verificata si possono installare qui; le altre sono disponibili su GitHub.",
+  "Available on GitHub": "Disponibile su GitHub",
+  "Available on GitHub · {0}": "Disponibile su GitHub · {0}",
+  "GitHub couldn't be reached (offline or rate limit).": "Impossibile raggiungere GitHub (offline o limite di richieste)."
 }

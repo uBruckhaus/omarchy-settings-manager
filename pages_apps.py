@@ -85,6 +85,9 @@ class AppsPages(PageGroup):
         self.releases: dict = {}
         self.releases_at = 0.0
         self.checking_releases = False
+        self.discovered_apps: list[dict] = []
+        self.org_fetch_failed = False
+        self._discover_on_next_load = False
 
     # --- building --------------------------------------------------------------------------
 
@@ -110,9 +113,11 @@ class AppsPages(PageGroup):
         self.lists[key] = self.add_page(stack, key, top)
 
     def refresh_clicked(self, key: str) -> None:
-        """The Refresh button: asks the update tools again even within UPDATE_RECHECK_SECONDS."""
+        """The Refresh button: asks update tools / GitHub again on demand."""
         if key == "system_apps":
             self.updates_at = 0.0
+        elif key == "apps":
+            self._discover_on_next_load = True
         self.refresh(key)
 
     def load(self, key: str, gen: int) -> None:
@@ -136,7 +141,7 @@ class AppsPages(PageGroup):
             self.icons.set_page(key, result.get("icons") or {})
             self.render(key)
             if key == "apps":
-                self.check_releases()
+                self.check_releases(discover_org=self._discover_on_next_load)
             else:
                 self.check_updates()
 
@@ -162,25 +167,43 @@ class AppsPages(PageGroup):
 
         run_async(self.app, lambda: apps_core.check_system_updates(have), done)
 
-    def check_releases(self) -> None:
+    def check_releases(self, *, discover_org: bool = False) -> None:
         data = self.data.get("apps") or {}
-        # A pinned app shows its pinned release, so GitHub is asked only about apps without a pin.
+        # A pinned app shows its pinned release, so GitHub is asked only about apps without a pin,
+        # or on explicit Refresh for bounded org discovery (never unsolicited on initial load).
         repos = [a["repo"] for a in [*data.get("installed", []), *data.get("available", [])]
                  if a.get("release") and a.get("repo") and release_pins.pinned_tag(a["repo"]) is None]
-        if self.checking_releases or not repos:
+        if self.checking_releases or (not repos and not discover_org):
             return
+        if discover_org:
+            self._discover_on_next_load = False
         self.checking_releases = True
         force = bool(self.releases_at)
         self._set_status("apps", _("Asking GitHub for the latest releases…"))
 
+        def work():
+            releases = apps_core.check_releases(repos, force=force) if repos else {}
+            org_apps = apps_core.discover_github_apps(force=force) if discover_org else None
+            return {"releases": releases, "org_apps": org_apps, "discovered": discover_org}
+
         def done(result):
             self.checking_releases = False
-            if isinstance(result, dict) and "ok" not in result:
-                self.releases.update(result)
+            if isinstance(result, dict) and "ok" not in result and "releases" in result:
+                if isinstance(result["releases"], dict):
+                    self.releases.update(result["releases"])
+                if result.get("discovered"):
+                    org_apps = result.get("org_apps")
+                    if isinstance(org_apps, list):
+                        self.discovered_apps = org_apps
+                        self.org_fetch_failed = False
+                    else:
+                        self.org_fetch_failed = True
+            elif discover_org:
+                self.org_fetch_failed = True
             self.releases_at = time.monotonic()
             self.render("apps")
 
-        run_async(self.app, lambda: apps_core.check_releases(repos, force=force), done)
+        run_async(self.app, work, done)
 
     def _set_status(self, key: str, text: str) -> None:
         status = self.status.get(key)
@@ -272,7 +295,11 @@ class AppsPages(PageGroup):
         words = self._query("apps")
         installed = [a for a in data.get("installed", [])
                      if self._matches(words, a["name"], a.get("repo"), a.get("how"), a.get("id"))]
-        available = [a for a in data.get("available", []) if self._matches(words, a["name"], a.get("repo"))]
+        extra = apps_core.filter_discovered_apps(
+            self.discovered_apps, data.get("installed", []), data.get("available", [])
+        )
+        available = [a for a in [*data.get("available", []), *extra]
+                     if self._matches(words, a["name"], a.get("repo"), a.get("description"))]
         if self.checking_releases:
             self._set_status("apps", _("Asking GitHub for the latest releases…"))
         elif self.releases_at:
@@ -284,6 +311,8 @@ class AppsPages(PageGroup):
                     if pending else _("Everything is up to date."))
             if unanswered:
                 text += " " + _("GitHub didn't answer for {0} of them (offline or rate limit).").format(unanswered)
+            elif self.org_fetch_failed:
+                text += " " + _("GitHub couldn't be reached (offline or rate limit).")
             self._set_status("apps", text)
         if not installed and not available:
             box.append(_status_page(_("No app matches") if words else _("No Maprisma apps found")))
@@ -298,8 +327,8 @@ class AppsPages(PageGroup):
         if available:
             group = Adw.PreferencesGroup(
                 title=escape(_("Not installed yet")),
-                description=escape(_("Apps with a release AppImage can be installed here; the others are built "
-                                     "from source (see their GitHub page).")))
+                description=escape(_("Apps with a reviewed AppImage can be installed here; the others are "
+                                     "available on GitHub.")))
             for app in available:
                 group.add(self.available_row(app))
             box.append(group)
@@ -335,6 +364,9 @@ class AppsPages(PageGroup):
             subtitle = _("Asking GitHub…")
         elif app.get("release"):
             subtitle = _("No release AppImage found for this computer")
+        elif app.get("discovered") or app.get("github_ready"):
+            desc = app.get("description") or ""
+            subtitle = _("Available on GitHub · {0}").format(desc) if desc else _("Available on GitHub")
         else:
             subtitle = _("Built from source")
         row = Adw.ActionRow(title=escape(app["name"]), subtitle=escape(subtitle))
@@ -345,8 +377,9 @@ class AppsPages(PageGroup):
             button = Gtk.Button(label=_("Install"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
             button.connect("clicked", lambda *_a: self.confirm_install(app))
             row.add_suffix(button)
-        if app.get("repo"):
-            row.add_suffix(self._menu(lambda: [(_("Open on GitHub"), lambda: self.app.open_uri(_github(app["repo"])), ())]))
+        url = _github(app.get("repo", ""))
+        if url:
+            row.add_suffix(self._menu(lambda u=url: [(_("Open on GitHub"), lambda: self.app.open_uri(u), ())]))
         return row
 
     def maprisma_menu(self, app: dict, data: dict) -> list:
@@ -374,8 +407,9 @@ class AppsPages(PageGroup):
             release = self._release_of(app)
             if release:
                 items.append((_("Release page"), lambda: self.app.open_uri(release["page"]), ()))
-        if app.get("repo"):
-            items.append((_("Open on GitHub"), lambda: self.app.open_uri(_github(app["repo"])), ()))
+        url = _github(app.get("repo", ""))
+        if url:
+            items.append((_("Open on GitHub"), lambda u=url: self.app.open_uri(u), ()))
         if app.get("how") == "appimage" and app.get("older"):
             items.append((_("Remove older copies…"), lambda: self.confirm_trash_older(app, "apps"), ()))
         if app.get("how") == "appimage" and app.get("file") and not settings:
@@ -890,6 +924,8 @@ class AppsPages(PageGroup):
 
 
 def _github(repo: str) -> str:
+    if not isinstance(repo, str) or not apps_core.SLUG_RE.match(repo) or ".." in repo:
+        return ""
     return f"https://github.com/{repo}"
 
 
