@@ -42,6 +42,38 @@ MAX_MANIFEST = 256 * 1024
 MAX_OUTPUT = 4 * 1024 * 1024
 MAX_SETTING_TEXT = 4096
 
+# Bounded discovery of uninstalled Omarchy plugins authored strictly by uBruckhaus
+# (run only on explicit Refresh, never unsolicited on startup; never auto-installs).
+PLUGIN_AUTHOR = "uBruckhaus"
+MARKETPLACE_REGISTRY_URL = "https://raw.githubusercontent.com/omacom/omarchy-plugin-marketplace/main/registry.json"
+AUTHOR_REPOS_URL = f"https://api.github.com/users/{PLUGIN_AUTHOR}/repos?per_page=100"
+MARKETPLACE_PLUGIN_URL = "https://plugins.omarchy.org/plugin.html?id={}"
+_ALLOWED_DISCOVERY_URLS = frozenset({MARKETPLACE_REGISTRY_URL, AUTHOR_REPOS_URL})
+
+MAX_REGISTRY_JSON = 32 * 1024 * 1024     # live registry.json is ~16 MiB uncompressed (~1.4 MiB gzipped)
+MAX_AUTHOR_REPOS_JSON = 1024 * 1024      # up to 100 repos (~130 KiB currently)
+MAX_REGISTRY_SOURCES = 25000
+MAX_DISCOVERED_PLUGINS = 100
+DISCOVERY_CACHE_SECONDS = 600
+DISCOVERY_FORCE_CACHE_SECONDS = 60
+DISCOVERY_FAIL_CACHE_SECONDS = 60
+DISCOVERY_FORCE_FAIL_SECONDS = 15
+
+AUTHOR_GITHUB_REPO_RE = re.compile(
+    r"\Ahttps://github\.com/uBruckhaus/([A-Za-z0-9][A-Za-z0-9._-]{0,99}?)(?:\.git)?/?\Z",
+    re.IGNORECASE,
+)
+REPO_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
+_NON_PLUGIN_OMARCHY_REPOS = frozenset({
+    "omarchy-plugin-i18n",
+    "omarchy-maprisma",
+    "omarchy-maprisma-launcher",
+})
+_PLUGIN_ACRONYMS = frozenset({"ai", "llm", "wlan", "hdr", "ui", "mcp", "cli", "tts", "pdf"})
+
+_discovery_cache: tuple[float, list[dict] | None] | None = None
+_discovery_lock = threading.Lock()
+
 
 def xdg_home(name: str, default: Path) -> Path:
     """An XDG base directory variable ($XDG_STATE_HOME, $XDG_DATA_HOME, …) when it is an absolute
@@ -300,6 +332,60 @@ def repo_web_url(remote: str) -> str:
         if match:
             return f"https://github.com/{match.group(1)}/{match.group(2)}"
     return ""
+
+
+def github_repo_slug(remote: str) -> str:
+    """Normalized 'owner/repo' (lowercase) for an HTTPS or SSH GitHub remote, else ''."""
+    remote = (remote or "").strip()
+    for pattern in (GITHUB_RE, SSH_GITHUB_RE):
+        match = pattern.match(remote)
+        if match:
+            owner, name = match.group(1), match.group(2)
+            if ".." not in name:
+                return f"{owner}/{name}".lower()
+    return ""
+
+
+def valid_repo_name(name) -> bool:
+    return isinstance(name, str) and bool(REPO_NAME_RE.match(name)) and ".." not in name
+
+
+def plugin_install_command(repo_name: str) -> str:
+    """Copyable `omarchy plugin add` command for a validated uBruckhaus repo, else ''."""
+    if not valid_repo_name(repo_name):
+        return ""
+    return f"omarchy plugin add https://github.com/{PLUGIN_AUTHOR}/{repo_name}.git"
+
+
+def valid_marketplace_url(url) -> bool:
+    prefix = MARKETPLACE_PLUGIN_URL.format("")
+    if not isinstance(url, str) or not url.startswith(prefix):
+        return False
+    return valid_id(url[len(prefix):])
+
+
+def valid_author_github_url(url) -> bool:
+    if not isinstance(url, str):
+        return False
+    match = AUTHOR_GITHUB_REPO_RE.match(url)
+    if not match:
+        return False
+    repo_name = match.group(1)
+    return valid_repo_name(repo_name) and url == f"https://github.com/{PLUGIN_AUTHOR}/{repo_name}"
+
+
+def format_plugin_name(plugin_id: str = "", repo_name: str = "") -> str:
+    """Clean human-readable display name from a plugin ID or repo slug."""
+    raw = (plugin_id or "").strip() or (repo_name or "").strip()
+    if raw.lower().startswith("ubruckhaus."):
+        raw = raw[len("ubruckhaus."):]
+    if raw.lower().startswith("omarchy-"):
+        raw = raw[len("omarchy-"):]
+    words = [w for w in re.split(r"[-_.]+", raw) if w]
+    if not words:
+        return _text(plugin_id or repo_name, 80)
+    formatted = [w.upper() if w.lower() in _PLUGIN_ACRONYMS else w.capitalize() for w in words]
+    return _text(" ".join(formatted), 80)
 
 
 # A checkout's own .git/config could name programs git runs (fsmonitor, hooks, credential helpers,
@@ -709,6 +795,356 @@ def main(argv: list) -> int:
         return 0
     print("usage: plugins_core.py list | behind <id>")
     return 2
+
+
+# --- uBruckhaus plugin discovery (explicit Refresh only, never auto-installs) --------------------
+
+def _https_get_json(url: str, max_bytes: int, *, github_api: bool = False):
+    """Fetch a bounded JSON payload from an allowlisted HTTPS URL using curl."""
+    if not isinstance(url, str) or url not in _ALLOWED_DISCOVERY_URLS:
+        return None
+    if shutil.which("curl") is None:
+        return None
+    argv = [
+        "curl", "-q", "-fsS", "--compressed",
+        "--proto", "=https",
+        "--proto-redir", "=https",
+        "--max-redirs", "3",
+        "--connect-timeout", "10",
+        "--max-time", "15",
+        "--max-filesize", str(max_bytes),
+    ]
+    if github_api:
+        argv.extend(["-H", "Accept: application/vnd.github+json"])
+    argv.extend(["-A", "Settings-Manager", "--", url])
+    res = run(argv, timeout=20, max_bytes=max_bytes)
+    if not res.ok:
+        return None
+    try:
+        return json.loads(res.out)
+    except (ValueError, RecursionError):
+        return None
+
+
+def parse_marketplace_registry(data) -> list[dict] | None:
+    """Parse marketplace registry.json strictly for plugins authored by uBruckhaus.
+
+    Returns None when `data` is not a valid registry dict with a `sources` list."""
+    if not isinstance(data, dict):
+        return None
+    sources = data.get("sources")
+    if not isinstance(sources, list):
+        return None
+    raw_retired = data.get("retiredPluginIds")
+    retired = {x.casefold() for x in raw_retired if isinstance(x, str)} if isinstance(raw_retired, list) else set()
+
+    out: list[dict] = []
+    seen_ids: set[str] = set()
+    for entry in sources[:MAX_REGISTRY_SOURCES]:
+        if len(out) >= MAX_DISCOVERED_PLUGINS:
+            break
+        if not isinstance(entry, dict):
+            continue
+        repo_url = entry.get("repo")
+        if not isinstance(repo_url, str):
+            continue
+        match = AUTHOR_GITHUB_REPO_RE.match(repo_url.strip())
+        if not match:
+            continue
+        repo_name = match.group(1)
+        if not valid_repo_name(repo_name):
+            continue
+        plugins_map = entry.get("plugins")
+        if not isinstance(plugins_map, dict) or not plugins_map:
+            continue
+        listed_at = _text(entry.get("listedAt") or entry.get("addedAt") or "", 40)
+        for pid, meta in plugins_map.items():
+            if len(out) >= MAX_DISCOVERED_PLUGINS:
+                break
+            if not valid_id(pid):
+                continue
+            pk = pid.casefold()
+            if pk in retired or pk in seen_ids:
+                continue
+            seen_ids.add(pk)
+            meta = meta if isinstance(meta, dict) else {}
+            category = _text(meta.get("category"), 40)
+            raw_tags = meta.get("tags") if isinstance(meta.get("tags"), list) else []
+            tags = [t for t in (_text(x, 32) for x in raw_tags[:10]) if t]
+            out.append({
+                "id": pid,
+                "name": format_plugin_name(pid, repo_name),
+                "repo": f"{PLUGIN_AUTHOR}/{repo_name}",
+                "repoName": repo_name,
+                "githubUrl": f"https://github.com/{PLUGIN_AUTHOR}/{repo_name}",
+                "marketplaceUrl": MARKETPLACE_PLUGIN_URL.format(pid),
+                "installCommand": plugin_install_command(repo_name),
+                "category": category,
+                "tags": tags,
+                "listedAt": listed_at,
+                "description": "",
+                "onMarketplace": True,
+            })
+    out.sort(key=lambda p: (p["name"].casefold(), p["id"].casefold()))
+    return out
+
+
+def parse_author_repos(data) -> list[dict] | None:
+    """Parse `/users/uBruckhaus/repos` for public, ready `omarchy-*` plugin repos.
+
+    Returns None when `data` is not a list (e.g. a GitHub API rate-limit object)."""
+    if not isinstance(data, list):
+        return None
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in data[:MAX_DISCOVERED_PLUGINS]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("private") is not False:
+            continue
+        vis = item.get("visibility")
+        if vis is not None and vis != "public":
+            continue
+        if item.get("archived") or item.get("fork") or item.get("disabled") or item.get("is_template"):
+            continue
+        size = item.get("size")
+        if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size <= 0):
+            continue
+        owner = item.get("owner")
+        if owner is not None:
+            if not isinstance(owner, dict) or not isinstance(owner.get("login"), str) \
+                    or owner["login"].casefold() != PLUGIN_AUTHOR.casefold():
+                continue
+        name = item.get("name")
+        if not valid_repo_name(name):
+            continue
+        full_name = item.get("full_name")
+        if full_name is not None and (not isinstance(full_name, str)
+                                      or full_name.casefold() != f"{PLUGIN_AUTHOR}/{name}".casefold()):
+            continue
+        lower = name.lower()
+        if not lower.startswith("omarchy-") or len(lower) <= len("omarchy-"):
+            continue
+        if lower in _NON_PLUGIN_OMARCHY_REPOS or lower in seen:
+            continue
+        seen.add(lower)
+        description = _text(item.get("description") or "", 240)
+        has_content = bool(description) or (isinstance(size, int) and not isinstance(size, bool) and size > 0)
+        out.append({
+            "repo": f"{PLUGIN_AUTHOR}/{name}",
+            "repoName": name,
+            "githubUrl": f"https://github.com/{PLUGIN_AUTHOR}/{name}",
+            "installCommand": plugin_install_command(name),
+            "description": description,
+            "hasContent": has_content,
+        })
+    out.sort(key=lambda r: r["repoName"].casefold())
+    return out
+
+
+def merge_discovered_plugins(
+    registry_entries: list[dict] | None,
+    github_repos: list[dict] | None,
+    retired_ids: set[str] | frozenset[str] = frozenset(),
+) -> list[dict] | None:
+    """Combine Marketplace entries (enriched with GitHub descriptions) and GitHub-only `omarchy-*` repos."""
+    if registry_entries is None and github_repos is None:
+        return None
+    retired = {x.casefold() for x in retired_ids if isinstance(x, str)}
+    gh_by_repo: dict[str, dict] = {}
+    for repo in (github_repos or []):
+        if isinstance(repo, dict) and valid_repo_name(repo.get("repoName")):
+            gh_by_repo[repo["repoName"].casefold()] = repo
+
+    merged: list[dict] = []
+    seen_repos: set[str] = set()
+    seen_ids: set[str] = set()
+
+    for entry in (registry_entries or []):
+        if len(merged) >= MAX_DISCOVERED_PLUGINS:
+            break
+        if not isinstance(entry, dict):
+            continue
+        repo_name = entry.get("repoName") or ""
+        pid = entry.get("id") or ""
+        if not valid_repo_name(repo_name) or not valid_id(pid):
+            continue
+        rk = repo_name.casefold()
+        pk = pid.casefold()
+        if pk in retired or pk in seen_ids:
+            continue
+        seen_ids.add(pk)
+        seen_repos.add(rk)
+        gh = gh_by_repo.get(rk)
+        desc = (gh.get("description") if gh else "") or entry.get("description") or ""
+        raw_tags = entry.get("tags") if isinstance(entry.get("tags"), list) else []
+        merged.append({
+            "id": pid,
+            "name": _text(entry.get("name"), 80) or format_plugin_name(pid, repo_name),
+            "repo": f"{PLUGIN_AUTHOR}/{repo_name}",
+            "repoName": repo_name,
+            "githubUrl": f"https://github.com/{PLUGIN_AUTHOR}/{repo_name}",
+            "marketplaceUrl": MARKETPLACE_PLUGIN_URL.format(pid),
+            "installCommand": plugin_install_command(repo_name),
+            "category": _text(entry.get("category"), 40),
+            "tags": [t for t in (_text(x, 32) for x in raw_tags[:10]) if t],
+            "listedAt": _text(entry.get("listedAt"), 40),
+            "description": _text(desc, 240),
+            "onMarketplace": True,
+        })
+
+    for repo in (github_repos or []):
+        if len(merged) >= MAX_DISCOVERED_PLUGINS:
+            break
+        if not isinstance(repo, dict):
+            continue
+        repo_name = repo.get("repoName") or ""
+        if not valid_repo_name(repo_name):
+            continue
+        rk = repo_name.casefold()
+        if rk in seen_repos or not repo.get("hasContent"):
+            continue
+        if not rk.startswith("omarchy-") or rk in _NON_PLUGIN_OMARCHY_REPOS:
+            continue
+        suffix = repo_name[len("omarchy-"):].lower()
+        synth_id = f"ubruckhaus.{suffix}"
+        if not valid_id(synth_id) or synth_id.casefold() in retired or synth_id.casefold() in seen_ids:
+            continue
+        seen_repos.add(rk)
+        seen_ids.add(synth_id.casefold())
+        merged.append({
+            "id": synth_id,
+            "name": format_plugin_name("", repo_name),
+            "repo": f"{PLUGIN_AUTHOR}/{repo_name}",
+            "repoName": repo_name,
+            "githubUrl": f"https://github.com/{PLUGIN_AUTHOR}/{repo_name}",
+            "marketplaceUrl": "",
+            "installCommand": plugin_install_command(repo_name),
+            "category": "",
+            "tags": [],
+            "listedAt": "",
+            "description": _text(repo.get("description"), 240),
+            "onMarketplace": False,
+        })
+
+    merged.sort(key=lambda p: (p["name"].casefold(), p["repo"].casefold()))
+    return merged
+
+
+def fetch_author_plugins() -> list[dict] | None:
+    """Fetch uBruckhaus Omarchy plugins from the Marketplace registry and GitHub."""
+    reg_data = _https_get_json(MARKETPLACE_REGISTRY_URL, max_bytes=MAX_REGISTRY_JSON, github_api=False)
+    registry_entries = parse_marketplace_registry(reg_data)
+    retired_ids: set[str] = set()
+    if isinstance(reg_data, dict) and isinstance(reg_data.get("retiredPluginIds"), list):
+        retired_ids = {x.casefold() for x in reg_data["retiredPluginIds"] if isinstance(x, str)}
+    gh_data = _https_get_json(AUTHOR_REPOS_URL, max_bytes=MAX_AUTHOR_REPOS_JSON, github_api=True)
+    github_repos = parse_author_repos(gh_data)
+    return merge_discovered_plugins(registry_entries, github_repos, retired_ids=retired_ids)
+
+
+def discover_author_plugins(force: bool = False) -> list[dict] | None:
+    """Cached discovery of uBruckhaus Omarchy plugins (600s normal, 60s forced; brief negative cache)."""
+    global _discovery_cache
+    now = time.monotonic()
+    with _discovery_lock:
+        if _discovery_cache is not None:
+            ts, cached = _discovery_cache
+            if cached is None:
+                if now - ts < (DISCOVERY_FORCE_FAIL_SECONDS if force else DISCOVERY_FAIL_CACHE_SECONDS):
+                    return None
+            elif now - ts < (DISCOVERY_FORCE_CACHE_SECONDS if force else DISCOVERY_CACHE_SECONDS):
+                return [{**p, "tags": list(p.get("tags") or ())} for p in cached]
+    found = fetch_author_plugins()
+    with _discovery_lock:
+        _discovery_cache = (
+            time.monotonic(),
+            None if found is None else [{**p, "tags": list(p.get("tags") or ())} for p in found],
+        )
+    return None if found is None else [{**p, "tags": list(p.get("tags") or ())} for p in found]
+
+
+def local_installed_keys(installed_plugins: list[dict] | None = None) -> tuple[set[str], set[str], set[str]]:
+    """Return (installed_ids, installed_repos, installed_folder_names), all casefolded."""
+    ids: set[str] = {OWN_ID.casefold()}
+    repos: set[str] = {f"{PLUGIN_AUTHOR}/omarchy-settings-manager".casefold()}
+    folder_names: set[str] = set()
+    if installed_plugins is None:
+        folders = installed_folders()
+        for pid, folder in folders.items():
+            ids.add(pid.casefold())
+            folder_names.add(folder.name.casefold())
+            facts = git_facts(folder)
+            slug = github_repo_slug(facts.get("remote", ""))
+            if slug:
+                repos.add(slug)
+        for item in shell_plugins() or []:
+            if isinstance(item, dict) and valid_id(item.get("id")) and not item.get("firstParty"):
+                ids.add(item["id"].casefold())
+        return ids, repos, folder_names
+    for plugin in installed_plugins:
+        if not isinstance(plugin, dict):
+            continue
+        is_installed = bool(plugin.get("installed"))
+        is_third_party = not bool(plugin.get("firstParty"))
+        pid = plugin.get("id")
+        if (is_installed or is_third_party) and isinstance(pid, str) and pid:
+            ids.add(pid.casefold())
+        if is_installed:
+            fname = plugin.get("folderName")
+            if isinstance(fname, str) and fname:
+                folder_names.add(fname.casefold())
+            for field in ("remote", "repoUrl"):
+                slug = github_repo_slug(plugin.get(field, ""))
+                if slug:
+                    repos.add(slug)
+    return ids, repos, folder_names
+
+
+def filter_discovered_plugins(discovered: list[dict], installed_plugins: list[dict] | None = None) -> list[dict]:
+    """Keep only validated uBruckhaus plugins not already installed locally."""
+    if not isinstance(discovered, list):
+        return []
+    installed_ids, installed_repos, installed_folder_names = local_installed_keys(installed_plugins)
+    kept: list[dict] = []
+    seen_repos: set[str] = set()
+    seen_ids: set[str] = set()
+    for item in discovered[:MAX_DISCOVERED_PLUGINS]:
+        if not isinstance(item, dict):
+            continue
+        repo_name = item.get("repoName") or ""
+        if not valid_repo_name(repo_name):
+            continue
+        expected_repo = f"{PLUGIN_AUTHOR}/{repo_name}"
+        repo = item.get("repo") or ""
+        if not isinstance(repo, str) or repo.casefold() != expected_repo.casefold():
+            continue
+        github_url = item.get("githubUrl") or ""
+        if not valid_author_github_url(github_url) or github_url != f"https://github.com/{expected_repo}":
+            continue
+        install_cmd = item.get("installCommand") or ""
+        if install_cmd != plugin_install_command(repo_name):
+            continue
+        on_marketplace = bool(item.get("onMarketplace"))
+        pid = item.get("id") or ""
+        if not valid_id(pid):
+            continue
+        marketplace_url = item.get("marketplaceUrl") or ""
+        if on_marketplace:
+            if not valid_marketplace_url(marketplace_url) or marketplace_url != MARKETPLACE_PLUGIN_URL.format(pid):
+                continue
+        elif marketplace_url:
+            continue
+        pk = pid.casefold()
+        rk = expected_repo.casefold()
+        if pk in installed_ids or rk in installed_repos or repo_name.casefold() in installed_folder_names:
+            continue
+        if pk in seen_ids or rk in seen_repos:
+            continue
+        seen_ids.add(pk)
+        seen_repos.add(rk)
+        kept.append(item)
+    return kept
 
 
 if __name__ == "__main__":

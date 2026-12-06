@@ -353,5 +353,347 @@ class XdgTest(unittest.TestCase):
             self.assertTrue(all(p.is_absolute() for p in ic.icon_base_dirs()))
 
 
+def _gh_repo(name: str, **over) -> dict:
+    item = {
+        "name": name,
+        "full_name": f"uBruckhaus/{name}",
+        "owner": {"login": "uBruckhaus"},
+        "private": False,
+        "visibility": "public",
+        "archived": False,
+        "fork": False,
+        "disabled": False,
+        "is_template": False,
+        "size": 1024,
+        "description": f"Description for {name}",
+    }
+    item.update(over)
+    return item
+
+
+class PluginDiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        core._discovery_cache = None
+
+    def tearDown(self):
+        core._discovery_cache = None
+
+    def test_format_plugin_name_strips_prefixes_and_uppercases_acronyms(self):
+        cases = (
+            ("ubruckhaus.ai-monitor", "", "AI Monitor"),
+            ("", "omarchy-ai-monitor", "AI Monitor"),
+            ("ubruckhaus.wlan-monitor", "", "WLAN Monitor"),
+            ("ubruckhaus.llm-usage", "", "LLM Usage"),
+            ("ubruckhaus.hdr-ui-mcp", "", "HDR UI MCP"),
+            ("ubruckhaus.cli-tts-pdf", "", "CLI TTS PDF"),
+            ("ubruckhaus.earth-radio-map", "omarchy-earth-radio-map", "Earth Radio Map"),
+        )
+        for pid, repo, want in cases:
+            with self.subTest(pid=pid, repo=repo):
+                self.assertEqual(core.format_plugin_name(pid, repo), want)
+
+    def test_parse_marketplace_registry_only_allows_ubruckhaus(self):
+        registry = {
+            "retiredPluginIds": ["ubruckhaus.hue-lights"],
+            "sources": [
+                {
+                    "repo": "https://github.com/uBruckhaus/omarchy-wlan-monitor",
+                    "listedAt": "2026-10-10T11:51:33.649Z",
+                    "plugins": {
+                        "ubruckhaus.wlan-monitor": {
+                            "category": "Network",
+                            "tags": ["wifi", "bar"],
+                        }
+                    },
+                },
+                {
+                    "repo": "https://github.com/ubruckhaus/omarchy-llm-usage.git",
+                    "addedAt": "2026-10-04",
+                    "plugins": {
+                        "ubruckhaus.llm-usage": {
+                            "category": "System",
+                            "tags": ["llm"],
+                        }
+                    },
+                },
+                {
+                    "repo": "https://github.com/UBRUCKHAUS/omarchy-lights/",
+                    "plugins": {
+                        "ubruckhaus.lights": {"category": "Home", "tags": []},
+                        "ubruckhaus.hue-lights": {"category": "Home", "tags": []},
+                    },
+                },
+                # Other authors & hostile URLs: MUST be strictly ignored
+                {
+                    "repo": "https://github.com/someoneelse/omarchy-other",
+                    "plugins": {"someoneelse.other": {"category": "Other"}},
+                },
+                {
+                    "repo": "https://github.com/uBruckhaus-evil/omarchy-fake",
+                    "plugins": {"evil.fake": {"category": "Other"}},
+                },
+                {
+                    "repo": "https://github.com/maprisma/omarchy-maprisma",
+                    "plugins": {"maprisma.launcher": {"category": "Other"}},
+                },
+                {
+                    "repo": "http://github.com/uBruckhaus/omarchy-insecure",
+                    "plugins": {"ubruckhaus.insecure": {"category": "Other"}},
+                },
+                {
+                    "repo": "https://evil.example/uBruckhaus/omarchy-spoof",
+                    "plugins": {"ubruckhaus.spoof": {"category": "Other"}},
+                },
+                {
+                    "repo": "https://github.com/uBruckhaus/../escape",
+                    "plugins": {"ubruckhaus.escape": {"category": "Other"}},
+                },
+                {
+                    "repo": "https://github.com/uBruckhaus/omarchy-bad-id",
+                    "plugins": {"../bad": {"category": "Other"}},
+                },
+                "not-a-dict",
+            ],
+        }
+        parsed = core.parse_marketplace_registry(registry)
+        self.assertEqual([p["id"] for p in parsed], [
+            "ubruckhaus.lights",
+            "ubruckhaus.llm-usage",
+            "ubruckhaus.wlan-monitor",
+        ])
+        self.assertEqual([p["name"] for p in parsed], [
+            "Lights",
+            "LLM Usage",
+            "WLAN Monitor",
+        ])
+        wlan = next(p for p in parsed if p["id"] == "ubruckhaus.wlan-monitor")
+        self.assertEqual(wlan["repo"], "uBruckhaus/omarchy-wlan-monitor")
+        self.assertEqual(wlan["marketplaceUrl"], "https://plugins.omarchy.org/plugin.html?id=ubruckhaus.wlan-monitor")
+        self.assertEqual(wlan["githubUrl"], "https://github.com/uBruckhaus/omarchy-wlan-monitor")
+        self.assertEqual(wlan["installCommand"], "omarchy plugin add https://github.com/uBruckhaus/omarchy-wlan-monitor.git")
+        self.assertEqual(wlan["category"], "Network")
+        self.assertEqual(wlan["tags"], ["wifi", "bar"])
+        self.assertTrue(wlan["onMarketplace"])
+
+        # Malformed top-level shapes -> None
+        self.assertIsNone(core.parse_marketplace_registry([]))
+        self.assertIsNone(core.parse_marketplace_registry({"sources": "bad"}))
+
+    def test_parse_author_repos_filters_strictly_and_sanitizes(self):
+        hostile_desc = "\x1b[31m<b>Evil</b> & <i>tag</i>\n\t\x00" + "A" * 300
+        payload = [
+            _gh_repo("omarchy-ai-monitor", description=hostile_desc),
+            _gh_repo("omarchy-wlan-monitor", description="Wi-Fi widget"),
+            # Non-plugins & non-omarchy repos
+            _gh_repo("omarchy-plugin-i18n"),
+            _gh_repo("omarchy-maprisma"),
+            _gh_repo("omarchy-maprisma-launcher"),
+            _gh_repo("omarchy-"),
+            _gh_repo("Asterism"),
+            _gh_repo("maprisma-notes"),
+            # Not public / not ready / wrong owner / invalid names
+            _gh_repo("omarchy-secret", private=True),
+            _gh_repo("omarchy-internal", visibility="internal"),
+            _gh_repo("omarchy-old", archived=True),
+            _gh_repo("omarchy-fork", fork=True),
+            _gh_repo("omarchy-disabled", disabled=True),
+            _gh_repo("omarchy-tmpl", is_template=True),
+            _gh_repo("omarchy-empty", size=0),
+            _gh_repo("omarchy-boolsize", size=True),
+            _gh_repo("omarchy-foreign", owner={"login": "evil"}, full_name="evil/omarchy-foreign"),
+            _gh_repo("omarchy-spoof", full_name="evil/omarchy-spoof"),
+            _gh_repo("omarchy-../bad"),
+            "not-a-dict",
+        ]
+        parsed = core.parse_author_repos(payload)
+        self.assertEqual([r["repoName"] for r in parsed], ["omarchy-ai-monitor", "omarchy-wlan-monitor"])
+        ai_desc = parsed[0]["description"]
+        self.assertNotIn("\x1b", ai_desc)
+        self.assertNotIn("\n", ai_desc)
+        self.assertNotIn("\x00", ai_desc)
+        self.assertLessEqual(len(ai_desc), 240)
+        import ui_helpers
+        escaped = ui_helpers.escape(ai_desc)
+        self.assertNotIn("<b>", escaped)
+        self.assertIn("&lt;b&gt;Evil&lt;/b&gt; &amp; &lt;i&gt;tag&lt;/i&gt;", escaped)
+        self.assertIsNone(core.parse_author_repos({"message": "API rate limit exceeded"}))
+
+    def test_merge_and_filter_exclude_installed_by_id_and_repo_slug_and_reject_hostile(self):
+        registry = core.parse_marketplace_registry({
+            "sources": [
+                {
+                    "repo": "https://github.com/uBruckhaus/omarchy-wlan-monitor",
+                    "plugins": {"ubruckhaus.wlan-monitor": {"category": "Network", "tags": ["wifi"]}},
+                },
+                {
+                    "repo": "https://github.com/uBruckhaus/omarchy-lights",
+                    "plugins": {"ubruckhaus.lights": {"category": "Home", "tags": ["hue"]}},
+                },
+                {
+                    "repo": "https://github.com/uBruckhaus/omarchy-settings-manager",
+                    "plugins": {"ubruckhaus.settings-manager": {"category": "System"}},
+                },
+                {
+                    "repo": "https://github.com/uBruckhaus/omarchy-chords",
+                    "plugins": {"ubruckhaus.chords": {"category": "Audio"}},
+                },
+            ]
+        })
+        gh = core.parse_author_repos([
+            _gh_repo("omarchy-wlan-monitor", description="Wi-Fi monitor description"),
+            _gh_repo("omarchy-ai-monitor", description="AI diary plugin"),
+            _gh_repo("omarchy-chords", description="Chords helper"),
+        ])
+        merged = core.merge_discovered_plugins(registry, gh)
+        by_id = {p["id"]: p for p in merged}
+        # Registry entry enriched with GitHub description
+        self.assertEqual(by_id["ubruckhaus.wlan-monitor"]["description"], "Wi-Fi monitor description")
+        self.assertTrue(by_id["ubruckhaus.wlan-monitor"]["onMarketplace"])
+        # GitHub-only repo listed without marketplaceUrl
+        self.assertIn("ubruckhaus.ai-monitor", by_id)
+        self.assertFalse(by_id["ubruckhaus.ai-monitor"]["onMarketplace"])
+        self.assertEqual(by_id["ubruckhaus.ai-monitor"]["marketplaceUrl"], "")
+        self.assertEqual(by_id["ubruckhaus.ai-monitor"]["name"], "AI Monitor")
+
+        # Exclude installed by plugin_id (wlan-monitor), by git remote slug (lights via SSH remote under a different id),
+        # and OWN_ID (settings-manager always excluded), plus reject forged/hostile rows!
+        installed = [
+            {"id": "ubruckhaus.wlan-monitor", "installed": True, "folderName": "wlan-monitor", "remote": ""},
+            {"id": "custom.local-lights", "installed": True, "folderName": "my-lights",
+             "remote": "git@github.com:uBruckhaus/omarchy-lights.git"},
+        ]
+        hostile = [
+            {
+                "id": "evil.plugin",
+                "name": "Evil",
+                "repo": "evil/omarchy-evil",
+                "repoName": "omarchy-evil",
+                "githubUrl": "https://github.com/evil/omarchy-evil",
+                "marketplaceUrl": "",
+                "installCommand": "omarchy plugin add https://github.com/evil/omarchy-evil.git",
+                "onMarketplace": False,
+            },
+            {
+                "id": "ubruckhaus.bad-cmd",
+                "name": "Bad Cmd",
+                "repo": "uBruckhaus/omarchy-bad-cmd",
+                "repoName": "omarchy-bad-cmd",
+                "githubUrl": "https://github.com/uBruckhaus/omarchy-bad-cmd",
+                "marketplaceUrl": "",
+                "installCommand": "rm -rf /",
+                "onMarketplace": False,
+            },
+            {
+                "id": "ubruckhaus.bad-mp",
+                "name": "Bad MP",
+                "repo": "uBruckhaus/omarchy-bad-mp",
+                "repoName": "omarchy-bad-mp",
+                "githubUrl": "https://github.com/uBruckhaus/omarchy-bad-mp",
+                "marketplaceUrl": "https://evil.example/plugin",
+                "installCommand": "omarchy plugin add https://github.com/uBruckhaus/omarchy-bad-mp.git",
+                "onMarketplace": True,
+            },
+        ]
+        kept = core.filter_discovered_plugins([*merged, *hostile], installed)
+        self.assertEqual([p["id"] for p in kept], ["ubruckhaus.ai-monitor", "ubruckhaus.chords"])
+
+        # Also test installed_plugins=None path using installed_folders(), shell_plugins(), and git_facts()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chords_dir = root / "custom-chords"
+            chords_dir.mkdir()
+            (chords_dir / "manifest.json").write_text('{"id": "custom.chords"}')
+            with mock.patch.object(core, "PLUGINS_DIR", root), \
+                    mock.patch.object(core, "git_facts", return_value={"remote": "https://github.com/uBruckhaus/omarchy-chords.git"}), \
+                    mock.patch.object(core, "shell_plugins", return_value=[{"id": "ubruckhaus.ai-monitor", "firstParty": False}]):
+                kept_local = core.filter_discovered_plugins(merged)
+        self.assertEqual([p["id"] for p in kept_local], ["ubruckhaus.lights", "ubruckhaus.wlan-monitor"])
+
+    def test_discover_author_plugins_https_args_caching_and_offline_handling(self):
+        reg_json = json.dumps({
+            "retiredPluginIds": ["ubruckhaus.hue-lights"],
+            "sources": [{
+                "repo": "https://github.com/uBruckhaus/omarchy-chords",
+                "plugins": {"ubruckhaus.chords": {"category": "Audio", "tags": ["music"]}},
+            }]
+        })
+        gh_json = json.dumps([
+            _gh_repo("omarchy-chords", description="Chords"),
+            _gh_repo("omarchy-hue-lights", description="Retired plugin must not reappear"),
+        ])
+
+        calls = []
+
+        def fake_run(argv, **_kw):
+            calls.append(argv)
+            url = argv[-1]
+            if url == core.MARKETPLACE_REGISTRY_URL:
+                return core.Result(0, reg_json)
+            if url == core.AUTHOR_REPOS_URL:
+                return core.Result(0, gh_json)
+            return core.Result(1, "", "unexpected url")
+
+        with mock.patch.object(core.shutil, "which", return_value="/usr/bin/curl"), \
+                mock.patch.object(core, "run", side_effect=fake_run):
+            # Disallowed URL is rejected without invoking curl
+            self.assertIsNone(core._https_get_json("https://evil.example/registry.json", 1024))
+            self.assertEqual(calls, [])
+
+            first = core.discover_author_plugins()
+            second = core.discover_author_plugins()
+            self.assertEqual(first, second)
+            self.assertEqual([p["id"] for p in first], ["ubruckhaus.chords"])
+            self.assertEqual(len(calls), 2)
+            for argv in calls:
+                self.assertEqual(argv[:2], ["curl", "-q"])
+                self.assertIn("--proto", argv)
+                self.assertEqual(argv[argv.index("--proto") + 1], "=https")
+                self.assertIn("--proto-redir", argv)
+                self.assertEqual(argv[argv.index("--proto-redir") + 1], "=https")
+                self.assertIn("--max-redirs", argv)
+                self.assertIn("--connect-timeout", argv)
+                self.assertIn("--max-time", argv)
+                self.assertIn("--max-filesize", argv)
+
+            # Offline failure -> None and briefly negative-cached
+            core._discovery_cache = None
+            calls.clear()
+            with mock.patch.object(core, "run", return_value=core.Result(6, "", "Could not resolve host")) as fail_run:
+                self.assertIsNone(core.discover_author_plugins())
+                after_fail = fail_run.call_count
+                self.assertEqual(after_fail, 2)
+                self.assertIsNone(core.discover_author_plugins())
+                self.assertEqual(fail_run.call_count, after_fail)
+
+            # Malformed & deeply nested JSON -> None safely
+            core._discovery_cache = None
+            with mock.patch.object(core, "run", return_value=core.Result(0, "{broken")):
+                self.assertIsNone(core.discover_author_plugins())
+            core._discovery_cache = None
+            with mock.patch.object(core, "run", return_value=core.Result(0, "[" * 100000)):
+                self.assertIsNone(core.discover_author_plugins())
+
+        # Missing curl -> None without calling run
+        core._discovery_cache = None
+        with mock.patch.object(core.shutil, "which", return_value=None), \
+                mock.patch.object(core, "run") as run_mock:
+            self.assertIsNone(core.discover_author_plugins())
+            run_mock.assert_not_called()
+
+    def test_safe_action_validators_reject_injection(self):
+        self.assertEqual(
+            core.plugin_install_command("omarchy-ai-monitor"),
+            "omarchy plugin add https://github.com/uBruckhaus/omarchy-ai-monitor.git",
+        )
+        for bad in ("", "../evil", "a;rm -rf /", "a b", "a..b", "-flag"):
+            self.assertEqual(core.plugin_install_command(bad), "")
+        self.assertTrue(core.valid_marketplace_url("https://plugins.omarchy.org/plugin.html?id=ubruckhaus.lights"))
+        self.assertFalse(core.valid_marketplace_url("https://plugins.omarchy.org/plugin.html?id=../evil"))
+        self.assertFalse(core.valid_marketplace_url("javascript:alert(1)"))
+        self.assertTrue(core.valid_author_github_url("https://github.com/uBruckhaus/omarchy-lights"))
+        self.assertFalse(core.valid_author_github_url("https://github.com/other/omarchy-lights"))
+        self.assertFalse(core.valid_author_github_url("https://github.com/uBruckhaus/omarchy-lights?x=1"))
+
+
 if __name__ == "__main__":
     unittest.main()

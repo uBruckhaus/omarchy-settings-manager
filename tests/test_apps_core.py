@@ -1017,20 +1017,33 @@ class OrgDiscoveryTests(Sandbox):
         self.assertEqual(len(ac.parse_org_repos(many)), ac.MAX_ORG_REPOS)
 
     def test_discover_github_apps_https_only_cached_and_safe_on_errors(self):
-        self.fake.table[("curl",)] = core.Result(0, json.dumps([org_repo("mail", description="Mail app")]))
+        def fake_curl(argv):
+            url = argv[-1]
+            if url == ac.GITHUB_ORG_REPOS_URL:
+                return core.Result(0, json.dumps([org_repo("mail", description="Mail app")]))
+            if url == ac.GITHUB_AUTHOR_REPOS_URL:
+                return core.Result(0, json.dumps([
+                    org_repo("maprisma-mail", full_name="uBruckhaus/maprisma-mail", owner={"login": "uBruckhaus"}),
+                    org_repo("maprisma-notes", full_name="uBruckhaus/maprisma-notes", owner={"login": "uBruckhaus"},
+                             description="Notes app"),
+                ]))
+            return core.Result(1, "", "unexpected url")
+
+        self.fake.table[("curl",)] = fake_curl
         first = ac.discover_github_apps()
         second = ac.discover_github_apps()
         self.assertEqual(first, second)
-        self.assertEqual([a["repo"] for a in first], ["maprisma/mail"])
+        self.assertEqual([a["repo"] for a in first], ["maprisma/mail", "uBruckhaus/maprisma-notes"])
         curl_calls = [c for c in self.fake.calls if c[0] == "curl"]
-        self.assertEqual(len(curl_calls), 1)
-        argv = curl_calls[0]
-        self.assertEqual(argv[-1], ac.GITHUB_ORG_REPOS_URL)
-        self.assertIn("--proto", argv)
-        self.assertIn("--proto-redir", argv)
-        self.assertEqual(argv[argv.index("--proto") + 1], "=https")
-        self.assertEqual(argv[argv.index("--proto-redir") + 1], "=https")
-        self.assertIn("--max-filesize", argv)
+        self.assertEqual(len(curl_calls), 2)
+        self.assertEqual([c[-1] for c in curl_calls], [ac.GITHUB_ORG_REPOS_URL, ac.GITHUB_AUTHOR_REPOS_URL])
+        for argv in curl_calls:
+            self.assertEqual(argv[:2], ["curl", "-q"])
+            self.assertIn("--proto", argv)
+            self.assertIn("--proto-redir", argv)
+            self.assertEqual(argv[argv.index("--proto") + 1], "=https")
+            self.assertEqual(argv[argv.index("--proto-redir") + 1], "=https")
+            self.assertIn("--max-filesize", argv)
 
         # Offline / bad JSON / deeply nested JSON / missing curl fail safely with None,
         # and an offline failure is briefly cached so repeated calls don't re-run curl immediately.
@@ -1052,6 +1065,65 @@ class OrgDiscoveryTests(Sandbox):
         self.assertIsNone(ac.discover_github_apps())
         self.assertEqual(len(self.fake.calls), calls_before)
 
+    def test_parse_user_maprisma_repos_filters_strictly_and_dedupes(self):
+        def user_repo(name: str, **over) -> dict:
+            base = {"full_name": f"uBruckhaus/{name}", "owner": {"login": "uBruckhaus"}}
+            base.update(over)
+            return org_repo(name, **base)
+
+        payload = [
+            user_repo("maprisma-notes", description="Fast notes"),
+            user_repo("maprisma-hdr-cli-tts", description="HDR CLI TTS tool"),
+            # Duplicates (case-insensitive)
+            user_repo("Maprisma-Notes", description="Dup"),
+            # Already in CATALOG (via stripped slug)
+            user_repo("maprisma-chords"),
+            user_repo("maprisma-ai-monitor"),
+            user_repo("maprisma-hue-lights"),
+            # Non-maprisma repos & non-app repos
+            user_repo("omarchy-ai-monitor"),
+            user_repo("Asterism"),
+            user_repo("maprisma-"),
+            user_repo("maprisma-kit"),
+            user_repo("maprisma-kit-rs"),
+            user_repo("maprisma-addons"),
+            user_repo("maprisma-website"),
+            user_repo("maprisma-omarchy-bridge"),
+            # Private / archived / fork / disabled / template / empty / wrong owner
+            user_repo("maprisma-secret", private=True),
+            user_repo("maprisma-old", archived=True),
+            user_repo("maprisma-fork", fork=True),
+            user_repo("maprisma-disabled", disabled=True),
+            user_repo("maprisma-tmpl", is_template=True),
+            user_repo("maprisma-empty", size=0),
+            user_repo("maprisma-spoof", owner={"login": "evil"}, full_name="evil/maprisma-spoof"),
+        ]
+        found = ac.parse_user_maprisma_repos(payload)
+        self.assertEqual([a["repo"] for a in found], [
+            "uBruckhaus/maprisma-hdr-cli-tts",
+            "uBruckhaus/maprisma-notes",
+        ])
+        self.assertEqual([a["name"] for a in found], [
+            "Maprisma HDR CLI TTS",
+            "Maprisma Notes",
+        ])
+        for app in found:
+            self.assertFalse(app["release"])
+            self.assertTrue(app["discovered"])
+            self.assertTrue(app["github_ready"])
+
+    def test_repo_display_name_formats_all_acronyms(self):
+        cases = (
+            ("ai-monitor", "Maprisma AI Monitor"),
+            ("maprisma-ai-monitor", "Maprisma AI Monitor"),
+            ("llm-wlan-mcp", "Maprisma LLM WLAN MCP"),
+            ("hdr-ui-cli-tts-pdf", "Maprisma HDR UI CLI TTS PDF"),
+            ("maprisma-tts-reader", "Maprisma TTS Reader"),
+        )
+        for slug, want in cases:
+            with self.subTest(slug=slug):
+                self.assertEqual(ac._repo_display_name(slug), want)
+
     def test_filter_discovered_apps_excludes_installed_catalog_and_hostile(self):
         discovered = [
             {"key": "github:mail", "name": "Maprisma Mail", "repo": "maprisma/mail", "release": False,
@@ -1060,12 +1132,22 @@ class OrgDiscoveryTests(Sandbox):
              "discovered": True, "github_ready": True, "description": "My Apps"},
             {"key": "github:spark-amp", "name": "Maprisma Spark Amp", "repo": "maprisma/spark-amp", "release": False,
              "discovered": True, "github_ready": True, "description": "Amp"},
+            # uBruckhaus maprisma-* duplicate of spark-amp should be deduped, while unique one is kept
+            {"key": "github:ubruckhaus/maprisma-spark-amp", "name": "Maprisma Spark Amp",
+             "repo": "uBruckhaus/maprisma-spark-amp", "release": False, "discovered": True, "github_ready": True},
+            {"key": "github:ubruckhaus/maprisma-notes", "name": "Maprisma Notes",
+             "repo": "uBruckhaus/maprisma-notes", "release": False, "discovered": True, "github_ready": True},
+            # uBruckhaus maprisma-* matching installed app or catalog is excluded
+            {"key": "github:ubruckhaus/maprisma-chords", "name": "Maprisma Chords",
+             "repo": "uBruckhaus/maprisma-chords", "release": False, "discovered": True, "github_ready": True},
             {"key": "github:chords", "name": "Maprisma Chords", "repo": "maprisma/chords", "release": False,
              "discovered": True, "github_ready": True, "description": "Chords"},
-            # Hostile entries: release=True or foreign org or path traversal
+            # Hostile entries: release=True, foreign org, non-maprisma uBruckhaus repo, or path traversal
             {"key": "github:evil1", "name": "Evil 1", "repo": "maprisma/evil1", "release": True},
             {"key": "github:evil2", "name": "Evil 2", "repo": "otherorg/evil2", "release": False},
             {"key": "github:evil3", "name": "Evil 3", "repo": "maprisma/../evil3", "release": False},
+            {"key": "github:evil4", "name": "Evil 4", "repo": "uBruckhaus/omarchy-ai-monitor", "release": False},
+            {"key": "github:evil5", "name": "Evil 5", "repo": "evil/maprisma-notes", "release": False},
         ]
         installed = [
             {"key": "desktop:com.maprisma.MyApps.desktop", "name": "My Apps", "repo": "",
@@ -1076,7 +1158,7 @@ class OrgDiscoveryTests(Sandbox):
             {"key": "chords", "name": "Maprisma Chords", "repo": "maprisma/chords", "release": False},
         ]
         kept = ac.filter_discovered_apps(discovered, installed, available)
-        self.assertEqual([a["repo"] for a in kept], ["maprisma/spark-amp"])
+        self.assertEqual([a["repo"] for a in kept], ["maprisma/spark-amp", "uBruckhaus/maprisma-notes"])
 
 
 if __name__ == "__main__":

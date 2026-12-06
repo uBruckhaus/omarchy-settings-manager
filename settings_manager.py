@@ -409,6 +409,10 @@ class SettingsManager(Adw.Application):
         self.incoming: dict = {}           # id → commit subjects an update brings
         self.checking = False
         self._check_updates_now = False
+        self.discovered_plugins: list[dict] = []
+        self.plugins_discovered_once = False
+        self.discovering_plugins = False
+        self.plugins_discovery_failed = False
         self.busy = False
         self._busy_count = 0
         self._shell_restarting = False
@@ -1004,6 +1008,8 @@ class SettingsManager(Adw.Application):
             if group is not None:
                 self.loaded_pages.add(current)
                 group.refresh(current)
+            elif current == "plugins":
+                self.refresh_plugins_page()
             else:
                 self.reload()
             return True
@@ -1445,6 +1451,9 @@ class SettingsManager(Adw.Application):
         self.check_button = Gtk.Button(label=_("Check for updates"))
         self.check_button.connect("clicked", lambda *_: self.check_updates(fetch=True))
         top.append(self.check_button)
+        self.plugins_refresh_button = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Refresh"))
+        self.plugins_refresh_button.connect("clicked", lambda *_: self.refresh_plugins_page())
+        top.append(self.plugins_refresh_button)
         self.update_all = Gtk.Button(label=_("Update all"), css_classes=["suggested-action"], visible=False)
         self.update_all.connect("clicked", lambda *_: self.act_update_all())
         top.append(self.update_all)
@@ -1459,6 +1468,91 @@ class SettingsManager(Adw.Application):
         self.plugin_groups = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         box.append(self.plugin_groups)
         self.stack.add_named(scrolled(box), "plugins")
+
+    def refresh_plugins_page(self):
+        """Reload installed plugins and discover uninstalled uBruckhaus plugins on explicit Refresh."""
+        self.reload()
+        self.discover_new_plugins(force=self.plugins_discovered_once)
+
+    def discover_new_plugins(self, force: bool = False):
+        if self.discovering_plugins:
+            return
+        self.discovering_plugins = True
+        if getattr(self, "plugins_refresh_button", None) is not None:
+            self.plugins_refresh_button.set_sensitive(False)
+        self.set_busy(True, _("Checking for new plugins…"))
+        self.fill_plugins()
+
+        def work():
+            try:
+                result = core.discover_author_plugins(force=force)
+            except Exception:
+                result = None
+            GLib.idle_add(done, result)
+
+        def done(result):
+            self.discovering_plugins = False
+            if getattr(self, "plugins_refresh_button", None) is not None:
+                self.plugins_refresh_button.set_sensitive(True)
+            self.set_busy(False)
+            self.plugins_discovered_once = True
+            if isinstance(result, list):
+                self.discovered_plugins = result
+                self.plugins_discovery_failed = False
+            else:
+                self.plugins_discovery_failed = True
+            self.fill_plugins()
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def copy_plugin_install_command(self, plugin: dict):
+        cmd = core.plugin_install_command(plugin.get("repoName", ""))
+        if not cmd:
+            return
+        if copy_to_clipboard(cmd):
+            self.toast(_("Copied install command to clipboard."))
+        else:
+            self.toast(_("Could not copy to clipboard."))
+
+    def discovered_plugin_menu(self, plugin: dict) -> Gtk.MenuButton:
+        """Safe actions for a discovered uBruckhaus plugin (never auto-installs)."""
+        popover = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(4)
+        box.set_margin_bottom(4)
+
+        def item(text, callback):
+            button = Gtk.Button(label=text, css_classes=["flat"])
+            button.get_child().set_xalign(0)
+            button.connect("clicked", lambda *_: (popover.popdown(), callback()))
+            box.append(button)
+
+        marketplace_url = plugin.get("marketplaceUrl") or ""
+        if plugin.get("onMarketplace") and core.valid_marketplace_url(marketplace_url):
+            item(_("Open on Marketplace"), lambda u=marketplace_url: self.open_uri(u))
+        github_url = plugin.get("githubUrl") or ""
+        if core.valid_author_github_url(github_url):
+            item(_("Open on GitHub"), lambda u=github_url: self.open_uri(u))
+        if core.plugin_install_command(plugin.get("repoName", "")):
+            item(_("Copy install command"), lambda p=plugin: self.copy_plugin_install_command(p))
+
+        popover.set_child(box)
+        return Gtk.MenuButton(icon_name="view-more-symbolic", popover=popover, valign=Gtk.Align.CENTER,
+                              css_classes=["flat"], tooltip_text=_("Actions"))
+
+    def discovered_plugin_row(self, plugin: dict) -> Adw.ActionRow:
+        parts = [p for p in (plugin.get("category"), plugin.get("description")) if p]
+        if not parts:
+            parts = [plugin.get("repo") or ""]
+        row = Adw.ActionRow(title=escape(plugin["name"]),
+                            subtitle=escape(" · ".join(p for p in parts if p)))
+        row.set_title_lines(1)
+        row.set_subtitle_lines(2)
+        badge = _("Marketplace") if plugin.get("onMarketplace") else _("On GitHub")
+        row.add_suffix(label(badge, ("sm-pill-dim",)))
+        row.add_suffix(self.discovered_plugin_menu(plugin))
+        return row
 
     def fill_plugins(self):
         clear(self.plugin_groups)
@@ -1491,6 +1585,16 @@ class SettingsManager(Adw.Application):
                 for w in query.split()
             )
 
+        def matches_discovered(p: dict) -> bool:
+            return not query or all(
+                w in " ".join((
+                    p.get("name", ""), p.get("id", ""), p.get("repo", ""),
+                    p.get("description", ""), p.get("category", ""),
+                    " ".join(p.get("tags") or ()),
+                )).casefold()
+                for w in query.split()
+            )
+
         pending_shown = [p for p in pending if matches(p)]
         if pending_shown:
             group = Adw.PreferencesGroup(title=_("Updates available"))
@@ -1519,21 +1623,90 @@ class SettingsManager(Adw.Application):
             self.plugin_groups.append(group)
 
         shown = [p for p in self.listed() if matches(p)]
-        groups = (("bar", _("In the bar")), ("background", _("Running in the background")), ("off", _("Not in use")))
-        if not shown:
+        discovered_all = core.filter_discovered_plugins(self.discovered_plugins, self.data.get("plugins", []))
+        discovered_shown = [p for p in discovered_all if matches_discovered(p)]
+
+        if query and not shown and not pending_shown and not discovered_shown and not self.discovering_plugins:
             status = Adw.StatusPage(icon_name="application-x-addon-symbolic",
-                                    title=_("No plugin matches") if query else _("No plugins installed"),
+                                    title=_("No plugin matches"),
                                     description="")
             self.plugin_groups.append(status)
             return
-        for key, title in groups:
-            members = [p for p in shown if core.section_state(p) == key]
-            if not members:
-                continue
-            group = Adw.PreferencesGroup(title=title, description=ngettext("{0} plugin", "{0} plugins", len(members)).format(len(members)))
-            for plugin in members:
-                group.add(self.plugin_row(plugin))
-            self.plugin_groups.append(group)
+
+        groups = (("bar", _("In the bar")), ("background", _("Running in the background")), ("off", _("Not in use")))
+        if not shown and not query:
+            status = Adw.StatusPage(icon_name="application-x-addon-symbolic",
+                                    title=_("No plugins installed"),
+                                    description="")
+            self.plugin_groups.append(status)
+        else:
+            for key, title in groups:
+                members = [p for p in shown if core.section_state(p) == key]
+                if not members:
+                    continue
+                group = Adw.PreferencesGroup(title=title, description=ngettext("{0} plugin", "{0} plugins", len(members)).format(len(members)))
+                for plugin in members:
+                    group.add(self.plugin_row(plugin))
+                self.plugin_groups.append(group)
+
+        if not query or discovered_shown or self.discovering_plugins:
+            self._append_new_plugins_group(discovered_all, discovered_shown, query)
+
+    def _append_new_plugins_group(self, discovered_all: list[dict], discovered_shown: list[dict], query: str):
+        if self.discovering_plugins:
+            desc = _("Checking Omarchy Marketplace and GitHub…")
+        elif not self.plugins_discovered_once:
+            desc = _("Plugins by uBruckhaus not installed yet (click Refresh to check)")
+        elif self.plugins_discovery_failed and not discovered_all:
+            desc = _("Could not reach the Marketplace or GitHub (offline or rate limit). Click Refresh to try again.")
+        elif discovered_shown:
+            desc = _("Plugins by uBruckhaus not installed yet")
+        else:
+            desc = _("All published Omarchy plugins by uBruckhaus are already installed.")
+
+        group = Adw.PreferencesGroup(title=escape(_("New Omarchy Plugins")), description=escape(desc))
+        refresh_btn = Gtk.Button(
+            icon_name="view-refresh-symbolic",
+            tooltip_text=_("Refresh"),
+            css_classes=["flat"],
+            valign=Gtk.Align.CENTER,
+            sensitive=not self.discovering_plugins,
+        )
+        refresh_btn.connect("clicked", lambda *_: self.discover_new_plugins(force=self.plugins_discovered_once))
+        group.set_header_suffix(refresh_btn)
+
+        if self.discovering_plugins:
+            row = Adw.ActionRow(title=escape(_("Checking Omarchy Marketplace and GitHub…")))
+            row.add_prefix(Gtk.Spinner(spinning=True, valign=Gtk.Align.CENTER))
+            group.add(row)
+        elif not self.plugins_discovered_once:
+            row = Adw.ActionRow(
+                title=escape(_("Not checked yet")),
+                subtitle=escape(_("Click Refresh to check for uninstalled Omarchy plugins by uBruckhaus.")),
+            )
+            btn = Gtk.Button(label=_("Refresh"), valign=Gtk.Align.CENTER)
+            btn.connect("clicked", lambda *_: self.discover_new_plugins(force=False))
+            row.add_suffix(btn)
+            group.add(row)
+        elif self.plugins_discovery_failed and not discovered_all:
+            row = Adw.ActionRow(
+                title=escape(_("Could not check for new plugins")),
+                subtitle=escape(_("Check your internet connection and click Refresh to try again.")),
+            )
+            btn = Gtk.Button(label=_("Refresh"), valign=Gtk.Align.CENTER)
+            btn.connect("clicked", lambda *_: self.discover_new_plugins(force=True))
+            row.add_suffix(btn)
+            group.add(row)
+        elif discovered_shown:
+            for plugin in discovered_shown:
+                group.add(self.discovered_plugin_row(plugin))
+        elif not query:
+            row = Adw.ActionRow(
+                title=escape(_("All caught up")),
+                subtitle=escape(_("Every published Omarchy plugin by uBruckhaus is already installed.")),
+            )
+            group.add(row)
+        self.plugin_groups.append(group)
 
     def plugin_row(self, plugin: dict) -> Adw.ActionRow:
         parts = [p for p in (plugin["version"], plugin["author"], _(KIND_NAMES.get(plugin["kind"], "Plugin"))) if p]

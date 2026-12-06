@@ -72,7 +72,9 @@ OWNER_CHUNK = 400                 # .desktop paths per `pacman -Qo` call (argv s
 RELEASE_CACHE_SECONDS = 600
 ORG_FAIL_CACHE_SECONDS = 60
 GITHUB_ORG = "maprisma"
+GITHUB_AUTHOR = "uBruckhaus"
 GITHUB_ORG_REPOS_URL = f"https://api.github.com/orgs/{GITHUB_ORG}/repos?per_page=100"
+GITHUB_AUTHOR_REPOS_URL = f"https://api.github.com/users/{GITHUB_AUTHOR}/repos?per_page=100"
 _REPO_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _NON_APP_REPOS = frozenset({
     "website",
@@ -86,7 +88,7 @@ _NON_APP_REPOS = frozenset({
     "icons",
 })
 _NON_APP_PREFIXES = ("macos-", "omarchy-", "aur-")
-_ACRONYMS = frozenset({"ai", "llm", "wlan", "pdf", "ui", "mcp", "ocr", "kde"})
+_ACRONYMS = frozenset({"ai", "llm", "wlan", "hdr", "ui", "mcp", "cli", "tts", "pdf", "ocr", "kde"})
 
 PACKAGE_RE = re.compile(r"\A[a-z0-9@_+][a-z0-9@._+-]{0,127}\Z")
 VERSION_TEXT_RE = re.compile(r"\A[A-Za-z0-9:._+~-]{1,64}\Z")
@@ -1245,7 +1247,7 @@ def _github_get_json(url: str, max_bytes: int = MAX_RELEASE_JSON):
         return None
     res = core.run(
         [
-            "curl", "-fsS",
+            "curl", "-q", "-fsS",
             "--proto", "=https",
             "--proto-redir", "=https",
             "--max-redirs", "3",
@@ -1272,9 +1274,16 @@ def _norm_slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").casefold())
 
 
+def _stripped_repo_base(slug: str) -> str:
+    return slug[len("maprisma-"):] if slug.lower().startswith("maprisma-") else slug
+
+
+_CATALOG_SLUGS = frozenset(_norm_slug(_stripped_repo_base(e["repo"].split("/", 1)[1])) for e in CATALOG)
+
+
 def _repo_display_name(slug: str) -> str:
     """Human-readable display name derived strictly from a validated repo slug."""
-    base = slug[len("maprisma-"):] if slug.lower().startswith("maprisma-") else slug
+    base = _stripped_repo_base(slug)
     words = [w for w in re.split(r"[-_.]+", base) if w]
     if not words:
         return "Maprisma"
@@ -1282,15 +1291,17 @@ def _repo_display_name(slug: str) -> str:
     return _clean("Maprisma " + " ".join(formatted), 120)
 
 
-def parse_org_repos(data) -> list[dict] | None:
-    """Parse `/orgs/maprisma/repos` into ready, public, non-catalog Maprisma app dicts.
+def _parse_github_repos(data, *, owner: str, require_prefix: str = "") -> list[dict] | None:
+    """Parse a GitHub repos list for `owner` into ready, public, non-catalog Maprisma app dicts.
 
     Returns None when `data` is not a list (e.g. a rate-limit error object). Every discovered app
     has `release=False` so it never offers an unpinned one-click install."""
     if not isinstance(data, list):
         return None
     out: list[dict] = []
-    seen: set[str] = set()
+    seen_repos: set[str] = set()
+    seen_slugs: set[str] = set()
+    owner_lower = owner.lower()
     for item in data[:MAX_ORG_REPOS]:
         if not isinstance(item, dict):
             continue
@@ -1304,24 +1315,38 @@ def parse_org_repos(data) -> list[dict] | None:
         size = item.get("size")
         if size is not None and (isinstance(size, bool) or not isinstance(size, int) or size <= 0):
             continue
+        raw_owner = item.get("owner")
+        if raw_owner is not None:
+            if not isinstance(raw_owner, dict) or not isinstance(raw_owner.get("login"), str) \
+                    or raw_owner["login"].lower() != owner_lower:
+                continue
         name = item.get("name")
         if not isinstance(name, str) or not _REPO_NAME_RE.match(name) or ".." in name:
             continue
         lower = name.lower()
-        if lower in _NON_APP_REPOS or any(lower.startswith(p) for p in _NON_APP_PREFIXES):
+        if require_prefix and (not lower.startswith(require_prefix) or len(lower) <= len(require_prefix)):
             continue
-        repo = f"{GITHUB_ORG}/{name}"
+        base_lower = _stripped_repo_base(lower)
+        if (lower in _NON_APP_REPOS or base_lower in _NON_APP_REPOS
+                or any(lower.startswith(p) or base_lower.startswith(p) for p in _NON_APP_PREFIXES)):
+            continue
+        repo = f"{owner}/{name}"
         if not SLUG_RE.match(repo) or ".." in repo:
             continue
         full_name = item.get("full_name")
         if full_name is not None and (not isinstance(full_name, str) or full_name.lower() != repo.lower()):
             continue
         repo_lower = repo.lower()
-        if repo_lower in _CATALOG_REPOS or repo_lower in seen:
+        norm_base = _norm_slug(base_lower)
+        if not norm_base or repo_lower in _CATALOG_REPOS or norm_base in _CATALOG_SLUGS:
             continue
-        seen.add(repo_lower)
+        if repo_lower in seen_repos or norm_base in seen_slugs:
+            continue
+        seen_repos.add(repo_lower)
+        seen_slugs.add(norm_base)
+        key = f"github:{lower}" if owner_lower == GITHUB_ORG else f"github:{repo_lower}"
         out.append({
-            "key": f"github:{lower}",
+            "key": key,
             "name": _repo_display_name(name),
             "repo": repo,
             "icon": "",
@@ -1334,14 +1359,40 @@ def parse_org_repos(data) -> list[dict] | None:
     return out
 
 
+def parse_org_repos(data) -> list[dict] | None:
+    """Parse `/orgs/maprisma/repos` into ready, public, non-catalog Maprisma app dicts."""
+    return _parse_github_repos(data, owner=GITHUB_ORG)
+
+
+def parse_user_maprisma_repos(data) -> list[dict] | None:
+    """Parse `/users/uBruckhaus/repos` into ready, public, non-catalog `maprisma-*` app dicts."""
+    return _parse_github_repos(data, owner=GITHUB_AUTHOR, require_prefix="maprisma-")
+
+
 def fetch_org_repos() -> list[dict] | None:
-    """Fetch public ready apps from the maprisma GitHub org (strict HTTPS, bounded JSON)."""
-    data = _github_get_json(GITHUB_ORG_REPOS_URL, max_bytes=MAX_ORG_REPOS_JSON)
-    return parse_org_repos(data)
+    """Fetch public ready apps from the maprisma org and uBruckhaus `maprisma-*` repos (strict HTTPS)."""
+    org_data = _github_get_json(GITHUB_ORG_REPOS_URL, max_bytes=MAX_ORG_REPOS_JSON)
+    org_apps = parse_org_repos(org_data)
+    user_data = _github_get_json(GITHUB_AUTHOR_REPOS_URL, max_bytes=MAX_ORG_REPOS_JSON)
+    user_apps = parse_user_maprisma_repos(user_data)
+    if org_apps is None and user_apps is None:
+        return None
+    merged: list[dict] = []
+    seen_slugs: set[str] = set()
+    for app in (*(org_apps or []), *(user_apps or [])):
+        slug = _norm_slug(_stripped_repo_base(app["repo"].split("/", 1)[1]))
+        if not slug or slug in seen_slugs:
+            continue
+        seen_slugs.add(slug)
+        merged.append(app)
+        if len(merged) >= MAX_ORG_REPOS:
+            break
+    merged.sort(key=lambda a: a["name"].casefold())
+    return merged
 
 
 def discover_github_apps(force: bool = False) -> list[dict] | None:
-    """Other ready public Maprisma apps from GitHub org discovery, cached in this process.
+    """Other ready public Maprisma apps from GitHub org/author discovery, cached in this process.
 
     Returns None when GitHub could not be reached or answered with an error; failures are also
     briefly cached so offline refreshes don't repeatedly stall on curl timeouts."""
@@ -1362,13 +1413,19 @@ def discover_github_apps(force: bool = False) -> list[dict] | None:
 
 
 def filter_discovered_apps(discovered: list[dict], installed: list[dict], available: list[dict]) -> list[dict]:
-    """Keep only discovered GitHub org apps not already in `CATALOG`, `installed`, or `available`."""
+    """Keep only discovered GitHub org/author apps not already in `CATALOG`, `installed`, or `available`."""
     if not isinstance(discovered, list):
         return []
     known_repos = set(_CATALOG_REPOS)
+    known_slugs = set(_CATALOG_SLUGS)
     for app in (*installed, *available):
         if isinstance(app, dict) and isinstance(app.get("repo"), str) and app["repo"]:
-            known_repos.add(app["repo"].lower())
+            repo_val = app["repo"].lower()
+            known_repos.add(repo_val)
+            if "/" in repo_val:
+                tok = _norm_slug(_stripped_repo_base(repo_val.split("/", 1)[1]))
+                if tok:
+                    known_slugs.add(tok)
     installed_tokens: set[str] = set()
     for app in installed:
         if not isinstance(app, dict):
@@ -1388,7 +1445,9 @@ def filter_discovered_apps(discovered: list[dict], installed: list[dict], availa
                     if tok:
                         installed_tokens.add(tok)
     kept: list[dict] = []
-    seen: set[str] = set()
+    seen_repos: set[str] = set()
+    seen_slugs: set[str] = set()
+    author_prefix = f"{GITHUB_AUTHOR.lower()}/maprisma-"
     for app in discovered[:MAX_ORG_REPOS]:
         if not isinstance(app, dict) or app.get("release"):
             continue
@@ -1396,13 +1455,17 @@ def filter_discovered_apps(discovered: list[dict], installed: list[dict], availa
         if not isinstance(repo, str) or not SLUG_RE.match(repo) or ".." in repo:
             continue
         repo_lower = repo.lower()
-        if not repo_lower.startswith(f"{GITHUB_ORG}/") or repo_lower in known_repos or repo_lower in seen:
+        allowed = repo_lower.startswith(f"{GITHUB_ORG}/") or (
+            repo_lower.startswith(author_prefix) and len(repo_lower) > len(author_prefix)
+        )
+        if not allowed or repo_lower in known_repos or repo_lower in seen_repos:
             continue
         slug = repo.split("/", 1)[1]
-        base = slug[len("maprisma-"):] if slug.lower().startswith("maprisma-") else slug
-        if _norm_slug(base) in installed_tokens:
+        norm = _norm_slug(_stripped_repo_base(slug))
+        if not norm or norm in installed_tokens or norm in known_slugs or norm in seen_slugs:
             continue
-        seen.add(repo_lower)
+        seen_repos.add(repo_lower)
+        seen_slugs.add(norm)
         kept.append(app)
     return kept
 
