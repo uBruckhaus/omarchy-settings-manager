@@ -1303,6 +1303,38 @@ def apply_scoped_undo(fresh: dict, before: dict, after: dict) -> dict:
     return clean_store(merged)
 
 
+_UNDO_GLOBAL_LIVE_KEYS = ("active", "maxWindows", "defaultSplit", "defaultAutoPresets")
+_UNDO_WS_LIVE_MAPS = ("workspaceCaps", "workspaceAutoPresets", "workspaceModes", "workspaceSplits")
+
+
+def undo_live_workspaces(before: dict, after: dict) -> list[int]:
+    """Workspaces whose live layout an Undo of ``before`` → ``after`` must re-apply.
+
+    Mirrors :func:`apply_scoped_undo`: a per-workspace change re-applies only
+    that workspace; only a change of a global layout setting re-applies all of
+    them. Saved App Preset contents and ``autoMoveOnRestore`` never touch the
+    live layout (except a change of a workspace's manual mode).
+    """
+    prev = clean_store(before)
+    post = clean_store(after)
+    if any(prev.get(k, _MISSING) != post.get(k, _MISSING) for k in _UNDO_GLOBAL_LIVE_KEYS):
+        return list(SHOWN_WORKSPACES)
+    touched: set[int] = set()
+    for mkey in _UNDO_WS_LIVE_MAPS:
+        b_map = prev.get(mkey) if isinstance(prev.get(mkey), dict) else {}
+        a_map = post.get(mkey) if isinstance(post.get(mkey), dict) else {}
+        for sk in set(b_map) | set(a_map):
+            if b_map.get(sk, _MISSING) != a_map.get(sk, _MISSING):
+                try:
+                    touched.add(int(sk))
+                except (TypeError, ValueError):
+                    pass
+    for ws in SHOWN_WORKSPACES:
+        if is_manual(prev, ws) != is_manual(post, ws):
+            touched.add(ws)
+    return [ws for ws in SHOWN_WORKSPACES if ws in touched]
+
+
 class UndoBuffer:
     """1-step undo snapshot in memory for the Presets UI (stores before + after for scoped undo)."""
 
@@ -1937,13 +1969,17 @@ def apply_preset(ws: int, preset: str, cap: int = 2, split: float | None = None,
     }
 
 
-def apply_all(store: dict, *, dry_run: bool = False) -> dict:
-    """Apply configured layout presets to all non-manual workspaces (1..10)."""
+def apply_all(store: dict, *, dry_run: bool = False, workspaces=None) -> dict:
+    """Apply configured layout presets to the non-manual workspaces (1..10).
+
+    ``workspaces`` limits the live change to those workspace ids (``None`` = all).
+    """
     cleaned = clean_store(store)
-    modes = omarchy_workspace_modes(SHOWN_WORKSPACES) if omarchy_modes_supported() else {}
+    wanted = SHOWN_WORKSPACES if workspaces is None else [w for w in SHOWN_WORKSPACES if w in set(workspaces)]
+    modes = omarchy_workspace_modes(wanted) if omarchy_modes_supported() and wanted else {}
     applied: list[dict] = []
     errors: list[str] = []
-    for ws in SHOWN_WORKSPACES:
+    for ws in wanted:
         if is_manual(cleaned, ws):
             continue
         cap = effective_cap(cleaned, ws)
@@ -2271,17 +2307,37 @@ def _move_window_lua(address: str, target_ws: int, follow: bool = False) -> str:
     )
 
 
+def window_identity(client: object) -> str:
+    """Stable identity of a live window: address + pid + class.
+
+    Hyprland addresses are pointers and can be reused by a later window, so a
+    confirmation must name the address together with the owning process and
+    the window class that were shown to the user.
+    """
+    if not isinstance(client, dict) or not valid_addr(client.get("address")):
+        return ""
+    pid = client.get("pid")
+    pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else 0
+    cls = _clean_text(client.get("class", ""), 120) or ""
+    return f"{normalize_addr(client['address'])}|{pid}|{cls}"
+
+
 def restore_workspace(
     ws: int,
     store: dict | None = None,
     *,
     conflict_action: str | None = None,
-    confirmed_addresses: list[str] | set[str] | tuple[str, ...] | None = None,
+    confirmed_windows: list[str] | set[str] | tuple[str, ...] | None = None,
     confirmed_move_target: int | None = None,
     dry_run: bool = False,
     desktop_apps: list[dict] | None = None,
 ) -> dict:
-    """Restore a saved App Preset on workspace ``ws`` using installed ``.desktop`` launchers."""
+    """Restore a saved App Preset on workspace ``ws`` using installed ``.desktop`` launchers.
+
+    Other windows on ``ws`` are never closed: they are moved to a free
+    workspace (``move``) or set floating (``keep``). ``confirmed_windows`` are
+    the :func:`window_identity` values the user saw in the conflict dialog.
+    """
     if not valid_ws(ws):
         return {"ok": False, "status": "error", "error": "invalid workspace id", "launched": [], "already_running": [], "failed": []}
 
@@ -2292,7 +2348,7 @@ def restore_workspace(
 
     if conflict_action is None:
         conflict_action = "move" if auto_move_on_restore(data) else "ask"
-    if conflict_action not in ("ask", "move", "close", "keep"):
+    if conflict_action not in ("ask", "move", "keep"):
         return {"ok": False, "status": "error", "error": "invalid conflict action", "launched": [], "already_running": [], "failed": []}
 
     apps = saved_apps(data, ws)
@@ -2337,6 +2393,7 @@ def restore_workspace(
             "conflicts": [
                 {
                     "address": normalize_addr(c["address"]),
+                    "identity": window_identity(c),
                     "title": _clean_text(c.get("title", ""), 160) or "",
                     "class": _clean_text(c.get("class", ""), 120) or "",
                 }
@@ -2355,13 +2412,13 @@ def restore_workspace(
 
     # Resolve conflicts if requested
     if extras:
-        if confirmed_addresses is not None:
-            allowed_addrs = {normalize_addr(a) for a in confirmed_addresses if valid_addr(a)}
-            current_addrs = {normalize_addr(c["address"]) for c in extras}
-            if not current_addrs.issubset(allowed_addrs):
+        if confirmed_windows is not None:
+            allowed = {w for w in confirmed_windows if isinstance(w, str) and w}
+            current = {window_identity(c) for c in extras}
+            if not current.issubset(allowed):
                 return _conflict_response(_find_next_free_workspace(clients, ws + 1, exclude_ws=ws), stale=True)
         if conflict_action == "move":
-            if confirmed_move_target is not None or confirmed_addresses is not None:
+            if confirmed_move_target is not None or confirmed_windows is not None:
                 occupied = {
                     _ws_id(c)
                     for c in clients
@@ -2385,10 +2442,6 @@ def restore_workspace(
             if not dry_run:
                 for c in extras:
                     _hypr_eval(_move_window_lua(c["address"], next_free, follow=False))
-        elif conflict_action == "close" and not dry_run:
-            for c in extras:
-                addr = normalize_addr(c["address"])
-                _hypr_eval(f'hl.dispatch(hl.dsp.window.close({{window="address:{addr}"}}))')
         elif conflict_action == "keep" and not dry_run:
             for c in extras:
                 if not c.get("floating"):

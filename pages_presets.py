@@ -1233,7 +1233,7 @@ class PresetsPages(PageGroup):
         ws: int,
         conflict_action: str | None = None,
         *,
-        confirmed_addresses: list[str] | None = None,
+        confirmed_windows: list[str] | None = None,
         confirmed_move_target: int | None = None,
     ) -> None:
         def worker():
@@ -1241,7 +1241,7 @@ class PresetsPages(PageGroup):
                 ws,
                 self.store,
                 conflict_action=conflict_action,
-                confirmed_addresses=confirmed_addresses,
+                confirmed_windows=confirmed_windows,
                 confirmed_move_target=confirmed_move_target,
             )
 
@@ -1280,12 +1280,12 @@ class PresetsPages(PageGroup):
         conflicts = info.get("conflicts") or []
         next_ws = info.get("next_free_workspace")
         can_move = presets_core.valid_ws(next_ws) and next_ws != ws
-        confirmed_addrs: list[str] = []
+        confirmed_ids: list[str] = []
         lines: list[str] = []
         for c in conflicts:
-            addr = c.get("address")
-            if presets_core.valid_addr(addr):
-                confirmed_addrs.append(presets_core.normalize_addr(addr))
+            ident = c.get("identity")
+            if isinstance(ident, str) and ident:
+                confirmed_ids.append(ident)
             title = c.get("title") or c.get("class") or _("Window")
             cls = c.get("class") or ""
             lines.append(f"• {title} ({cls})" if cls and cls not in title else f"• {title}")
@@ -1318,17 +1318,15 @@ class PresetsPages(PageGroup):
             dialog.add_response("move", _("Move to Workspace {0}").format(next_ws))
             dialog.set_response_appearance("move", Adw.ResponseAppearance.SUGGESTED)
         dialog.add_response("keep", _("Keep floating"))
-        dialog.add_response("close", _("Close windows"))
-        dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_default_response("move" if can_move else "keep")
         dialog.set_close_response("cancel")
 
         def on_resp(_d, resp):
-            if resp in ("move", "keep", "close"):
+            if resp in ("move", "keep"):
                 self._on_restore_app_preset(
                     ws,
                     conflict_action=resp,
-                    confirmed_addresses=list(confirmed_addrs),
+                    confirmed_windows=list(confirmed_ids),
                     confirmed_move_target=next_ws if resp == "move" else None,
                 )
 
@@ -1393,7 +1391,12 @@ class PresetsPages(PageGroup):
                     snapshots = presets_core.load_autostart_snapshots()
                     reconciled = presets_core.reconcile_autostart_flags(merged, snapshots)
                     saved = presets_core.save_store(reconciled)
-                presets_core.apply_all(saved)
+                    # Live layout follows the same scope as the saved Undo, and is
+                    # applied while the lock is held, so no newer save can be
+                    # overwritten by an older store.
+                    touched = presets_core.undo_live_workspaces(previous, after)
+                    if touched:
+                        presets_core.apply_all(saved, workspaces=touched)
                 live = presets_core.read_live_state()
                 return {"ok": True, "store": saved, "live": live, "snapshots": snapshots}
             except presets_core.StaleLayoutError:

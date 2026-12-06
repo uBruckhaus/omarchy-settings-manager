@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import pathlib
 import json
 import os
 import stat
@@ -1289,28 +1290,70 @@ class ReviewRound1620Tests(unittest.TestCase):
             "workspaceModes": {"2": "manual"},
         }
 
-    def test_restore_close_refuses_unconfirmed_new_window(self):
+    VLC = {"address": "0x111", "pid": 4100, "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "vlc", "title": "VLC"}
+
+    def test_restore_never_closes_windows(self):
         store = self._preset_store()
-        # Dialog showed only 0x111; by confirmation time 0x222 also opened on ws 2.
+        evals = []
+        with mock.patch.object(pc, "_hypr_json", return_value=(True, [dict(self.VLC)], "")), \
+                mock.patch.object(pc, "_hypr_eval", side_effect=lambda lua: evals.append(lua) or core.Result(0, "ok", "")):
+            res = pc.restore_workspace(2, store, conflict_action="close", desktop_apps=[])
+        self.assertEqual(res["status"], "error")
+        self.assertEqual(evals, [])
+        self.assertFalse(any("window.close" in line for line in pathlib.Path(pc.__file__).read_text().splitlines()
+                             if not line.lstrip().startswith("#")))
+
+    def test_conflicts_carry_window_identity(self):
+        store = self._preset_store()
+        with mock.patch.object(pc, "_hypr_json", return_value=(True, [dict(self.VLC)], "")):
+            res = pc.restore_workspace(2, store, conflict_action="ask", desktop_apps=[])
+        self.assertEqual(res["status"], "conflict")
+        self.assertEqual(res["conflicts"][0]["identity"], "0x111|4100|vlc")
+
+    def test_restore_refuses_unconfirmed_new_window(self):
+        store = self._preset_store()
+        # Dialog showed only VLC; by confirmation time KeePassXC also opened on ws 2.
         clients = [
-            {"address": "0x111", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "vlc", "title": "VLC"},
-            {"address": "0x222", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "keepassxc", "title": "KeePassXC"},
+            dict(self.VLC),
+            {"address": "0x222", "pid": 4200, "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "keepassxc", "title": "KeePassXC"},
         ]
         evals = []
         with mock.patch.object(pc, "_hypr_json", return_value=(True, clients, "")), \
                 mock.patch.object(pc, "_hypr_eval", side_effect=lambda lua: evals.append(lua) or core.Result(0, "ok", "")):
             res = pc.restore_workspace(
-                2, store, conflict_action="close", confirmed_addresses=["0x111"], desktop_apps=[]
+                2, store, conflict_action="keep", confirmed_windows=["0x111|4100|vlc"], desktop_apps=[]
             )
         self.assertEqual(res["status"], "conflict")
         self.assertTrue(res.get("stale_conflicts"))
-        self.assertEqual(evals, [])  # neither 0x111 nor 0x222 was closed
+        self.assertEqual(evals, [])
+
+    def test_restore_refuses_replacement_window_with_reused_address(self):
+        store = self._preset_store()
+        # VLC closed; a new KeePassXC window got the same compositor address 0x111.
+        clients = [
+            {"address": "0x111", "pid": 4200, "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "keepassxc", "title": "KeePassXC"},
+        ]
+        evals = []
+        with mock.patch.object(pc, "_hypr_json", return_value=(True, clients, "")), \
+                mock.patch.object(pc, "_hypr_eval", side_effect=lambda lua: evals.append(lua) or core.Result(0, "ok", "")):
+            res = pc.restore_workspace(
+                2,
+                store,
+                conflict_action="move",
+                confirmed_windows=["0x111|4100|vlc"],
+                confirmed_move_target=3,
+                desktop_apps=[],
+            )
+        self.assertEqual(res["status"], "conflict")
+        self.assertTrue(res.get("stale_conflicts"))
+        self.assertEqual(res["conflicts"][0]["identity"], "0x111|4200|keepassxc")
+        self.assertEqual(evals, [])
 
     def test_restore_move_refuses_when_confirmed_target_workspace_occupied(self):
         store = self._preset_store()
         # User confirmed "Move to Workspace 3", but workspace 3 is now occupied.
         clients = [
-            {"address": "0x111", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "vlc", "title": "VLC"},
+            dict(self.VLC),
             {"address": "0x333", "mapped": True, "hidden": False, "workspace": {"id": 3}, "class": "gimp", "title": "GIMP"},
         ]
         evals = []
@@ -1320,7 +1363,7 @@ class ReviewRound1620Tests(unittest.TestCase):
                 2,
                 store,
                 conflict_action="move",
-                confirmed_addresses=["0x111"],
+                confirmed_windows=["0x111|4100|vlc"],
                 confirmed_move_target=3,
                 desktop_apps=[],
             )
@@ -1329,11 +1372,9 @@ class ReviewRound1620Tests(unittest.TestCase):
         self.assertEqual(res["next_free_workspace"], 4)
         self.assertEqual(evals, [])  # nothing moved to an unconfirmed workspace
 
-    def test_restore_move_proceeds_when_confirmed_addresses_and_target_still_valid(self):
+    def test_restore_move_proceeds_when_confirmed_windows_and_target_still_valid(self):
         store = self._preset_store()
-        clients = [
-            {"address": "0x111", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "vlc", "title": "VLC"},
-        ]
+        clients = [dict(self.VLC)]
         evals = []
         with mock.patch.object(pc, "_hypr_json", return_value=(True, clients, "")), \
                 mock.patch.object(pc, "_hypr_eval", side_effect=lambda lua: evals.append(lua) or core.Result(0, "ok", "")):
@@ -1341,7 +1382,7 @@ class ReviewRound1620Tests(unittest.TestCase):
                 2,
                 store,
                 conflict_action="move",
-                confirmed_addresses=["0x111", "0x999"],  # 0x999 already closed on its own
+                confirmed_windows=["0x111|4100|vlc", "0x999|4300|mpv"],  # mpv already closed on its own
                 confirmed_move_target=3,
                 desktop_apps=[],
             )
@@ -1389,6 +1430,31 @@ class ReviewRound1620Tests(unittest.TestCase):
         }
         with self.assertRaises(pc.StaleLayoutError):
             pc.apply_scoped_undo(fresh_conflict, before, after)
+
+    def test_undo_live_workspaces_follow_the_undone_scope(self):
+        before = {"workspaceCaps": {"1": 2}, "workspaceSplits": {"4": 0.5}}
+        after = {"workspaceCaps": {"1": 3}, "workspaceSplits": {"4": 0.6}}
+        self.assertEqual(pc.undo_live_workspaces(before, after), [1, 4])
+        # App Preset contents and autoMoveOnRestore never touch the live layout.
+        apps_before = self._preset_store()
+        apps_after = copy.deepcopy(apps_before)
+        pc.remove_app(apps_after, 2, 0)
+        apps_after["autoMoveOnRestore"] = True
+        self.assertEqual(pc.undo_live_workspaces(apps_before, apps_after), [])
+        # Leaving manual mode re-applies just that workspace.
+        manual_after = copy.deepcopy(apps_before)
+        manual_after["workspaceModes"] = {}
+        manual_after["workspaceLayouts"]["2"]["mode"] = "auto"
+        self.assertEqual(pc.undo_live_workspaces(apps_before, manual_after), [2])
+        # A global layout setting re-applies every workspace.
+        self.assertEqual(pc.undo_live_workspaces({"maxWindows": 2}, {"maxWindows": 3}), list(pc.SHOWN_WORKSPACES))
+
+    def test_apply_all_limits_live_change_to_given_workspaces(self):
+        calls = []
+        with mock.patch.object(pc, "omarchy_modes_supported", return_value=False), \
+                mock.patch.object(pc, "apply_preset", side_effect=lambda ws, *a, **k: calls.append(ws) or {"ok": True}):
+            pc.apply_all({}, workspaces=[4, 1])
+        self.assertEqual(calls, [1, 4])
 
     def test_undo_buffer_records_and_pops_before_and_after(self):
         buf = pc.UndoBuffer()
