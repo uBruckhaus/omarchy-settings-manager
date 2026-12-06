@@ -1267,5 +1267,142 @@ class XdgAndShortWriteTest(unittest.TestCase):
                 pc._write_all(0, b"x")
 
 
+class ReviewRound1620Tests(unittest.TestCase):
+    """Regression tests for #16472 Medium findings: conflict confirmation, stale app index, scoped undo."""
+
+    def _preset_store(self):
+        return {
+            "workspaceLayouts": {
+                "2": {
+                    "mode": "manual",
+                    "saveApps": True,
+                    "apps": [
+                        {"name": "Firefox", "class": "firefox", "desktop_id": "firefox"},
+                        {"name": "Alacritty", "class": "Alacritty", "desktop_id": "Alacritty"},
+                    ],
+                    "windows": [
+                        {"class": "firefox", "desktop_id": "firefox"},
+                        {"class": "Alacritty", "desktop_id": "Alacritty"},
+                    ],
+                }
+            },
+            "workspaceModes": {"2": "manual"},
+        }
+
+    def test_restore_close_refuses_unconfirmed_new_window(self):
+        store = self._preset_store()
+        # Dialog showed only 0x111; by confirmation time 0x222 also opened on ws 2.
+        clients = [
+            {"address": "0x111", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "vlc", "title": "VLC"},
+            {"address": "0x222", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "keepassxc", "title": "KeePassXC"},
+        ]
+        evals = []
+        with mock.patch.object(pc, "_hypr_json", return_value=(True, clients, "")), \
+                mock.patch.object(pc, "_hypr_eval", side_effect=lambda lua: evals.append(lua) or core.Result(0, "ok", "")):
+            res = pc.restore_workspace(
+                2, store, conflict_action="close", confirmed_addresses=["0x111"], desktop_apps=[]
+            )
+        self.assertEqual(res["status"], "conflict")
+        self.assertTrue(res.get("stale_conflicts"))
+        self.assertEqual(evals, [])  # neither 0x111 nor 0x222 was closed
+
+    def test_restore_move_refuses_when_confirmed_target_workspace_occupied(self):
+        store = self._preset_store()
+        # User confirmed "Move to Workspace 3", but workspace 3 is now occupied.
+        clients = [
+            {"address": "0x111", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "vlc", "title": "VLC"},
+            {"address": "0x333", "mapped": True, "hidden": False, "workspace": {"id": 3}, "class": "gimp", "title": "GIMP"},
+        ]
+        evals = []
+        with mock.patch.object(pc, "_hypr_json", return_value=(True, clients, "")), \
+                mock.patch.object(pc, "_hypr_eval", side_effect=lambda lua: evals.append(lua) or core.Result(0, "ok", "")):
+            res = pc.restore_workspace(
+                2,
+                store,
+                conflict_action="move",
+                confirmed_addresses=["0x111"],
+                confirmed_move_target=3,
+                desktop_apps=[],
+            )
+        self.assertEqual(res["status"], "conflict")
+        self.assertTrue(res.get("stale_conflicts"))
+        self.assertEqual(res["next_free_workspace"], 4)
+        self.assertEqual(evals, [])  # nothing moved to an unconfirmed workspace
+
+    def test_restore_move_proceeds_when_confirmed_addresses_and_target_still_valid(self):
+        store = self._preset_store()
+        clients = [
+            {"address": "0x111", "mapped": True, "hidden": False, "workspace": {"id": 2}, "class": "vlc", "title": "VLC"},
+        ]
+        evals = []
+        with mock.patch.object(pc, "_hypr_json", return_value=(True, clients, "")), \
+                mock.patch.object(pc, "_hypr_eval", side_effect=lambda lua: evals.append(lua) or core.Result(0, "ok", "")):
+            res = pc.restore_workspace(
+                2,
+                store,
+                conflict_action="move",
+                confirmed_addresses=["0x111", "0x999"],  # 0x999 already closed on its own
+                confirmed_move_target=3,
+                desktop_apps=[],
+            )
+        self.assertNotEqual(res["status"], "conflict")
+        self.assertTrue(any("0x111" in lua and "3" in lua for lua in evals))
+
+    def test_remove_app_refuses_stale_row_index(self):
+        displayed = self._preset_store()
+        displayed_snap = pc.snapshot_of(pc.layout_for(displayed, 2))
+        displayed_app0 = copy.deepcopy(pc.saved_apps(displayed, 2)[0])  # Firefox at index 0
+
+        # Meanwhile on disk, Firefox was removed so Alacritty shifted into index 0.
+        fresh = copy.deepcopy(displayed)
+        pc.remove_app(fresh, 2, 0)
+        self.assertEqual(pc.saved_apps(fresh, 2)[0]["class"], "Alacritty")
+
+        with self.assertRaises(pc.StaleLayoutError):
+            pc.remove_app(fresh, 2, 0, expected_app=displayed_app0, expected_snapshot=displayed_snap)
+        # Alacritty must NOT have been deleted!
+        self.assertEqual(len(pc.saved_apps(fresh, 2)), 1)
+        self.assertEqual(pc.saved_apps(fresh, 2)[0]["class"], "Alacritty")
+
+        # Matching snapshot & app removes cleanly.
+        pc.remove_app(displayed, 2, 0, expected_app=displayed_app0, expected_snapshot=displayed_snap)
+        self.assertEqual([a["class"] for a in pc.saved_apps(displayed, 2)], ["Alacritty"])
+
+    def test_scoped_undo_preserves_unrelated_changes_and_refuses_conflicting_edits(self):
+        before = {"workspaceCaps": {"1": 2}, "workspaceAutoPresets": {"1": "side-by-side"}}
+        after = {"workspaceCaps": {"1": 3}, "workspaceAutoPresets": {"1": "side-by-side"}}
+
+        # Unrelated change on workspace 5 happened on disk after our save:
+        fresh_unrelated = {
+            "workspaceCaps": {"1": 3, "5": 4},
+            "workspaceAutoPresets": {"1": "side-by-side", "5": "grid"},
+        }
+        undone = pc.apply_scoped_undo(fresh_unrelated, before, after)
+        self.assertEqual(undone["workspaceCaps"]["1"], 2)  # ws 1 restored
+        self.assertEqual(undone["workspaceCaps"]["5"], 4)  # ws 5 preserved!
+        self.assertEqual(undone["workspaceAutoPresets"]["5"], "grid")
+
+        # Conflicting external edit on workspace 1 itself -> refuse!
+        fresh_conflict = {
+            "workspaceCaps": {"1": 4, "5": 4},
+            "workspaceAutoPresets": {"1": "side-by-side"},
+        }
+        with self.assertRaises(pc.StaleLayoutError):
+            pc.apply_scoped_undo(fresh_conflict, before, after)
+
+    def test_undo_buffer_records_and_pops_before_and_after(self):
+        buf = pc.UndoBuffer()
+        before = {"maxWindows": 2}
+        after = {"maxWindows": 3}
+        buf.record(before, "cap", after_store=after)
+        self.assertTrue(buf.available)
+        entry = buf.pop_entry()
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry[0], {"maxWindows": 2})
+        self.assertEqual(entry[1], {"maxWindows": 3})
+        self.assertEqual(entry[2], "cap")
+        self.assertFalse(buf.available)
+
+
 if __name__ == "__main__":
     unittest.main()

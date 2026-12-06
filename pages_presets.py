@@ -725,7 +725,10 @@ class PresetsPages(PageGroup):
             sensitive=has_saved,
             tooltip_text=_("Remove App Preset"),
         )
-        remove_btn.connect("clicked", lambda *_: self._on_remove_app_preset(ws))
+        remove_btn.connect(
+            "clicked",
+            lambda *_args, snap=displayed_snapshot: self._on_remove_app_preset(ws, expected_snapshot=snap),
+        )
         btn_box.append(remove_btn)
 
         actions_row.add_suffix(btn_box)
@@ -749,7 +752,12 @@ class PresetsPages(PageGroup):
                 valign=Gtk.Align.CENTER,
                 tooltip_text=_("Remove app"),
             )
-            rm.connect("clicked", lambda _b, i=idx: self._on_remove_app(ws, i))
+            rm.connect(
+                "clicked",
+                lambda _b, i=idx, a=copy.deepcopy(app_item), snap=displayed_snapshot: self._on_remove_app(
+                    ws, i, expected_app=a, expected_snapshot=snap
+                ),
+            )
             row.add_suffix(rm)
             grp.add(row)
 
@@ -935,7 +943,7 @@ class PresetsPages(PageGroup):
                     self.app.toast(fmt.format(err))
                 self.refresh("presets")
                 return
-            self.undo.record(result["before"], label_text)
+            self.undo.record(result["before"], label_text, after_store=result["store"])
             self.store = result["store"]
             self.live = result["live"]
             if "snapshots" in result:
@@ -1072,7 +1080,7 @@ class PresetsPages(PageGroup):
                 self.app.toast(err)
                 self._render(self.content["presets"])
                 return
-            self.undo.record(result["before"], _("Save App Preset"))
+            self.undo.record(result["before"], _("Save App Preset"), after_store=result["store"])
             self.store = result["store"]
             self.live = result["live"]
             if "snapshots" in result:
@@ -1093,11 +1101,37 @@ class PresetsPages(PageGroup):
     def _on_use_app_preset(self, ws: int) -> None:
         self._commit(_("Use App Preset"), lambda s: presets_core.use_app_preset(s, ws))
 
-    def _on_remove_app(self, ws: int, index: int) -> None:
+    def _on_remove_app(
+        self,
+        ws: int,
+        index: int,
+        *,
+        expected_app: dict | None = None,
+        expected_snapshot: dict | None = None,
+    ) -> None:
         was_approved = presets_core.autostart_approved(self.store, ws, self.snapshots)
+        stale_msg = _("Saved apps for Workspace {0} changed. Review them again before removing.").format(ws)
+        snap = (
+            presets_core.snapshot_of(expected_snapshot)
+            if expected_snapshot is not None
+            else presets_core.snapshot_of(presets_core.layout_for(self.store, ws))
+        )
+
+        def verify(fresh):
+            try:
+                presets_core.verify_app_at(
+                    fresh, ws, index, expected_app=expected_app, expected_snapshot=snap
+                )
+            except presets_core.StaleLayoutError as exc:
+                raise presets_core.StaleLayoutError(stale_msg) from exc
+
         self._commit(
             _("Remove app from preset"),
-            lambda s: presets_core.remove_app(s, ws, index),
+            lambda s: presets_core.remove_app(
+                s, ws, index, expected_app=expected_app, expected_snapshot=snap
+            ),
+            verify=verify,
+            optimistic_update=False,
             after_toast=(
                 _("App removed. Re-enable Autostart at login to approve the updated preset.")
                 if was_approved
@@ -1106,11 +1140,28 @@ class PresetsPages(PageGroup):
             post_save=lambda _s: presets_core.approve_autostart(ws, False),
         )
 
-    def _on_remove_app_preset(self, ws: int) -> None:
+    def _on_remove_app_preset(self, ws: int, *, expected_snapshot: dict | None = None) -> None:
+        stale_msg = _("Saved apps for Workspace {0} changed. Review them again before removing.").format(ws)
+        snap = (
+            presets_core.snapshot_of(expected_snapshot)
+            if expected_snapshot is not None
+            else presets_core.snapshot_of(presets_core.layout_for(self.store, ws))
+        )
+
+        def verify(fresh):
+            if snap is None:
+                return
+            try:
+                presets_core.verify_layout_snapshot(fresh, ws, snap)
+            except presets_core.StaleLayoutError as exc:
+                raise presets_core.StaleLayoutError(stale_msg) from exc
+
         def go():
             self._commit(
                 _("Remove App Preset"),
                 lambda s: presets_core.remove_app_preset(s, ws),
+                verify=verify,
+                optimistic_update=False,
                 after_toast=_("Removed App Preset for Workspace {0}.").format(ws),
                 post_save=lambda _s: presets_core.approve_autostart(ws, False),
             )
@@ -1177,9 +1228,22 @@ class PresetsPages(PageGroup):
             optimistic_update=not enabled,
         )
 
-    def _on_restore_app_preset(self, ws: int, conflict_action: str | None = None) -> None:
+    def _on_restore_app_preset(
+        self,
+        ws: int,
+        conflict_action: str | None = None,
+        *,
+        confirmed_addresses: list[str] | None = None,
+        confirmed_move_target: int | None = None,
+    ) -> None:
         def worker():
-            return presets_core.restore_workspace(ws, self.store, conflict_action=conflict_action)
+            return presets_core.restore_workspace(
+                ws,
+                self.store,
+                conflict_action=conflict_action,
+                confirmed_addresses=confirmed_addresses,
+                confirmed_move_target=confirmed_move_target,
+            )
 
         def done(result):
             if not isinstance(result, dict):
@@ -1216,22 +1280,39 @@ class PresetsPages(PageGroup):
         conflicts = info.get("conflicts") or []
         next_ws = info.get("next_free_workspace")
         can_move = presets_core.valid_ws(next_ws) and next_ws != ws
-        lines = []
-        for c in conflicts[:8]:
+        confirmed_addrs: list[str] = []
+        lines: list[str] = []
+        for c in conflicts:
+            addr = c.get("address")
+            if presets_core.valid_addr(addr):
+                confirmed_addrs.append(presets_core.normalize_addr(addr))
             title = c.get("title") or c.get("class") or _("Window")
             cls = c.get("class") or ""
             lines.append(f"• {title} ({cls})" if cls and cls not in title else f"• {title}")
-        if len(conflicts) > 8:
-            lines.append(_("… and {0} more").format(len(conflicts) - 8))
-        body = (
-            _("Workspace {0} currently has other open windows:").format(ws)
-            + "\n\n"
-            + "\n".join(lines)
-        )
+        header = _("Workspace {0} currently has other open windows:").format(ws)
+        if info.get("stale_conflicts"):
+            header = _("Open windows or target workspace changed. Review them again:") + "\n\n" + header
+        if len(lines) <= 8:
+            body = header + "\n\n" + "\n".join(lines)
+            extra_child = None
+        else:
+            body = header
+            list_lbl = Gtk.Label(label="\n".join(lines), xalign=0.0, wrap=True)
+            list_lbl.set_selectable(False)
+            scroll = Gtk.ScrolledWindow(
+                hscrollbar_policy=Gtk.PolicyType.NEVER,
+                vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                propagate_natural_height=True,
+                max_content_height=240,
+            )
+            scroll.set_child(list_lbl)
+            extra_child = scroll
         dialog = Adw.AlertDialog(
             heading=_("Other windows on Workspace {0}").format(ws),
             body=body,
         )
+        if extra_child is not None:
+            dialog.set_extra_child(extra_child)
         dialog.add_response("cancel", _("Cancel"))
         if can_move:
             dialog.add_response("move", _("Move to Workspace {0}").format(next_ws))
@@ -1244,7 +1325,12 @@ class PresetsPages(PageGroup):
 
         def on_resp(_d, resp):
             if resp in ("move", "keep", "close"):
-                self._on_restore_app_preset(ws, conflict_action=resp)
+                self._on_restore_app_preset(
+                    ws,
+                    conflict_action=resp,
+                    confirmed_addresses=list(confirmed_addrs),
+                    confirmed_move_target=next_ws if resp == "move" else None,
+                )
 
         dialog.connect("response", on_resp)
         dialog.present(self.app.window)
@@ -1290,22 +1376,28 @@ class PresetsPages(PageGroup):
     def _do_undo(self) -> None:
         if self._mutating or not self.undo.available:
             return
-        previous = self.undo.pop()
-        if previous is None:
+        entry = self.undo.pop_entry()
+        if entry is None:
             return
+        previous, after, _label = entry
+        stale_msg = _("Presets changed externally; cannot safely undo.")
         self._mutating = True
-        self.store = previous
-        self._render(self.content["presets"])
 
         def worker():
             try:
                 with presets_core.runtime_lock():
+                    fresh = presets_core.load_store()
+                    if after is None:
+                        raise presets_core.StaleLayoutError(stale_msg)
+                    merged = presets_core.apply_scoped_undo(fresh, previous, after)
                     snapshots = presets_core.load_autostart_snapshots()
-                    reconciled = presets_core.reconcile_autostart_flags(previous, snapshots)
+                    reconciled = presets_core.reconcile_autostart_flags(merged, snapshots)
                     saved = presets_core.save_store(reconciled)
                 presets_core.apply_all(saved)
                 live = presets_core.read_live_state()
                 return {"ok": True, "store": saved, "live": live, "snapshots": snapshots}
+            except presets_core.StaleLayoutError:
+                return {"ok": False, "stale": True, "error": stale_msg}
             except (OSError, ValueError, RuntimeError) as exc:
                 return {"ok": False, "error": str(exc)}
 
@@ -1317,11 +1409,16 @@ class PresetsPages(PageGroup):
                 if "snapshots" in result:
                     self.snapshots = result["snapshots"]
                 self.app.toast(_("Undid last change."))
+                self._render(self.content["presets"])
+                self._replay_pending()
             else:
                 self._pending_commit = None
-                self.app.toast(_("Could not undo last change."))
-            self._render(self.content["presets"])
-            self._replay_pending()
+                if isinstance(result, dict) and result.get("stale"):
+                    self.app.toast(result.get("error") or stale_msg)
+                    self.refresh("presets")
+                else:
+                    self.app.toast(_("Could not undo last change."))
+                    self._render(self.content["presets"])
 
         run_async(self.app, worker, done)
 

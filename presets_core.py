@@ -1119,7 +1119,53 @@ def _app_matches_window(window: dict, app: dict) -> bool:
     return False
 
 
-def remove_app(store: dict, ws: int, index: int) -> None:
+def verify_layout_snapshot(store: dict, ws: int, expected_snapshot: dict | None) -> dict:
+    """Verify that ``store``'s saved layout for ``ws`` still matches ``expected_snapshot``."""
+    expected = snapshot_of(expected_snapshot)
+    if expected is None:
+        raise StaleLayoutError("Saved preset changed before editing.")
+    current = snapshot_of(layout_for(store, ws))
+    if current is None or current != expected:
+        raise StaleLayoutError("Saved preset changed before editing.")
+    return expected
+
+
+def verify_app_at(
+    store: dict,
+    ws: int,
+    index: int,
+    *,
+    expected_app: dict | None = None,
+    expected_snapshot: dict | None = None,
+) -> None:
+    """Verify ``ws``'s saved layout and the app at ``index`` match what was displayed."""
+    if not valid_ws(ws):
+        raise StaleLayoutError("Saved apps changed before removal.")
+    layout = layout_for(store, ws)
+    if not layout:
+        raise StaleLayoutError("Saved apps changed before removal.")
+    if expected_snapshot is not None:
+        verify_layout_snapshot(store, ws, expected_snapshot)
+    apps = list(layout.get("apps") or [])
+    if not (0 <= index < len(apps)):
+        raise StaleLayoutError("Saved apps changed before removal.")
+    if expected_app is not None:
+        cleaned_expected = _clean_app(expected_app)
+        cleaned_current = _clean_app(apps[index])
+        if cleaned_expected is None or cleaned_current != cleaned_expected:
+            raise StaleLayoutError("Saved apps changed before removal.")
+
+
+def remove_app(
+    store: dict,
+    ws: int,
+    index: int,
+    *,
+    expected_app: dict | None = None,
+    expected_snapshot: dict | None = None,
+) -> None:
+    if expected_app is not None or expected_snapshot is not None:
+        verify_app_at(store, ws, index, expected_app=expected_app, expected_snapshot=expected_snapshot)
     if not valid_ws(ws):
         return
     layout = layout_for(store, ws)
@@ -1191,15 +1237,83 @@ def list_app_presets(store: dict, snapshots: dict[str, dict] | None = None) -> l
 
 # --- 1-step in-memory Undo buffer ----------------------------------------------------------------
 
+_UNDO_SCALAR_KEYS = ("active", "autoMoveOnRestore", "maxWindows", "defaultSplit")
+_UNDO_MAP_KEYS = (
+    "workspaceCaps",
+    "workspaceAutoPresets",
+    "workspaceModes",
+    "workspaceLayouts",
+    "workspaceSplits",
+    "defaultAutoPresets",
+)
+_MISSING = object()
+
+
+def apply_scoped_undo(fresh: dict, before: dict, after: dict) -> dict:
+    """Undo only the keys/workspaces changed between ``before`` and ``after``.
+
+    Refuses with ``StaleLayoutError`` if any key or workspace touched by the
+    undone action has changed in ``fresh`` since ``after`` was saved. Unrelated
+    changes made in ``fresh`` to other keys or workspaces are preserved.
+    """
+    cur = clean_store(fresh)
+    prev = clean_store(before)
+    post = clean_store(after)
+
+    scalar_changes: list[tuple[str, object, object]] = []
+    for key in _UNDO_SCALAR_KEYS:
+        b_val = prev.get(key, _MISSING)
+        a_val = post.get(key, _MISSING)
+        if b_val != a_val:
+            scalar_changes.append((key, b_val, a_val))
+
+    map_changes: list[tuple[str, str, object, object]] = []
+    for mkey in _UNDO_MAP_KEYS:
+        b_map = prev.get(mkey) if isinstance(prev.get(mkey), dict) else {}
+        a_map = post.get(mkey) if isinstance(post.get(mkey), dict) else {}
+        for sk in sorted(set(b_map) | set(a_map)):
+            b_val = b_map.get(sk, _MISSING)
+            a_val = a_map.get(sk, _MISSING)
+            if b_val != a_val:
+                map_changes.append((mkey, sk, b_val, a_val))
+
+    for key, _b_val, a_val in scalar_changes:
+        if cur.get(key, _MISSING) != a_val:
+            raise StaleLayoutError("Presets changed externally; cannot safely undo.")
+    for mkey, sk, _b_val, a_val in map_changes:
+        c_map = cur.get(mkey) if isinstance(cur.get(mkey), dict) else {}
+        if c_map.get(sk, _MISSING) != a_val:
+            raise StaleLayoutError("Presets changed externally; cannot safely undo.")
+
+    merged = copy.deepcopy(cur)
+    for key, b_val, _a_val in scalar_changes:
+        if b_val is _MISSING:
+            merged.pop(key, None)
+        else:
+            merged[key] = copy.deepcopy(b_val)
+    for mkey, sk, b_val, _a_val in map_changes:
+        target = merged.setdefault(mkey, {})
+        if not isinstance(target, dict):
+            target = {}
+            merged[mkey] = target
+        if b_val is _MISSING:
+            target.pop(sk, None)
+        else:
+            target[sk] = copy.deepcopy(b_val)
+    return clean_store(merged)
+
+
 class UndoBuffer:
-    """1-step undo snapshot in memory for the Presets UI."""
+    """1-step undo snapshot in memory for the Presets UI (stores before + after for scoped undo)."""
 
     def __init__(self) -> None:
         self._before: dict | None = None
+        self._after: dict | None = None
         self._label: str = ""
 
-    def record(self, before_store: dict, label: str = "") -> None:
+    def record(self, before_store: dict, label: str = "", *, after_store: dict | None = None) -> None:
         self._before = copy.deepcopy(clean_store(before_store))
+        self._after = copy.deepcopy(clean_store(after_store)) if after_store is not None else None
         self._label = str(label)
 
     @property
@@ -1210,14 +1324,24 @@ class UndoBuffer:
     def label(self) -> str:
         return self._label
 
-    def pop(self) -> dict | None:
-        snap = self._before
+    def pop_entry(self) -> tuple[dict, dict | None, str] | None:
+        if self._before is None:
+            return None
+        before = copy.deepcopy(self._before)
+        after = copy.deepcopy(self._after) if self._after is not None else None
+        lbl = self._label
         self._before = None
+        self._after = None
         self._label = ""
-        return copy.deepcopy(snap) if snap is not None else None
+        return before, after, lbl
+
+    def pop(self) -> dict | None:
+        entry = self.pop_entry()
+        return entry[0] if entry is not None else None
 
     def clear(self) -> None:
         self._before = None
+        self._after = None
         self._label = ""
 
 
@@ -2152,6 +2276,8 @@ def restore_workspace(
     store: dict | None = None,
     *,
     conflict_action: str | None = None,
+    confirmed_addresses: list[str] | set[str] | tuple[str, ...] | None = None,
+    confirmed_move_target: int | None = None,
     dry_run: bool = False,
     desktop_apps: list[dict] | None = None,
 ) -> dict:
@@ -2201,8 +2327,8 @@ def restore_workspace(
         c for c in ws_clients
         if valid_addr(c.get("address")) and normalize_addr(c["address"]) not in matched_addrs
     ]
-    def _conflict_response(next_free: int | None) -> dict:
-        return {
+    def _conflict_response(next_free: int | None, *, stale: bool = False) -> dict:
+        resp = {
             "ok": False,
             "status": "conflict",
             "workspace": ws,
@@ -2220,14 +2346,40 @@ def restore_workspace(
             "already_running": [],
             "failed": [],
         }
+        if stale:
+            resp["stale_conflicts"] = True
+        return resp
 
     if extras and conflict_action == "ask":
         return _conflict_response(_find_next_free_workspace(clients, ws + 1, exclude_ws=ws))
 
     # Resolve conflicts if requested
     if extras:
+        if confirmed_addresses is not None:
+            allowed_addrs = {normalize_addr(a) for a in confirmed_addresses if valid_addr(a)}
+            current_addrs = {normalize_addr(c["address"]) for c in extras}
+            if not current_addrs.issubset(allowed_addrs):
+                return _conflict_response(_find_next_free_workspace(clients, ws + 1, exclude_ws=ws), stale=True)
         if conflict_action == "move":
-            next_free = _find_next_free_workspace(clients, ws + 1, exclude_ws=ws)
+            if confirmed_move_target is not None or confirmed_addresses is not None:
+                occupied = {
+                    _ws_id(c)
+                    for c in clients
+                    if c.get("mapped") and not c.get("hidden") and valid_ws(_ws_id(c))
+                }
+                if (
+                    confirmed_move_target is None
+                    or not valid_ws(confirmed_move_target)
+                    or confirmed_move_target == ws
+                    or confirmed_move_target in occupied
+                ):
+                    return _conflict_response(
+                        _find_next_free_workspace(clients, ws + 1, exclude_ws=ws),
+                        stale=True,
+                    )
+                next_free: int | None = confirmed_move_target
+            else:
+                next_free = _find_next_free_workspace(clients, ws + 1, exclude_ws=ws)
             if next_free is None:
                 return _conflict_response(None)
             if not dry_run:
