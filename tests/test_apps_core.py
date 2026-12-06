@@ -1040,9 +1040,10 @@ class OrgDiscoveryTests(Sandbox):
         for argv in curl_calls:
             self.assertEqual(argv[:2], ["curl", "-q"])
             self.assertIn("--proto", argv)
-            self.assertIn("--proto-redir", argv)
             self.assertEqual(argv[argv.index("--proto") + 1], "=https")
-            self.assertEqual(argv[argv.index("--proto-redir") + 1], "=https")
+            self.assertEqual(argv[argv.index("--max-redirs") + 1], "0")
+            self.assertNotIn("--location", argv)
+            self.assertNotIn("-L", argv)
             self.assertIn("--max-filesize", argv)
 
         # Offline / bad JSON / deeply nested JSON / missing curl fail safely with None,

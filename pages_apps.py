@@ -126,6 +126,11 @@ class AppsPages(PageGroup):
             clear(box)
             box.append(_loading_group(_("Reading the installed apps…")))
         worker = apps_core.read_maprisma_apps if key == "apps" else apps_core.read_system_apps
+        # A Refresh click asks for GitHub discovery for this one load only; a later load (page
+        # switch, F5) never inherits it, whatever happens to this one.
+        discover = key == "apps" and self._discover_on_next_load
+        if key == "apps":
+            self._discover_on_next_load = False
 
         def done(result):
             if not self.current(key, gen):
@@ -141,7 +146,7 @@ class AppsPages(PageGroup):
             self.icons.set_page(key, result.get("icons") or {})
             self.render(key)
             if key == "apps":
-                self.check_releases(discover_org=self._discover_on_next_load)
+                self.check_releases(discover_org=discover)
             else:
                 self.check_updates()
 
@@ -175,8 +180,6 @@ class AppsPages(PageGroup):
                  if a.get("release") and a.get("repo") and release_pins.pinned_tag(a["repo"]) is None]
         if self.checking_releases or (not repos and not discover_org):
             return
-        if discover_org:
-            self._discover_on_next_load = False
         self.checking_releases = True
         force = bool(self.releases_at)
         self._asking_releases = bool(repos)

@@ -98,11 +98,12 @@ automatically when at least one other user plugin is installed besides Settings 
   open its folder, GitHub and marketplace pages, remove. A click opens its **details**: what it is,
   where it sits in the bar (move it with ← / → or "Move to"), and the settings stored in its bar entry
   in `shell.json`, editable (switches, numbers, text; lists and objects as JSON). The group **New
-  Omarchy Plugins** lists published plugins by uBruckhaus that aren't installed. It is filled only
+  Omarchy Plugins** lists plugins by uBruckhaus that aren't installed: those listed on the
+  marketplace and public `uBruckhaus/omarchy-*` GitHub repositories. It is filled only
   when you click its own **Refresh** button (page load, `F5` and the page's top Refresh stay local):
   it reads the Omarchy Marketplace `registry.json` (`raw.githubusercontent.com`, 32 MiB cap) and the
   `uBruckhaus` repository list (GitHub API, 1 MiB cap), unauthenticated, cached 10 min. Each entry
-  offers the marketplace page, the GitHub page and **Copy install command** (puts the
+  offers the marketplace page (when listed there), the GitHub page and **Copy install command** (puts the
   `omarchy plugin add …` line on the clipboard); nothing is installed from here.
 - **Network & Wireless**: Wi-Fi, wired and VPN connections via NetworkManager (`nmcli`) or `iwd` (`iwctl`),
   LAN devices and live traffic/socket monitor. Wi-Fi passphrases are never passed on a command line.

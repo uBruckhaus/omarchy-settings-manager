@@ -808,8 +808,7 @@ def _https_get_json(url: str, max_bytes: int, *, github_api: bool = False):
     argv = [
         "curl", "-q", "-fsS", "--compressed",
         "--proto", "=https",
-        "--proto-redir", "=https",
-        "--max-redirs", "3",
+        "--max-redirs", "0",
         "--connect-timeout", "10",
         "--max-time", "15",
         "--max-filesize", str(max_bytes),
