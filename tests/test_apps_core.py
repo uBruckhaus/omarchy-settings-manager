@@ -824,6 +824,50 @@ class MaprismaAppsTests(Sandbox):
         self.assertIn("launcher", {a["key"] for a in data["available"]})
         self.assertEqual(ac.maprisma_settings_argv(data["settings_program"])[-2:], ["--page", "apps"])
 
+    def test_bundles_only_in_own_private_folders(self):
+        def bundle(base, name="maprisma-settings"):
+            folder = base / name
+            self.write(folder / name, b"ELF", 0o755)
+            self.write(folder / "data/flutter_assets/version.json", json.dumps({"version": "0.4.0"}))
+            return folder
+        folder = bundle(self.local_opt)
+        self.assertEqual(ac._find_tarball_bundle("maprisma-settings"), (folder, "0.4.0"))
+        self.assertIsNone(ac._find_tarball_bundle("../maprisma-settings"))
+        self.assertIsNone(ac._find_tarball_bundle(".."))
+        # a bundle folder others can write to is not a bundle
+        os.chmod(folder, 0o777)
+        self.assertIsNone(ac._find_tarball_bundle("maprisma-settings"))
+        os.chmod(folder, 0o755)
+        # nor one in a ~/.local/opt others can write to
+        os.chmod(self.local_opt, 0o775)
+        self.assertIsNone(ac._find_tarball_bundle("maprisma-settings"))
+        os.chmod(self.local_opt, 0o755)
+        # a program others can write to is not offered to run
+        os.chmod(folder / "maprisma-settings", 0o775)
+        self.assertEqual(ac._bundle_program(folder, "maprisma-settings"), "")
+        os.chmod(folder / "maprisma-settings", 0o755)
+        self.assertEqual(ac._bundle_program(folder, "maprisma-settings"), str(folder / "maprisma-settings"))
+        self.assertEqual(ac._bundle_program(folder, "../x"), "")
+        # a linked version.json or data folder gives no version (still the bundle, version unknown)
+        real = folder / "data/flutter_assets/version.json"
+        os.replace(real, folder / "v.json")
+        os.symlink(folder / "v.json", real)
+        self.assertEqual(ac._find_tarball_bundle("maprisma-settings"), (folder, ""))
+
+    def test_linked_opt_folder_is_not_searched(self):
+        elsewhere = self.root / "shared-opt"
+        folder = elsewhere / "maprisma-settings"
+        self.write(folder / "maprisma-settings", b"ELF", 0o755)
+        self.write(folder / "data/flutter_assets/version.json", json.dumps({"version": "0.4.0"}))
+        if self.local_opt.exists():
+            os.rmdir(self.local_opt)
+        os.symlink(elsewhere, self.local_opt)
+        self.assertIsNone(ac._find_tarball_bundle("maprisma-settings"))
+        self.write(self.user_apps / "com.maprisma.Other.desktop",
+                   desktop("Other", f"{self.local_opt}/maprisma-settings/maprisma-settings", "com.maprisma.Other"))
+        apps = {a["key"]: a for a in ac.read_maprisma_apps()["installed"]}
+        self.assertNotEqual(apps["desktop:com.maprisma.Other.desktop"]["how"], "tarball")
+
     def test_settings_found_only_by_its_launcher_link(self):
         real = self.write(self.root / "opt/maprisma-settings/maprisma-settings", b"ELF", 0o755)
         os.symlink(real, self.local_bin / "maprisma-settings")

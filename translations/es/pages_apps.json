@@ -137,7 +137,7 @@
   "no": "no",
   "not checked": "sin comprobar",
   "pacman package": "paquete de pacman",
-  "release archive in ~/.local/lib": "archivo de versión en ~/.local/lib",
+  "release archive in ~/.local/lib or ~/.local/opt": "archivo de versión en ~/.local/lib o ~/.local/opt",
   "running": "en marcha",
   "system launcher": "lanzador del sistema",
   "terminal app": "aplicación de terminal",

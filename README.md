@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a sidebar of page groups left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.7.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.7.1 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -84,7 +84,7 @@ automatically when at least one other user plugin is installed besides Settings 
   the app) and **Add shortcut** (opens the Shortcuts dialog with that app, or one of its actions,
   already chosen; nothing is saved until you assign a key there). The same two entries are on the
   Maprisma Apps page.
-- **Maprisma Apps**: the Maprisma apps on this computer (release archive in `~/.local/lib`, AppImage in
+- **Maprisma Apps**: the Maprisma apps on this computer (release archive in `~/.local/lib` or `~/.local/opt`, only from your own folders no other account can write to; AppImage in
   `~/Applications`, pacman package, or built from source), with version, a *running* mark and an update
   mark when the release **pinned in this version** is newer than the installed one (an app without a pin
   would ask GitHub for its latest release instead: on page load / Refresh only, unauthenticated, cached

@@ -209,16 +209,6 @@ def _real(path) -> str:
         return ""
 
 
-def _read_json_small(path: Path, cap: int = 4096):
-    text = system_core._read_text_file(path, max_bytes=cap)
-    if text is None:
-        return None
-    try:
-        return json.loads(text)
-    except (ValueError, RecursionError):
-        return None
-
-
 def exec_argv(exec_line: str) -> list[str]:
     """The Exec line as argv: field codes dropped, an `env VAR=… ` prefix skipped. [] when it
     doesn't parse."""
@@ -1120,20 +1110,44 @@ def _appimage_files(prefix: str) -> list[dict]:
     return found
 
 
+def _private(path: Path, kind) -> bool:
+    """`path` itself (not a link) is a `kind` (stat.S_ISDIR / S_ISREG) of this user that nobody
+    else can write to."""
+    st = _lstat(path)
+    return (st is not None and kind(st.st_mode) and st.st_uid == os.getuid()
+            and not st.st_mode & 0o022)
+
+
 def _tarball_version(lib_dir: Path) -> str | None:
-    """The version of a release-archive install in ~/.local/lib/<name> or ~/.local/opt/<name> (Flutter's version.json)."""
-    if lib_dir.is_symlink() or not lib_dir.is_dir():
+    """The version of a release-archive install in ~/.local/lib/<name> or ~/.local/opt/<name>
+    (Flutter's version.json); None when it isn't one. The base folder, the bundle and every folder
+    on the way to version.json must be this user's own real folders that nobody else can write
+    to, so another account can't plant or swap a bundle."""
+    if not (_private(lib_dir.parent, stat.S_ISDIR) and _private(lib_dir, stat.S_ISDIR)):
         return None
-    data = _read_json_small(lib_dir / "data/flutter_assets/version.json")
+    assets = lib_dir / "data/flutter_assets"
+    if not (_private(lib_dir / "data", stat.S_ISDIR) and _private(assets, stat.S_ISDIR)):
+        return ""
+    text = system_core._read_text_file(assets / "version.json", max_bytes=4096, nofollow=True)
+    try:
+        data = json.loads(text) if text is not None else None
+    except (ValueError, RecursionError):
+        data = None
     if not isinstance(data, dict):
         return ""
     version = data.get("version")
     return version if isinstance(version, str) and VERSION_TEXT_RE.match(version) else ""
 
 
+def _bundle_program(bundle_dir: Path, name: str) -> str:
+    """The bundle's program, only when it is this user's own regular file nobody else can write."""
+    program = bundle_dir / name
+    return str(program) if name and "/" not in name and _private(program, stat.S_ISREG) else ""
+
+
 def _find_tarball_bundle(name: str) -> tuple[Path, str] | None:
     """Locate a release-archive bundle in ~/.local/lib/<name> or ~/.local/opt/<name>."""
-    if not name:
+    if not name or "/" in name or name in (".", ".."):
         return None
     for base in (LOCAL_LIB, LOCAL_OPT):
         bundle_dir = base / name
@@ -1172,9 +1186,8 @@ def detect_maprisma(entry: dict, desktop: dict, pacman_versions: dict, procs: di
                    if entry["bins"] else "")
     elif tarball is not None:
         bundle_dir, version = tarball
-        program = bundle_dir / (entry["bins"][0] if entry["bins"] else entry["lib"])
         app.update(how="tarball", version=version, folder=str(bundle_dir),
-                   program=str(program) if _regular_file(program) else "")
+                   program=_bundle_program(bundle_dir, entry["bins"][0] if entry["bins"] else entry["lib"]))
     elif entry["appimage"] and (images := _appimage_files(entry["appimage"])):
         main = next((i for i in images if i["path"] == link_target), images[0])
         app.update(how="appimage", version=main["version"], folder=str(APPLICATIONS), file=main["path"],
@@ -1229,7 +1242,10 @@ def read_maprisma_apps() -> dict:
                "id": e["id"], "desktop": e["path"], "how": "desktop", "version": "", "folder": "", "file": "",
                "program": program, "older": [], "running": False, "actions": list(e.get("actions") or [])}
         for base in (LOCAL_LIB, LOCAL_OPT):
-            base_real = _real(base) + "/"
+            # only a real folder of this user's own (a link to elsewhere doesn't count)
+            if not _private(base, stat.S_ISDIR) or not (base_real := _real(base)) or base_real == "/":
+                continue
+            base_real += "/"
             if real.startswith(base_real):
                 bundle_dir = Path(base_real) / real[len(base_real):].split("/", 1)[0]
                 version = _tarball_version(bundle_dir)

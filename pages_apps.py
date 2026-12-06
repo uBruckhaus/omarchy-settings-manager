@@ -62,7 +62,7 @@ SECTION_NOTES = {
 }
 HOW_NAMES = {
     "pacman": N_("pacman package"),
-    "tarball": N_("release archive in ~/.local/lib"),
+    "tarball": N_("release archive in ~/.local/lib or ~/.local/opt"),
     "appimage": N_("AppImage"),
     "source": N_("built from source"),
     "desktop": N_("launcher only"),

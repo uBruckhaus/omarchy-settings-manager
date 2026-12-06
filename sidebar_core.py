@@ -13,12 +13,14 @@ and redraw it."""
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass, field
 
 from i18n import _
 
 SEPARATOR = "---"
 NAME_LIMIT = 40
+MAX_GROUPS = 24        # more groups than pages make no sense; keeps settings.json small
 
 DEFAULT_WIDTH = 280      # the narrowest default (as Maprisma Settings); wider when a name needs it
 MIN_WIDTH = 180
@@ -96,6 +98,18 @@ def group_icon(group: Group) -> str:
     return GROUP_ICONS.get(group.topic, GROUP_ICONS[""])
 
 
+def clean_name(raw) -> str:
+    """A group name as it is kept: text only (no control or line characters), trimmed, capped."""
+    if not isinstance(raw, str):
+        return ""
+    return "".join(c for c in raw if c.isprintable()).strip()[:NAME_LIMIT]
+
+
+def can_add(groups: list[Group]) -> bool:
+    """Whether another group may be added (New group, Start a new group below)."""
+    return len(groups) < MAX_GROUPS
+
+
 def copy_all(groups: list[Group]) -> list[Group]:
     return [g.copy() for g in groups]
 
@@ -130,16 +144,18 @@ def merge_groups(saved, page_keys) -> list[Group]:
     seen: set[str] = set()
     out: list[Group] = []
     for raw in saved:
+        if len(out) >= MAX_GROUPS:
+            break                  # the pages of groups past the cap come back below, as new pages
         if not isinstance(raw, dict):
             continue
-        name = raw.get("name") if isinstance(raw.get("name"), str) else ""
+        name = clean_name(raw.get("name"))
         topic = raw.get("topic") if isinstance(raw.get("topic"), str) else ""
         pages = []
         for page in raw.get("pages") if isinstance(raw.get("pages"), list) else ():
             if isinstance(page, str) and page in known and page not in seen:
                 seen.add(page)
                 pages.append(page)
-        out.append(Group(name=name.strip()[:NAME_LIMIT], topic=topic if topic in GROUP_ICONS else "",
+        out.append(Group(name=name, topic=topic if topic in GROUP_ICONS else "",
                          collapsed=raw.get("collapsed") is True, pages=pages))
     if not out:
         return default_groups(keys)
@@ -208,16 +224,20 @@ def moved_page(groups: list[Group], page: str, group: int, index: int) -> list[G
 def with_new_group(groups: list[Group], name: str, page: str | None = None) -> list[Group]:
     """A new group at the end (named `name`, may be ''), with `page` moved into it."""
     nxt = copy_all(groups)
+    if not can_add(nxt):
+        return nxt
     if page is not None:
         for g in nxt:
             if page in g.pages:
                 g.pages.remove(page)
-    return [*nxt, Group(name=name.strip()[:NAME_LIMIT], pages=[page] if page is not None else [])]
+    return [*nxt, Group(name=clean_name(name), pages=[page] if page is not None else [])]
 
 
 def split(groups: list[Group], group: int, index: int) -> list[Group]:
     """The pages after `index` in group `group` go into a new group without a name below it."""
     nxt = copy_all(groups)
+    if not (0 <= group < len(nxt)) or not (0 <= index < len(nxt[group].pages) - 1) or not can_add(nxt):
+        return nxt
     rest = nxt[group].pages[index + 1:]
     del nxt[group].pages[index + 1:]
     nxt.insert(group + 1, Group(pages=rest))
@@ -228,6 +248,8 @@ def deleted(groups: list[Group], group: int) -> list[Group]:
     """Group `group` goes; its pages move to the end of the group above (the first one: to the
     start of the group below). The last group left only loses its name."""
     nxt = copy_all(groups)
+    if not (0 <= group < len(nxt)):
+        return nxt
     gone = nxt.pop(group)
     if not nxt:
         return [gone.copy(name="", topic="")]
@@ -242,7 +264,9 @@ def renamed(groups: list[Group], group: int, name: str) -> list[Group]:
     """Group `group` named `name`; '' (or its own topic's name) gives a built-in group its
     translated topic name back."""
     nxt = copy_all(groups)
-    name = name.strip()[:NAME_LIMIT]
+    if not (0 <= group < len(nxt)):
+        return nxt
+    name = clean_name(name)
     g = nxt[group]
     nxt[group] = g.copy(name="" if g.topic and name == topic_name(g.topic) else name)
     return nxt
@@ -250,8 +274,16 @@ def renamed(groups: list[Group], group: int, name: str) -> list[Group]:
 
 def toggled(groups: list[Group], group: int) -> list[Group]:
     nxt = copy_all(groups)
+    if not (0 <= group < len(nxt)):
+        return nxt
     nxt[group] = nxt[group].copy(collapsed=not nxt[group].collapsed)
     return nxt
+
+
+def index_of(groups: list[Group], gid) -> int | None:
+    """Where the group with id `gid` is now (None: gone). Menus and drops name a group by its id,
+    so a change in between can't make them act on another group."""
+    return next((i for i, g in enumerate(groups) if g.id == gid), None)
 
 
 def label(groups: list[Group], i: int) -> str:
@@ -265,7 +297,7 @@ def flat_pages(groups: list[Group]) -> list[str]:
 
 def saved_width(raw) -> int | None:
     """A width the user dragged (None: not set, the sidebar fits its names)."""
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
         return None
     return clamp_width(raw)
 
@@ -277,7 +309,7 @@ def fitting_width(need: int) -> int:
 
 
 def clamp_width(raw) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
         return DEFAULT_WIDTH
     return int(max(MIN_WIDTH, min(MAX_WIDTH, raw)))
 

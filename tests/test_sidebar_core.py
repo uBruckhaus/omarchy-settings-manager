@@ -182,5 +182,48 @@ class WidthTests(unittest.TestCase):
         self.assertGreaterEqual(sm.COLLAPSE_BELOW_SP - sc.effective_width(sc.DEFAULT_WIDTH, sm.COLLAPSE_BELOW_SP), sc.PAGE_ROOM)
 
 
+class HostileInputTests(unittest.TestCase):
+    def test_saved_groups_are_capped(self):
+        keys = ["a", "b", "c"]
+        saved = [{} for _ in range(5000)] + [{"name": "late", "pages": ["a"]}]
+        groups = sc.merge_groups(saved, keys)
+        self.assertEqual(len(groups), sc.MAX_GROUPS)
+        self.assertEqual(sorted(sc.flat_pages(groups)), keys)     # pages past the cap come back
+
+    def test_no_group_added_past_the_cap(self):
+        groups = [sc.Group(pages=["a", "b"])] + [sc.Group() for _ in range(sc.MAX_GROUPS - 1)]
+        self.assertFalse(sc.can_add(groups))
+        self.assertEqual(len(sc.with_new_group(groups, "x", "a")), sc.MAX_GROUPS)
+        self.assertEqual(sc.split(groups, 0, 0)[0].pages, ["a", "b"])
+
+    def test_names_keep_text_only(self):
+        self.assertEqual(sc.clean_name(" a\nb\tc\x00\x1b[31m "), "abc[31m")
+        self.assertEqual(sc.clean_name(None), "")
+        self.assertEqual(len(sc.clean_name("x" * 500)), sc.NAME_LIMIT)
+        groups = sc.merge_groups([{"name": "one\ntwo", "pages": ["a"]}], ["a"])
+        self.assertEqual(groups[0].name, "onetwo")
+        self.assertEqual(sc.renamed(groups, 0, "\r\nnew")[0].name, "new")
+        self.assertEqual(sc.with_new_group(groups, "x\x00y")[-1].name, "xy")
+
+    def test_stale_indices_change_nothing(self):
+        groups = [sc.Group(pages=["a", "b"]), sc.Group(pages=["c"])]
+        for result in (sc.split(groups, 5, 0), sc.split(groups, 0, 7), sc.split(groups, -1, 0),
+                       sc.deleted(groups, 9), sc.renamed(groups, 9, "x"), sc.toggled(groups, -3)):
+            self.assertEqual(pages(result), [["a", "b"], ["c"]])
+
+    def test_groups_found_by_id(self):
+        groups = [sc.Group(pages=["a"]), sc.Group(pages=["b"])]
+        second = groups[1].id
+        self.assertEqual(sc.index_of(groups, second), 1)
+        moved = sc.moved_group(groups, 1, 0)
+        self.assertEqual(sc.index_of(moved, second), 0)              # ids survive a change
+        self.assertIsNone(sc.index_of(sc.deleted(groups, 1), second))
+
+    def test_widths_not_finite(self):
+        for raw in (float("nan"), float("inf"), float("-inf")):
+            self.assertIsNone(sc.saved_width(raw))
+            self.assertEqual(sc.clamp_width(raw), sc.DEFAULT_WIDTH)
+
+
 if __name__ == "__main__":
     unittest.main()
