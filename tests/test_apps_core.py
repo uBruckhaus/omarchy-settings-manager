@@ -63,15 +63,16 @@ class Sandbox(unittest.TestCase):
         self.applications = root / "home/Applications"
         self.local_bin = root / "home/.local/bin"
         self.local_lib = root / "home/.local/lib"
+        self.local_opt = root / "home/.local/opt"
         self.autostart = root / "home/.config/autostart"
         self.proc = root / "proc"
         self.usr_bin = root / "usr/bin"
         for folder in (self.user_apps, self.sys_apps, self.flatpak_apps, self.applications, self.local_bin,
-                       self.local_lib, self.autostart, self.proc, self.usr_bin):
+                       self.local_lib, self.local_opt, self.autostart, self.proc, self.usr_bin):
             folder.mkdir(parents=True)
         patches = {
             "USER_APPS": self.user_apps, "APPLICATIONS": self.applications, "LOCAL_BIN": self.local_bin,
-            "LOCAL_LIB": self.local_lib, "AUTOSTART_DIR": self.autostart, "PROC": self.proc,
+            "LOCAL_LIB": self.local_lib, "LOCAL_OPT": self.local_opt, "AUTOSTART_DIR": self.autostart, "PROC": self.proc,
             "APPIMAGE_DIRS": [self.applications, self.local_bin], "FLATPAK_APP_DIRS": [self.flatpak_apps],
         }
         for name, value in patches.items():
@@ -881,8 +882,10 @@ class MaprismaAppsTests(Sandbox):
         # 3. price-watch: desktop entry
         self.write(self.user_apps / "com.maprisma.PriceWatch.desktop",
                    desktop("Maprisma Price Watch", "/opt/price-watch/maprisma-price-watch", "com.maprisma.PriceWatch"))
-        # 4. ai-monitor: symlink in ~/.local/bin -> ~/.local/opt/maprisma-ai-monitor/maprisma-ai-monitor
-        ai_bin = self.write(self.root / "home/.local/opt/maprisma-ai-monitor/maprisma-ai-monitor", b"ELF", 0o755)
+        # 4. ai-monitor: tarball bundle in ~/.local/opt/maprisma-ai-monitor (with symlink in ~/.local/bin)
+        ai_opt = self.local_opt / "maprisma-ai-monitor"
+        ai_bin = self.write(ai_opt / "maprisma-ai-monitor", b"ELF", 0o755)
+        self.write(ai_opt / "data/flutter_assets/version.json", json.dumps({"version": "0.1.0"}))
         os.symlink(ai_bin, self.local_bin / "maprisma-ai-monitor")
         # 5. control: binaries in ~/.local/bin, with only maprisma-control-tray running
         self.write(self.local_bin / "maprisma-applet", b"ELF", 0o755)
@@ -900,7 +903,9 @@ class MaprismaAppsTests(Sandbox):
         self.assertEqual(inst["radio"]["how"], "appimage")
         self.assertEqual(inst["radio"]["version"], "0.9.12")
         self.assertEqual(inst["price-watch"]["how"], "desktop")
-        self.assertEqual(inst["ai-monitor"]["how"], "source")
+        self.assertEqual(inst["ai-monitor"]["how"], "tarball")
+        self.assertEqual(inst["ai-monitor"]["version"], "0.1.0")
+        self.assertEqual(inst["ai-monitor"]["folder"], str(ai_opt))
         self.assertEqual(inst["ai-monitor"]["program"], str(ai_bin))
         self.assertEqual(inst["control"]["how"], "source")
         self.assertTrue(inst["control"]["running"])

@@ -38,6 +38,7 @@ USER_APPS = HOME / ".local/share/applications"
 APPLICATIONS = HOME / "Applications"
 LOCAL_BIN = HOME / ".local/bin"
 LOCAL_LIB = HOME / ".local/lib"
+LOCAL_OPT = HOME / ".local/opt"
 AUTOSTART_DIR = HOME / ".config/autostart"
 APPIMAGE_DIRS = [APPLICATIONS, HOME / "AppImages", LOCAL_BIN]
 FLATPAK_APP_DIRS = [HOME / ".local/share/flatpak/exports/share/applications",
@@ -1120,7 +1121,7 @@ def _appimage_files(prefix: str) -> list[dict]:
 
 
 def _tarball_version(lib_dir: Path) -> str | None:
-    """The version of a release-archive install in ~/.local/lib/<name> (Flutter's version.json)."""
+    """The version of a release-archive install in ~/.local/lib/<name> or ~/.local/opt/<name> (Flutter's version.json)."""
     if lib_dir.is_symlink() or not lib_dir.is_dir():
         return None
     data = _read_json_small(lib_dir / "data/flutter_assets/version.json")
@@ -1128,6 +1129,18 @@ def _tarball_version(lib_dir: Path) -> str | None:
         return ""
     version = data.get("version")
     return version if isinstance(version, str) and VERSION_TEXT_RE.match(version) else ""
+
+
+def _find_tarball_bundle(name: str) -> tuple[Path, str] | None:
+    """Locate a release-archive bundle in ~/.local/lib/<name> or ~/.local/opt/<name>."""
+    if not name:
+        return None
+    for base in (LOCAL_LIB, LOCAL_OPT):
+        bundle_dir = base / name
+        version = _tarball_version(bundle_dir)
+        if version is not None:
+            return bundle_dir, version
+    return None
 
 
 def _find_desktop(entries: dict, ids) -> dict | None:
@@ -1146,7 +1159,7 @@ def detect_maprisma(entry: dict, desktop: dict, pacman_versions: dict, procs: di
            "actions": list(found.get("actions") or []) if found else []}
     if found and found.get("icon"):
         app["icon"] = found["icon"]
-    lib_dir = LOCAL_LIB / entry["lib"] if entry["lib"] else None
+    tarball = _find_tarball_bundle(entry["lib"]) if entry["lib"] else None
     bin_paths = [LOCAL_BIN / b for b in entry["bins"]]
     link_target = ""
     for path in bin_paths:
@@ -1157,9 +1170,10 @@ def detect_maprisma(entry: dict, desktop: dict, pacman_versions: dict, procs: di
     if entry["pacman"] and entry["pacman"] in pacman_versions:
         app.update(how="pacman", version=pacman_versions[entry["pacman"]], program=f"/usr/bin/{entry['bins'][0]}"
                    if entry["bins"] else "")
-    elif lib_dir is not None and (version := _tarball_version(lib_dir)) is not None:
-        program = lib_dir / (entry["bins"][0] if entry["bins"] else entry["lib"])
-        app.update(how="tarball", version=version, folder=str(lib_dir),
+    elif tarball is not None:
+        bundle_dir, version = tarball
+        program = bundle_dir / (entry["bins"][0] if entry["bins"] else entry["lib"])
+        app.update(how="tarball", version=version, folder=str(bundle_dir),
                    program=str(program) if _regular_file(program) else "")
     elif entry["appimage"] and (images := _appimage_files(entry["appimage"])):
         main = next((i for i in images if i["path"] == link_target), images[0])
@@ -1214,12 +1228,14 @@ def read_maprisma_apps() -> dict:
         app = {"key": "desktop:" + e["id"], "name": e["name"], "repo": "", "icon": e["icon"], "release": False,
                "id": e["id"], "desktop": e["path"], "how": "desktop", "version": "", "folder": "", "file": "",
                "program": program, "older": [], "running": False, "actions": list(e.get("actions") or [])}
-        lib_real = _real(LOCAL_LIB) + "/"
-        if real.startswith(lib_real):
-            lib_dir = Path(lib_real) / real[len(lib_real):].split("/", 1)[0]
-            version = _tarball_version(lib_dir)
-            if version is not None:
-                app.update(how="tarball", version=version, folder=str(lib_dir))
+        for base in (LOCAL_LIB, LOCAL_OPT):
+            base_real = _real(base) + "/"
+            if real.startswith(base_real):
+                bundle_dir = Path(base_real) / real[len(base_real):].split("/", 1)[0]
+                version = _tarball_version(bundle_dir)
+                if version is not None:
+                    app.update(how="tarball", version=version, folder=str(bundle_dir))
+                break
         app["running"] = _is_running(procs, program, app["folder"] if app["how"] == "tarball" else "")
         installed.append(app)
     installed.sort(key=lambda a: a["name"].casefold())
