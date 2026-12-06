@@ -1,10 +1,10 @@
 # Settings Manager (Omarchy plugin)
 
 Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop settings in one window,
-laid out like a settings app (a reorderable sidebar of pages left, the page right; modelled on
+laid out like a settings app (a sidebar of page groups left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.6.22 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.7.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -48,10 +48,19 @@ and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
 
 ## Pages
 
-All 22 pages live in a scrollable, floating, reorderable sidebar modelled on Maprisma Settings (a
-single default separator sits above Settings). Drag any page row or separator to reorder it;
-right-click a row, separator or the empty area below to add or remove separators or restore the
-default order. On narrow windows (under 648 sp), the sidebar automatically collapses into an overlay
+All 22 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
+are grouped by topic (as KDE's System Settings, macOS and Windows do): Apps & Windows, Network,
+Appearance & Style, Input & Output, AI & Voice, System, and Settings on its own at the end; the built-in
+names follow the interface language until you rename a group. A named group has a heading (its symbol,
+the name, a count when folded, a fold arrow, a ⋮ menu); a group without a name a thin grab bar. Click a
+heading to fold the group (the open page stays visible). Drag a group by its heading to reorder groups;
+drag a page within its group, into another group or onto a heading; drop a page on **New group** at the
+bottom to start a group with it. Right-click a group, a page or the empty area for rename, fold, move,
+delete, new group and **Default groups by topic** (also Settings › Sidebar › Reset to default). Drag
+the sidebar's right edge to make it wider or narrower (double-click: default width); it is as wide as
+its longest name by default and scrolls sideways when you make it narrower, so no name is cut. An
+older saved order with separators becomes groups (each separator starts one). No symbol appears twice
+in the sidebar. On narrow windows (under 648 sp), the sidebar automatically collapses into an overlay
 drawer toggled from the header bar. Pages are checked to fit the window down to that width, also with large text (1.36×):
 rows of buttons (page headers, filters, workspace cards) wrap onto a second line instead of widening
 the page, and the page shown sets the width, not the widest page. **Maprisma Apps** and **AI** appear automatically when a Maprisma
@@ -384,6 +393,7 @@ with its process group. Text from manifests and system tools is cleaned before i
 ## Files
 
 - `settings_manager.py`: the GTK 4 / libadwaita window, Maprisma-style sidebar, Plugins (with inline updates) and Settings pages
+- `sidebar_core.py`: the sidebar's groups without GTK (default groups by topic, old order conversion, move/split/delete/new group, width); `sidebar_view.py`: the GTK sidebar (group cards, drag and drop, menus, resizable edge)
 - `pages_bar.py`, `icons_core.py`: chip-based Bar editor, Icon Picker dialog, SVG sanitizer, theme icon browser and Iconify gallery backend
 - `pages_system.py`: Displays, Sound, Bluetooth, Power and About pages
 - `pages_desktop.py`: Network, Appearance, Input devices and Applications pages

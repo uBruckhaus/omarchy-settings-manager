@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Settings Manager: manage Omarchy plugins and Hyprland/Omarchy desktop settings in one window.
 
-Laid out like Maprisma Settings (a reorderable sidebar of pages left, the page right):
+Laid out like Maprisma Settings (a sidebar of page groups left, the page right; sidebar_view):
 
 - Apps, Maprisma Apps: installed apps by source, updates, uninstall (pages_apps).
 - Plugins, Bar: manage installed Omarchy plugins, git updates, and bar placement/order/icons
@@ -43,6 +43,7 @@ import plugins_core as core  # noqa: E402
 import presets_core  # noqa: E402
 import screenshot  # noqa: E402
 import shortcuts_core  # noqa: E402
+import sidebar_core  # noqa: E402
 import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
 from pages_apps import AppsPages  # noqa: E402
@@ -54,6 +55,7 @@ from pages_shortcuts import ShortcutsPages  # noqa: E402
 from pages_system import SystemPages  # noqa: E402
 from pages_theme import ThemePages  # noqa: E402
 from pages_tune import TunePages  # noqa: E402
+from sidebar_view import SidebarView  # noqa: E402
 
 atexit.register(shortcuts_core.leave_capture)
 from ui_helpers import (  # noqa: E402, F401
@@ -78,7 +80,7 @@ def _load_version() -> str:
             return ver.strip()
     except (OSError, ValueError):
         pass
-    return "1.6.22"
+    return "1.7.0"
 
 
 VERSION = _load_version()
@@ -102,10 +104,10 @@ PAGES = (
     ("ai", N_("AI"), "starred-symbolic"),
     ("voice", N_("Voice"), "audio-input-microphone-symbolic"),
     ("power", N_("Power"), "system-shutdown-symbolic"),
-    ("optimize", N_("Optimize"), "emblem-system-symbolic"),
+    ("optimize", N_("Optimize"), "power-profile-performance-symbolic"),
     ("input", N_("Input devices"), "input-keyboard-symbolic"),
     ("shortcuts", N_("Shortcuts"), "preferences-desktop-keyboard-shortcuts-symbolic"),
-    ("applications", N_("Applications"), "view-grid-symbolic"),
+    ("applications", N_("Applications"), "preferences-desktop-apps-symbolic"),
     ("time", N_("Time & Language"), "preferences-desktop-locale-symbolic"),
     ("about", N_("About"), "dialog-information-symbolic"),
     ("settings", N_("Settings"), "preferences-system-symbolic"),
@@ -282,7 +284,9 @@ def DIRTY_UPDATE_HINT() -> str:  # noqa: N802 (a translated constant)
     return _("Not updated: its folder has changes that aren't committed. Commit or discard them there, then update.")
 
 
-COLLAPSE_BELOW_SP = 648           # window width (sp) below which the sidebar collapses into an overlay
+# window width (sp) below which the sidebar collapses into an overlay; above it the sidebar gets
+# narrower than the user's width when the page would have less than sidebar_core.PAGE_ROOM
+COLLAPSE_BELOW_SP = 648
 WINDOW_MIN_SIZE = (540, 420)
 WINDOW_MAX_SIZE = (3840, 2160)
 FRONT_GRACE = 1.0
@@ -342,6 +346,16 @@ def normalize_sidebar_order(raw) -> list[str]:
     return cleaned
 
 
+def load_sidebar_groups(data: dict) -> list:
+    """The sidebar's groups: the saved ones made fit, else an older flat `sidebar_order` turned
+    into groups (its separators start new ones), else the default groups by topic."""
+    if isinstance(data.get("sidebar_groups"), list) and data["sidebar_groups"]:
+        return sidebar_core.merge_groups(data["sidebar_groups"], PAGE_KEYS)
+    if isinstance(data.get("sidebar_order"), list) and data["sidebar_order"]:
+        return sidebar_core.groups_from_order(normalize_sidebar_order(data["sidebar_order"]))
+    return sidebar_core.default_groups(PAGE_KEYS)
+
+
 def load_settings() -> dict:
     data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
     data = data if isinstance(data, dict) else {}
@@ -351,7 +365,8 @@ def load_settings() -> dict:
             "screenshot_key": data.get("screenshot_key", True) is not False,
             "show_maprisma": data.get("show_maprisma", True) is not False,
             "show_plugins": data.get("show_plugins", True) is not False,
-            "sidebar_order": normalize_sidebar_order(data.get("sidebar_order")),
+            "sidebar_groups": load_sidebar_groups(data),
+            "sidebar_width": sidebar_core.saved_width(data.get("sidebar_width")),
             "shortcut_dialog_size": shortcuts_core.normalize_dialog_size(data.get("shortcut_dialog_size")),
             "window_size": normalize_window_size(data.get("window_size"))}
 
@@ -361,6 +376,15 @@ def save_setting(key: str, value) -> None:
     data = data if isinstance(data, dict) else {}
     data[key] = value
     core.write_private_json(SETTINGS_FILE, data)
+
+
+def remove_saved_settings(*keys: str) -> None:
+    data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
+    data = data if isinstance(data, dict) else {}
+    if any(key in data for key in keys):
+        for key in keys:
+            data.pop(key, None)
+        core.write_private_json(SETTINGS_FILE, data)
 
 
 def parse_args(argv: list) -> dict:
@@ -418,7 +442,6 @@ class SettingsManager(Adw.Application):
         self._shell_restarting = False
         self._shell_restart_again = False
         self._pending_updates = 0
-        self._sidebar_popover = None
         self.loaded_pages: set[str] = set()
         self.detail_id = ""
         self.bar_selected = ""             # Bar page: the chip/row picked last
@@ -477,7 +500,7 @@ class SettingsManager(Adw.Application):
         saved_size = self.settings.get("window_size") or WINDOW_SIZE
         window.set_default_size(*saved_size)
         window.connect("notify::is-active", self.on_active)
-        window.connect("notify::default-width", lambda *_: self._schedule_save_window_size())
+        window.connect("notify::default-width", lambda *_: (self._schedule_save_window_size(), self._fit_sidebar()))
         window.connect("notify::default-height", lambda *_: self._schedule_save_window_size())
         window.connect("close-request", self._on_window_close)
         self.window = window
@@ -509,44 +532,14 @@ class SettingsManager(Adw.Application):
         view.add_top_bar(header)
         view.set_content(self.toasts)
 
-        self.sidebar = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, vexpand=True, css_classes=["sm-sidebar"])
-        self.sidebar_rows = {}
         self.updates_pill = None
-        # Navigation on activation (click, Enter), not selection: GTK selects the focused row again
-        # when the window gets the focus, which would jump back from any other page.
-        self.sidebar.connect("row-activated", self.on_sidebar)
-        self._attach_sidebar_bg_menu()
-        self.rebuild_sidebar()
-
-        sidebar_header = Gtk.Box(spacing=6)
-        sidebar_header.set_margin_top(8)
-        sidebar_header.set_margin_bottom(2)
-        sidebar_header.set_margin_start(14)
-        sidebar_header.set_margin_end(8)
-        sidebar_title = label(_("Pages"), ("sm-dim", "caption"))
-        sidebar_title.set_hexpand(True)
-        sidebar_title.set_valign(Gtk.Align.CENTER)
-        sidebar_header.append(sidebar_title)
-        quick_btn = Gtk.Button(
-            icon_name="system-search-symbolic",
-            tooltip_text=_("Quick search (Ctrl+K)"),
-            css_classes=["flat"],
-            valign=Gtk.Align.CENTER,
-        )
-        quick_btn.connect("clicked", lambda *_: self.open_quick_search())
-        sidebar_header.append(quick_btn)
-
-        sidebar_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
-        sidebar_scroll.set_child(self.sidebar)
-
-        sidebar_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sm-sidebar-scroll"])
-        sidebar_pane.append(sidebar_header)
-        sidebar_pane.append(sidebar_scroll)
+        self.sidebar_view = SidebarView(self, PAGE_MAP)
+        sidebar_pane = self.sidebar_view.build()
 
         self.split_view = Adw.OverlaySplitView(
             sidebar_position=Gtk.PackType.START,
-            min_sidebar_width=240,
-            max_sidebar_width=240,
+            min_sidebar_width=sidebar_core.DEFAULT_WIDTH,
+            max_sidebar_width=sidebar_core.DEFAULT_WIDTH,
             show_sidebar=True,
         )
         self.split_view.set_sidebar(sidebar_pane)
@@ -557,7 +550,8 @@ class SettingsManager(Adw.Application):
         )
 
         # Below this width the page list becomes an overlay (Toggle sidebar button in the header), so a
-        # page always keeps at least ~408 sp next to the 240 sp sidebar (tests/test_layout_width.py).
+        # page always keeps at least ~408 px next to the sidebar (tests/test_layout_width.py): the sidebar
+        # (280 by default, or the width the user dragged) gets narrower first (_fit_sidebar).
         cond = Adw.BreakpointCondition.parse(f"max-width: {COLLAPSE_BELOW_SP}sp")
         bp = Adw.Breakpoint.new(cond)
         bp.add_setter(self.split_view, "collapsed", True)
@@ -565,6 +559,7 @@ class SettingsManager(Adw.Application):
         window.add_breakpoint(bp)
 
         window.set_content(self.split_view)
+        self.sidebar_view.apply_width()
 
         self.build_plugins_page()
         self.build_detail_page()
@@ -608,209 +603,38 @@ class SettingsManager(Adw.Application):
         return False
 
     def sidebar_pages(self) -> list[str]:
-        return [item for item in self.settings["sidebar_order"] if item in PAGE_MAP and not self.page_hidden(item)]
-
-    def next_visible(self, order: list[str], index: int) -> str | None:
-        """The next item after `index` that the sidebar shows (a page or a separator), or None."""
-        for item in order[index + 1:]:
-            if item == SEPARATOR or not self.page_hidden(item):
-                return item
-        return None
-
-    def _last_sep_slot(self, order: list[str]) -> int | None:
-        """Last visible page index after which a separator can be inserted without doubling or trailing."""
-        for i in range(len(order) - 1, -1, -1):
-            item = order[i]
-            if item == SEPARATOR or self.page_hidden(item):
-                continue
-            nxt = self.next_visible(order, i)
-            if nxt is not None and nxt != SEPARATOR:
-                return i
-        return None
+        """The pages the sidebar shows, in its order (Ctrl+1…9, quick search)."""
+        return [p for g in self.settings["sidebar_groups"] for p in g.pages if p in PAGE_MAP and not self.page_hidden(p)]
 
     def rebuild_sidebar(self):
-        if self._sidebar_popover is not None:
-            if self._sidebar_popover.get_parent() is not None:
-                self._sidebar_popover.unparent()
-            self._sidebar_popover = None
-        clear(self.sidebar)
-        self.sidebar_rows = {}
-        self.updates_pill = None
-        order = self.settings["sidebar_order"]
-        last_shown = SEPARATOR          # no separator first or twice in a row once pages are hidden
-        for idx, item in enumerate(order):
-            if item != SEPARATOR and self.page_hidden(item):
-                continue
-            if item == SEPARATOR and (last_shown == SEPARATOR or not any(
-                    x != SEPARATOR and not self.page_hidden(x) for x in order[idx + 1:])):
-                continue
-            last_shown = item
-            if item == SEPARATOR:
-                row = Gtk.ListBoxRow(selectable=False, activatable=False, css_classes=["sm-sep"],
-                                     tooltip_text=_("Drag to move · right-click to remove"))
-                row.set_size_request(-1, 12)
-                row.set_cursor(Gdk.Cursor.new_from_name("grab"))
-                row.page = ""
-                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL, valign=Gtk.Align.CENTER)
-                row.set_child(sep)
-            else:
-                key, name, icon = PAGE_MAP[item]
-                row = Gtk.ListBoxRow()
-                row.page = key
-                box = Gtk.Box(spacing=8)
-                box.append(Gtk.Image(icon_name=icon, pixel_size=16))
-                box.append(label(_(name)))
-                if key == "plugins":
-                    self.updates_pill = label(str(self._pending_updates) if self._pending_updates else "", ("sm-pill",))
-                    self.updates_pill.set_visible(self._pending_updates > 0)
-                    self.updates_pill.set_hexpand(True)
-                    self.updates_pill.set_halign(Gtk.Align.END)
-                    box.append(self.updates_pill)
-                row.set_child(box)
-                self.sidebar_rows[key] = row
-            self._attach_sidebar_dnd(row, idx)
-            self._attach_sidebar_menu(row, idx, is_sep=(item == SEPARATOR))
-            self.sidebar.append(row)
-        current = self.current_page() if getattr(self, "stack", None) is not None else ""
-        selected = self.sidebar_rows.get(current)
-        if selected is not None:
-            self.sidebar.select_row(selected)
+        view = getattr(self, "sidebar_view", None)
+        if view is not None:
+            view.rebuild()
 
-    def _apply_sidebar_order(self, order: list[str]):
-        normalized = normalize_sidebar_order(order)
-        self.set_setting("sidebar_order", normalized)
-        GLib.idle_add(self._rebuild_sidebar_idle)
+    def _fit_sidebar(self):
+        view = getattr(self, "sidebar_view", None)
+        if view is not None:
+            GLib.idle_add(lambda: (view.apply_width(), False)[1])
 
-    def _rebuild_sidebar_idle(self):
-        self.rebuild_sidebar()
-        return False
+    def set_groups(self, groups: list) -> None:
+        """The sidebar's groups changed (by a drag or a menu): saved, drawn again."""
+        self.settings["sidebar_groups"] = groups
+        try:
+            data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
+            data = data if isinstance(data, dict) else {}
+            data["sidebar_groups"] = sidebar_core.to_json(groups)
+            data.pop("sidebar_order", None)        # the old flat order is in the groups now
+            core.write_private_json(SETTINGS_FILE, data)
+        except OSError as exc:
+            self.toast(_("Not saved: {0}").format(exc))
+        self.sidebar_view.rebuild_later()
 
-    def _add_sidebar_sep(self, index: int):
-        order = list(self.settings["sidebar_order"])
-        nxt = self.next_visible(order, index) if 0 <= index < len(order) else None
-        if nxt is not None and nxt != SEPARATOR:
-            order.insert(index + 1, SEPARATOR)
-            self._apply_sidebar_order(order)
-
-    def _remove_sidebar_sep(self, index: int):
-        order = list(self.settings["sidebar_order"])
-        if 0 <= index < len(order) and order[index] == SEPARATOR:
-            # Remove this separator and any collapsed duplicate across hidden pages in the same gap.
-            remove = {index}
-            pos = index + 1
-            while pos < len(order):
-                if order[pos] == SEPARATOR:
-                    remove.add(pos)
-                elif not self.page_hidden(order[pos]):
-                    break
-                pos += 1
-            order = [item for i, item in enumerate(order) if i not in remove]
-            self._apply_sidebar_order(order)
-
-    def _attach_sidebar_dnd(self, row: Gtk.ListBoxRow, index: int):
-        source = Gtk.DragSource(actions=Gdk.DragAction.MOVE)
-        source.connect("prepare", lambda _s, _x, _y, i=index: Gdk.ContentProvider.new_for_value(f"sidebar:{i}"))
-
-        def begin(src, _drag):
-            src.set_icon(Gtk.WidgetPaintable.new(row), 20, 12)
-            row.add_css_class("sm-dragging")
-
-        source.connect("drag-begin", begin)
-        source.connect("drag-end", lambda *_: row.remove_css_class("sm-dragging"))
-        row.add_controller(source)
-
-        target = Gtk.DropTarget.new(str, Gdk.DragAction.MOVE)
-        # Only our own rows: text dragged in from another app is refused.
-        target.connect("accept", lambda _t, drop: drop.get_drag() is not None)
-        target.connect("enter", lambda *_: (row.add_css_class("sm-drop"), Gdk.DragAction.MOVE)[1])
-        target.connect("leave", lambda *_: row.remove_css_class("sm-drop"))
-
-        def dropped(_target, value, _x, _y, to_index=index):
-            row.remove_css_class("sm-drop")
-            text = str(value)
-            if not text.startswith("sidebar:"):
-                return False
-            raw_idx = text[len("sidebar:"):]
-            if not raw_idx.isdigit():
-                return False
-            from_index = int(raw_idx)
-            order = list(self.settings["sidebar_order"])
-            if from_index < 0 or from_index >= len(order) or to_index < 0 or to_index >= len(order):
-                return False
-            if from_index == to_index:
-                return True
-            moved = order.pop(from_index)
-            order.insert(to_index, moved)
-            self._apply_sidebar_order(order)
-            return True
-
-        target.connect("drop", dropped)
-        row.add_controller(target)
-
-    def _show_sidebar_popover(self, parent: Gtk.Widget, x: float, y: float, index: int | None, is_sep: bool = False):
-        if self._sidebar_popover is not None and self._sidebar_popover.get_parent() is not None:
-            self._sidebar_popover.unparent()
-        popover = Gtk.Popover(has_arrow=False)
-        popover.set_parent(parent)
-        rect = Gdk.Rectangle()
-        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-        popover.set_pointing_to(rect)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        box.set_margin_top(4)
-        box.set_margin_bottom(4)
-
-        def item(text, callback, sensitive=True):
-            btn = Gtk.Button(label=text, css_classes=["flat"], sensitive=sensitive)
-            btn.get_child().set_xalign(0)
-            btn.connect("clicked", lambda *_: (popover.popdown(), callback()))
-            box.append(btn)
-
-        order = list(self.settings["sidebar_order"])
-        if index is None:
-            slot = self._last_sep_slot(order)
-            item(_("Add a separator"), lambda: self._add_sidebar_sep(slot) if slot is not None else None,
-                 sensitive=slot is not None)
-        elif is_sep:
-            item(_("Remove this separator"), lambda: self._remove_sidebar_sep(index))
-        else:
-            nxt = self.next_visible(order, index)
-            can_add = nxt is not None and nxt != SEPARATOR
-            item(_("Add a separator below"), lambda: self._add_sidebar_sep(index), sensitive=can_add)
-        item(_("Default order"), lambda: self._apply_sidebar_order(list(DEFAULT_SIDEBAR_ORDER)))
-        popover.set_child(box)
-        self._sidebar_popover = popover
-
-        def cleanup(p):
-            if p.get_parent() is not None:
-                p.unparent()
-            if self._sidebar_popover is p:
-                self._sidebar_popover = None
-            return False
-
-        popover.connect("closed", lambda p: GLib.idle_add(cleanup, p))
-        popover.popup()
-
-    def _attach_sidebar_menu(self, row: Gtk.ListBoxRow, index: int, is_sep: bool):
-        click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-
-        def pressed(gesture, _n_press, x, y):
-            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-            self._show_sidebar_popover(row, x, y, index, is_sep=is_sep)
-
-        click.connect("pressed", pressed)
-        row.add_controller(click)
-
-    def _attach_sidebar_bg_menu(self):
-        click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-
-        def pressed(gesture, _n_press, x, y):
-            if self.sidebar.get_row_at_y(int(y)) is not None:
-                return
-            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-            self._show_sidebar_popover(self.sidebar, x, y, None)
-
-        click.connect("pressed", pressed)
-        self.sidebar.add_controller(click)
+    def reset_sidebar(self) -> None:
+        """The default groups by topic and the default width back (the saved ones are removed)."""
+        self.settings["sidebar_groups"] = sidebar_core.default_groups(PAGE_KEYS)
+        self.remove_settings("sidebar_groups", "sidebar_order", "sidebar_width")
+        self.sidebar_view.apply_width()
+        self.sidebar_view.rebuild_later()
 
     def on_active(self, window, _param):
         if not window.is_active():
@@ -1030,9 +854,7 @@ class SettingsManager(Adw.Application):
             self.page_title.set_text(plugin["name"] if plugin else _("Plugin"))
         else:
             self.page_title.set_text(_(PAGE_MAP[key][1]))
-            row = self.sidebar_rows.get(key)
-            if row is not None and self.sidebar.get_selected_row() is not row:
-                self.sidebar.select_row(row)
+            self.sidebar_view.select(key)
         if getattr(self, "split_view", None) is not None and self.split_view.get_collapsed():
             self.split_view.set_show_sidebar(False)
         if key not in self.loaded_pages:
@@ -2010,6 +1832,17 @@ class SettingsManager(Adw.Application):
         group.add(shot)
         box.append(group)
 
+        sidebar = Adw.PreferencesGroup(title=_("Sidebar"))
+        order = Adw.ActionRow(title=_("Groups and order of the pages"),
+                              subtitle=_("Drag pages and groups in the sidebar; right-click or ⋮ to name, fold, move "
+                                         "or delete a group. Reset groups the pages by topic again."))
+        reset = Gtk.Button(label=_("Reset to default"), valign=Gtk.Align.CENTER)
+        reset.connect("clicked", lambda *_: (self.reset_sidebar(),
+                                             self.toast(_("The sidebar is back to its default groups and order."))))
+        order.add_suffix(reset)
+        sidebar.add(order)
+        box.append(sidebar)
+
         about = Adw.PreferencesGroup(title=_("About"))
         about.add(Adw.ActionRow(title=_("Settings Manager {0}").format(VERSION),
                                 subtitle=_("Manage Omarchy plugins and Hyprland desktop settings in one window.")))
@@ -2038,6 +1871,17 @@ class SettingsManager(Adw.Application):
         self.settings[key] = value
         try:
             save_setting(key, value)
+        except OSError as exc:
+            self.toast(_("Not saved: {0}").format(exc))
+
+    def remove_settings(self, *keys: str):
+        """Saved values gone (their defaults count again)."""
+        defaults = {"sidebar_width": None}
+        for key in keys:
+            if key in defaults:
+                self.settings[key] = defaults[key]
+        try:
+            remove_saved_settings(*keys)
         except OSError as exc:
             self.toast(_("Not saved: {0}").format(exc))
 

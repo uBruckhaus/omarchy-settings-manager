@@ -88,19 +88,30 @@ class SidebarAndArgsTests(unittest.TestCase):
         self.assertEqual(cleaned.index("apps"), cleaned.index("system_apps") + 1)
         self.assertEqual(cleaned.index("network"), cleaned.index("plugins") + 1)
 
-    def test_next_visible_skips_hidden_pages(self):
-        class Fake:
-            page_hidden = sm.SettingsManager.page_hidden
-            next_visible = sm.SettingsManager.next_visible
-        fake = Fake()
-        fake.settings = {"show_maprisma": False, "show_plugins": False}
-        fake._maprisma_found = False
-        fake._plugins_found = False
-        order = ["system_apps", "apps", "plugins", "network", "---", "settings"]
-        self.assertEqual(fake.next_visible(order, 0), "network")
-        self.assertEqual(fake.next_visible(order, 3), "---")
-        self.assertEqual(fake.next_visible(order, 4), "settings")
-        self.assertIsNone(fake.next_visible(order, 5))
+    def test_old_sidebar_order_turns_into_groups_on_load(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp) / "settings.json"
+            with mock.patch.object(sm, "SETTINGS_FILE", settings):
+                self.assertIsNone(sm.load_settings()["sidebar_width"])
+                groups = sm.load_settings()["sidebar_groups"]
+                self.assertEqual([g.topic for g in groups], [t for t, _p in sm.sidebar_core.TOPICS])
+                settings.write_text(json.dumps({"sidebar_order": ["sound", "network", "---", "settings", "bogus"]}))
+                groups = sm.load_settings()["sidebar_groups"]
+                self.assertEqual(len(groups), 2)
+                self.assertLess(groups[0].pages.index("sound"), groups[0].pages.index("network"))
+                self.assertIn("settings", groups[1].pages)
+                self.assertEqual(sorted(p for g in groups for p in g.pages), sorted(sm.PAGE_KEYS))
+                # saved groups win over an old order
+                settings.write_text(json.dumps({"sidebar_order": ["sound"], "sidebar_groups": [
+                    {"name": "Mine", "pages": ["settings"]}], "sidebar_width": 9999}))
+                loaded = sm.load_settings()
+                self.assertEqual(loaded["sidebar_groups"][0].name, "Mine")
+                self.assertIn("settings", loaded["sidebar_groups"][0].pages)
+                self.assertEqual(loaded["sidebar_width"], sm.sidebar_core.MAX_WIDTH)
+                sm.remove_saved_settings("sidebar_groups", "sidebar_order", "sidebar_width")
+                self.assertEqual(json.loads(settings.read_text()), {})
 
     def test_parse_args_accepts_every_page_aliases_and_rejects_unknown(self):
         for key in sm.PAGE_KEYS:
@@ -156,10 +167,10 @@ class MaprismaSectionTests(unittest.TestCase):
         class Fake:
             page_hidden = sm.SettingsManager.page_hidden
             sidebar_pages = sm.SettingsManager.sidebar_pages
-        order = sm.normalize_sidebar_order(None)
+        groups = sm.sidebar_core.default_groups(sm.PAGE_KEYS)
         for show, found, visible in ((True, True, True), (True, False, False), (False, True, False)):
             fake = Fake()
-            fake.settings = {"show_maprisma": show, "show_plugins": False, "sidebar_order": order}
+            fake.settings = {"show_maprisma": show, "show_plugins": False, "sidebar_groups": groups}
             fake._maprisma_found = found
             fake._plugins_found = False
             pages = fake.sidebar_pages()
@@ -196,10 +207,10 @@ class PluginsSectionTests(unittest.TestCase):
             page_hidden = sm.SettingsManager.page_hidden
             sidebar_pages = sm.SettingsManager.sidebar_pages
 
-        order = sm.normalize_sidebar_order(None)
+        groups = sm.sidebar_core.default_groups(sm.PAGE_KEYS)
         for show, found, visible in ((True, True, True), (True, False, False), (False, True, False), (False, False, False)):
             fake = Fake()
-            fake.settings = {"show_maprisma": False, "show_plugins": show, "sidebar_order": order}
+            fake.settings = {"show_maprisma": False, "show_plugins": show, "sidebar_groups": groups}
             fake._maprisma_found = False
             fake._plugins_found = found
             self.assertEqual(fake.page_hidden("plugins"), not visible, (show, found))
