@@ -986,20 +986,6 @@ class LocalLlmDiscoveryTests(TempHome):
         # Once cap is reached on Ollama, llama-server does not even need to be probed
         self.assertEqual(fake.calls, [("127.0.0.1", 11434, "/api/tags")])
 
-    def test_loadable_rows(self):
-        loadable = sc.local_server_model_loadable
-        self.assertTrue(loadable({"id": "single"}))
-        self.assertTrue(loadable({"id": "x", "status": "loaded"}))
-        self.assertFalse(loadable({"id": "q", "source": "preset", "status": {"value": "unloaded", "args": ["-c", "1"]}}))
-        self.assertFalse(loadable({"id": "q", "status": {"value": "unloaded"}}))
-        for args in (["-m", "/m/a.gguf"], ["--model", "/m/a.gguf"], ["--model=/m/a.gguf"], ["-hf", "u/r"],
-                     ["--hf-repo", "u/r"], ["--model-url", "https://x"], ["-mu", "https://x"]):
-            self.assertTrue(loadable({"id": "a", "source": "preset", "status": {"args": args}}), args)
-        self.assertFalse(loadable({"id": "a", "status": {"args": ["--models-dir", "/m"]}}))
-        self.assertTrue(loadable({"id": "a", "source": "models_dir", "status": {"args": []}}))
-        for bad in (None, "a", ["a"], 3):
-            self.assertFalse(loadable(bad))
-
     def test_llama_router_without_model_files(self):
         mine = os.getuid()
         self.write("proc/net/tcp", _proc_net_tcp_text((8080, mine, "0A"), (1234, mine, "0A")))
@@ -1024,6 +1010,11 @@ class LocalLlmDiscoveryTests(TempHome):
         self.assertEqual([h["id"] for h in data["helpers"] if h["kind"] == "local"], ["llama:gemma"])
         self.assertEqual((data["resolved"], data["llama_no_models"], data["llama_models_dir"]),
                          ("llama:gemma", False, ""))
+        for reply in ({}, {"status": "ok"}, {"data": "x"}):          # no real model list: no "no models" state
+            fake = FakeLoopbackSocket({(8080, "/v1/models"): _http_json(reply)})
+            with mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket), \
+                    mock.patch.object(sc, "find_command", return_value=None):
+                self.assertFalse(sc.read_ai()["llama_no_models"], reply)
 
     def test_set_shared_helper_accepts_and_validates_local_llm_ids(self):
         for good in (
@@ -1130,6 +1121,69 @@ class AiPageWordingTests(unittest.TestCase):
                       "Settings Manager cannot check this.", texts)
         manifest = json.loads((self.ROOT / "manifest.json").read_text(encoding="utf-8"))
         self.assertNotRegex(manifest["description"], r"(?i)local LLM")
+
+
+class KitLoadableRowsTest(unittest.TestCase):
+    # Ported from maprisma_core_kit test/loadable_models_test.dart (keep the two the same).
+    BASE = ["llama-server", "--host", "127.0.0.1", "--port", "41000"]
+
+    @staticmethod
+    def router(source, args, value="unloaded"):
+        return {"id": "m", "object": "model", "source": source, "status": {"value": value, "args": args}}
+
+    def test_kit_preset_without_a_model_file(self):
+        self.assertFalse(sc.local_server_model_loadable(self.router("preset", [*self.BASE, "--alias", "qwen3-8b", "--ctx-size", "8192"])))
+        self.assertTrue(sc.local_server_model_loadable(self.router("models_dir", [*self.BASE, "--model", "/m/q.gguf"])))
+        self.assertTrue(sc.local_server_model_loadable(self.router("models_dir", self.BASE)))
+
+    def test_kit_preset_that_names_a_model(self):
+        for a in (["-m", "/m/a.gguf"], ["--model", "/m/a.gguf"], ["--model=/m/a.gguf"], ["-m=/m/a.gguf"],
+                  ["-hf", "org/repo:Q4_K_M"], ["--hf-repo", "org/repo"], ["--hf-repo=org/repo"],
+                  ["-mu", "https://x/a.gguf"], ["--model-url=https://x/a.gguf"], ["-dr", "ai/gemma3"],
+                  ["--docker-repo", "ai/gemma3:Q4"], ["--docker-repo=ai/gemma3"], ["--gpt-oss-20b-default"],
+                  ["--fim-qwen-1.5b-default"], ["--alias", "x", "--model", "/m/a.gguf"]):
+            self.assertTrue(sc.local_server_model_loadable(self.router("preset", [*self.BASE, *a])), a)
+
+    def test_kit_look_alikes_and_empty_values(self):
+        for a in (["--models-dir", "/m"], ["--models-preset", "/m/models.ini"], ["--model="], ["--model", ""],
+                  ["--model"], ["--alias", "--model"], ["--alias", "--model", "/m/a.gguf"], ["-a", "-m", "/m/a.gguf"],
+                  ["--alias", "--gpt-oss-20b-default"], ["--model", "   "], ["--model=  "],
+                  ["--model", "--ctx-size", "8192"], ["--model=-x"], ["--spec-default"]):
+            self.assertFalse(sc.local_server_model_loadable(self.router("preset", [*self.BASE, *a])), a)
+
+    def test_kit_status_value(self):
+        for v in ("loaded", "loading", "sleeping"):
+            self.assertTrue(sc.local_server_model_loadable(self.router("preset", self.BASE, v)), v)
+        for v in ("incomplete", "downloading", "download_failed", "failed"):
+            self.assertFalse(sc.local_server_model_loadable(self.router("cache", [*self.BASE, "--hf-repo", "org/repo"], v)), v)
+        self.assertFalse(sc.local_server_model_loadable(self.router("preset", self.BASE)))
+        self.assertTrue(sc.local_server_model_loadable(self.router("cache", self.BASE)))
+        self.assertTrue(sc.local_server_model_loadable(self.router("preset", [*self.BASE, "-m", "/m/a.gguf"], "odd")))
+        self.assertFalse(sc.local_server_model_loadable({"id": "x", "source": "preset", "status": {"args": self.BASE}}))
+
+    def test_kit_rows_without_status(self):
+        self.assertTrue(sc.local_server_model_loadable({"id": "qwen.gguf", "object": "model", "owned_by": "llamacpp", "meta": {}}))
+        self.assertTrue(sc.local_server_model_loadable({"id": "qwen3-8b", "object": "model", "owned_by": "organization_owner"}))
+        self.assertTrue(sc.local_server_model_loadable({"id": "llama3:8b", "object": "model", "created": 1, "owned_by": "library"}))
+
+    def test_kit_malformed_rows(self):
+        self.assertTrue(sc.local_server_model_loadable({"id": "x", "status": "loaded"}))
+        self.assertFalse(sc.local_server_model_loadable({"id": "x", "status": {}}))
+        self.assertFalse(sc.local_server_model_loadable({"id": "x", "status": {"args": "llama-server -m a.gguf"}}))
+        self.assertFalse(sc.local_server_model_loadable({"id": "x", "status": {"args": [1, None, "-m", 2]}}))
+        self.assertFalse(sc.local_server_model_loadable({"id": "x", "source": 7, "status": {"args": []}}))
+        self.assertFalse(sc.local_server_model_loadable({"id": "x", "source": "", "status": {"args": []}}))
+        for bad in (None, "a", ["a"], 3):
+            self.assertFalse(sc.local_server_model_loadable(bad))
+
+    def test_kit_shortcut_and_value_edge_cases(self):
+        def row(args):
+            return {"source": "preset", "status": {"value": "unloaded", "args": args}}
+        self.assertTrue(sc.local_server_model_loadable(row(["llama-server", "--fim-qwen-7b-spec"])))
+        self.assertFalse(sc.local_server_model_loadable(row(["llama-server", "--default"])))
+        self.assertFalse(sc.local_server_model_loadable(row(["llama-server", "---default"])))
+        self.assertFalse(sc.local_server_model_loadable(row(["llama-server", "--model", " --ctx-size"])))
+        self.assertFalse(sc.local_server_model_loadable(row(["llama-server", "--model= -x"])))
 
 
 if __name__ == "__main__":
