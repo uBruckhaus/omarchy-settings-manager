@@ -193,5 +193,8 @@
   "No model server running": "Żaden serwer modeli nie działa",
   "Start Ollama (:11434), llama-server (:8080) or LM Studio (:1234), then refresh to choose one of its models.": "Uruchom Ollama (:11434), llama-server (:8080) lub LM Studio (:1234), a potem odśwież, aby wybrać jeden z jego modeli.",
   "Questions from Maprisma apps go to {0}.": "Pytania z aplikacji Maprisma trafiają do {0}.",
-  "{0} may pass your question on to other services (for example a cloud model); Settings Manager cannot check this.": "{0} może przekazać Twoje pytanie innym usługom (na przykład modelowi w chmurze); Settings Manager nie może tego sprawdzić."
+  "{0} may pass your question on to other services (for example a cloud model); Settings Manager cannot check this.": "{0} może przekazać Twoje pytanie innym usługom (na przykład modelowi w chmurze); Settings Manager nie może tego sprawdzić.",
+  "llama.cpp is running — no models in {0} yet.": "llama.cpp działa — w {0} nie ma jeszcze modeli.",
+  "its model folder": "jego folderze modeli",
+  "Put a GGUF model into that folder (Maprisma or AI Agents Map can download one), then refresh.": "Umieść model GGUF w tym folderze (Maprisma lub AI Agents Map mogą go pobrać), a potem odśwież."
 }

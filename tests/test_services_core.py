@@ -986,6 +986,45 @@ class LocalLlmDiscoveryTests(TempHome):
         # Once cap is reached on Ollama, llama-server does not even need to be probed
         self.assertEqual(fake.calls, [("127.0.0.1", 11434, "/api/tags")])
 
+    def test_loadable_rows(self):
+        loadable = sc.local_server_model_loadable
+        self.assertTrue(loadable({"id": "single"}))
+        self.assertTrue(loadable({"id": "x", "status": "loaded"}))
+        self.assertFalse(loadable({"id": "q", "source": "preset", "status": {"value": "unloaded", "args": ["-c", "1"]}}))
+        self.assertFalse(loadable({"id": "q", "status": {"value": "unloaded"}}))
+        for args in (["-m", "/m/a.gguf"], ["--model", "/m/a.gguf"], ["--model=/m/a.gguf"], ["-hf", "u/r"],
+                     ["--hf-repo", "u/r"], ["--model-url", "https://x"], ["-mu", "https://x"]):
+            self.assertTrue(loadable({"id": "a", "source": "preset", "status": {"args": args}}), args)
+        self.assertFalse(loadable({"id": "a", "status": {"args": ["--models-dir", "/m"]}}))
+        self.assertTrue(loadable({"id": "a", "source": "models_dir", "status": {"args": []}}))
+        for bad in (None, "a", ["a"], 3):
+            self.assertFalse(loadable(bad))
+
+    def test_llama_router_without_model_files(self):
+        mine = os.getuid()
+        self.write("proc/net/tcp", _proc_net_tcp_text((8080, mine, "0A"), (1234, mine, "0A")))
+        self.write(".config/llama.cpp/server.env", f"LLAMA_ARG_MODELS_DIR={self.root}/AI/models\n")
+        preset = {"id": "qwen", "source": "preset", "status": {"value": "unloaded", "args": ["--ctx-size", "8192"]}}
+        fake = FakeLoopbackSocket({
+            (8080, "/v1/models"): _http_json({"data": [preset, {"id": "*", "source": "preset", "status": {}}]}),
+            (1234, "/v1/models"): _http_json({"data": [{"id": "mistral"}]}),
+        })
+        with mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket), \
+                mock.patch.object(sc, "find_command", return_value=None):
+            data = sc.read_ai()
+        self.assertEqual([h["id"] for h in data["helpers"] if h["kind"] == "local"], ["lmstudio:mistral"])
+        self.assertEqual(data["resolved"], "lmstudio:mistral")             # Automatic skips llama.cpp
+        self.assertTrue(data["llama_no_models"])
+        self.assertEqual(data["llama_models_dir"], "~/AI/models")
+        fake = FakeLoopbackSocket({(8080, "/v1/models"): _http_json({"data": [
+            preset, {"id": "gemma", "source": "models_dir", "status": {"args": ["--model", "/m/gemma.gguf"]}}]})})
+        with mock.patch.object(sc.socket, "socket", side_effect=fake.make_socket), \
+                mock.patch.object(sc, "find_command", return_value=None):
+            data = sc.read_ai()
+        self.assertEqual([h["id"] for h in data["helpers"] if h["kind"] == "local"], ["llama:gemma"])
+        self.assertEqual((data["resolved"], data["llama_no_models"], data["llama_models_dir"]),
+                         ("llama:gemma", False, ""))
+
     def test_set_shared_helper_accepts_and_validates_local_llm_ids(self):
         for good in (
             "auto",

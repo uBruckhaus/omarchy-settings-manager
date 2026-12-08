@@ -774,6 +774,39 @@ def _local_http_get(port: int, path: str, *, timeout: float = LOCAL_LLM_TIMEOUT,
         return None
 
 
+_LOAD_ARGS = ("-m", "--model", "-hf", "--hf-repo", "--model-url", "-mu")
+
+
+def local_server_model_loadable(row) -> bool:
+    """Whether one row of a model server's /v1/models list is a model it can load. llama-server's
+    router lists every [section] of its models.ini even when no GGUF file is there (source
+    "preset", no model in status.args): such a row is no model. A row without a status (a
+    single-model llama-server, LM Studio, Ollama) is one; so is one whose status.args name a model
+    (-m/--model, -hf/--hf-repo, -mu/--model-url) or whose source is not "preset" ("models_dir")."""
+    if not isinstance(row, dict):
+        return False
+    status = row.get("status")
+    if not isinstance(status, dict):
+        return True
+    args = status.get("args")
+    if isinstance(args, str):
+        args = args.split()
+    for arg in args if isinstance(args, list) else ():
+        if isinstance(arg, str) and (arg in _LOAD_ARGS or arg.partition("=")[0] in _LOAD_ARGS and "=" in arg):
+            return True       # "-m x", "--model x" or "--model=x"
+    return any(isinstance(src, str) and src.strip() and src.strip() != "preset"
+               for src in (row.get("source"), status.get("source")))
+
+
+def llama_models_folder() -> str:
+    """llama-server's model folder (LLAMA_ARG_MODELS_DIR in ~/.config/llama.cpp/server.env), shown
+    with ~ for HOME; "" when none is set there."""
+    data = _read_bytes(HOME / ".config/llama.cpp/server.env", MAX_SMALL_FILE)
+    found = re.search(rb"^\s*LLAMA_ARG_MODELS_DIR=(.*)$", data or b"", re.MULTILINE)
+    value = found.group(1).decode("utf-8", "replace").strip().strip("'\"") if found else ""
+    return clean_text(short_home(value), 300) if value.startswith("/") else ""
+
+
 def _extract_server_models(kind: str, data) -> list[str]:
     """Extract valid, deduplicated chat model names from a model server's JSON reply."""
     if not isinstance(data, dict):
@@ -784,8 +817,8 @@ def _extract_server_models(kind: str, data) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for item in items:
-        if not isinstance(item, dict):
-            continue
+        if not isinstance(item, dict) or (kind != "ollama" and not local_server_model_loadable(item)):
+            continue          # a models.ini section of llama-server without a model file
         raw = (item.get("name") or item.get("model")) if kind == "ollama" else item.get("id")
         if not isinstance(raw, str):
             continue
@@ -800,10 +833,11 @@ def _extract_server_models(kind: str, data) -> list[str]:
     return out
 
 
-def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT) -> list[dict]:
+def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT, empty: list | None = None) -> list[dict]:
     """Probe trusted loopback model servers (Ollama, llama-server, LM Studio) for chat models.
     Only connects to 127.0.0.1 after verifying in /proc/net/tcp(6) that every listener on that
-    port belongs to this user or a root/system service."""
+    port belongs to this user or a root/system service. empty: gets the kind of each server that
+    answered with a model list but has no model in it (llama-server without model files)."""
     out: list[dict] = []
     seen: set[str] = set()
     for kind, title, port, path in LOCAL_LLM_SERVERS:
@@ -812,7 +846,10 @@ def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT) -> list[dict]:
         if port_is_trusted(port) is not True:
             continue
         data = _local_http_get(port, path, timeout=timeout, max_bytes=MAX_LOCAL_HTTP_BYTES)
-        for model in _extract_server_models(kind, data):
+        models = _extract_server_models(kind, data)
+        if not models and empty is not None and isinstance(data, dict):
+            empty.append(kind)
+        for model in models:
             hid = f"{kind}:{model}"
             if hid in seen or not valid_helper_id(hid):
                 continue
@@ -836,7 +873,7 @@ def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT) -> list[dict]:
     return out
 
 
-def helper_states() -> list[dict]:
+def helper_states(empty: list | None = None) -> list[dict]:
     """Every helper: installed? signed in (judged by a file or a variable, nothing is run)? In
     Automatic's order (order_helpers): llama-server / LM Studio models, then Ollama models, then the
     catalog's agents and pi's other models. A model server or pi model carries its "address"
@@ -889,7 +926,7 @@ def helper_states() -> list[dict]:
                     "local": True, "kind": "local", "needs_jail": False, "verified": True,
                     "web": False, "provider": model["provider"],
                     "address": _address(model.get("host"), model.get("port"))})
-    for helper in discover_local_llms():
+    for helper in discover_local_llms(empty=empty):
         if helper["id"] in ids:
             continue
         ids.add(helper["id"])
@@ -994,7 +1031,8 @@ def _address(host: object, port: object) -> str:
 
 
 def read_ai() -> dict:
-    helpers = helper_states()
+    empty: list = []
+    helpers = helper_states(empty)
     shared = read_shared_ai()
     agent = omarchy_default_agent()
     return {
@@ -1004,6 +1042,9 @@ def read_ai() -> dict:
         "resolved": resolve_helper(shared["helper"], helpers),
         "omarchy_agent": agent,
         "omarchy_agent_name": OMARCHY_AGENTS.get(agent, agent),
+        # llama-server answers but lists no model it can load (no GGUF in its folder yet)
+        "llama_no_models": "llama" in empty,
+        "llama_models_dir": llama_models_folder() if "llama" in empty else "",
     }
 
 

@@ -488,6 +488,13 @@ class ServicesPages(PageGroup):
                                  "them was started. A model server may pass a question on to other services "
                                  "(for example a cloud model); Settings Manager cannot check this.")),
         )
+        if data.get("llama_no_models"):      # its models.ini lists models whose files are not there
+            folder = str(data.get("llama_models_dir") or "") or _("its model folder")
+            server_group.add(_dim_row(
+                _("llama.cpp is running — no models in {0} yet.").format(folder),
+                _("Put a GGUF model into that folder (Maprisma or AI Agents Map can download one), then "
+                  "refresh."),
+            ))
         if server_helpers:
             for helper in server_helpers:
                 address = str(helper.get("address") or "")
@@ -495,7 +502,7 @@ class ServicesPages(PageGroup):
                 if helper["id"] == resolved:
                     row.add_suffix(_value_label(_("In use")))
                 server_group.add(row)
-        else:
+        elif not data.get("llama_no_models"):
             server_group.add(_dim_row(
                 _("No model server running"),
                 _("Start Ollama (:11434), llama-server (:8080) or LM Studio (:1234), then refresh to choose one of "
