@@ -1175,6 +1175,10 @@ class KitLoadableRowsTest(unittest.TestCase):
         self.assertFalse(sc.local_server_model_loadable({"id": "x", "source": "", "status": {"args": []}}))
         for bad in (None, "a", ["a"], 3):
             self.assertFalse(sc.local_server_model_loadable(bad))
+        # a status value that is no string is no state (as in the kit): args and source decide
+        for value in ([], {}, 3, None, ["loaded"]):
+            self.assertFalse(sc.local_server_model_loadable({"id": "x", "source": "preset", "status": {"value": value, "args": []}}), value)
+            self.assertTrue(sc.local_server_model_loadable({"id": "x", "source": "preset", "status": {"value": value, "args": ["-m", "/a"]}}))
 
     def test_kit_shortcut_and_value_edge_cases(self):
         def row(args):
