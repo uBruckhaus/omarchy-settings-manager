@@ -13,9 +13,9 @@ import platform
 
 # repo: (tag, {machine: (AppImage file name, SHA-256, size in bytes)})
 RELEASE_PINS: dict[str, tuple[str, dict[str, tuple[str, str, int]]]] = {
-    "maprisma/maprisma": ("v2.2.9", {
-        "x86_64": ("Maprisma-2.2.9-x86_64.AppImage",
-                   "11879e8ce63681fdab1284e92fb0e177a1af165b51ab898c3a0ade6a56ddd6ff", 59214328)}),
+    "maprisma/maprisma": ("v2.2.13", {
+        "x86_64": ("Maprisma-2.2.13-x86_64.AppImage",
+                   "ab07b21cf6cca44e33bebc3206e11321c195fc8eecfee67342b84778a3f33648", 59382264)}),
     "maprisma/settings": ("v0.16.6", {
         "x86_64": ("Maprisma-Settings-0.16.6-x86_64.AppImage",
                    "9c170d3b5d1a8494e9fa3a65fde77fd23645f215a04e8f6ee0a3ab3f27a991a9", 27548152)}),
