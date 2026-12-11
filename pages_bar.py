@@ -195,6 +195,13 @@ def _bar_css(radius: int) -> str:
         ".sm-bar-chip.sm-drop { box-shadow: inset 3px 0 0 var(--accent-color); }\n"
         ".sm-bar-glyph { font-size: 14px; min-width: 16px; }\n"
         ".sm-chip-btn { min-width: 22px; min-height: 22px; padding: 2px; margin: -2px -4px -2px 0; }\n"
+        ".sm-bar-icon-hint { font-size: 0.88em; }\n"
+        ".sm-icon-chip { background: color-mix(in srgb, var(--window-fg-color) 6%, transparent); "
+        "border: 1px solid color-mix(in srgb, var(--window-fg-color) 18%, transparent); "
+        f"border-radius: {chip_r}px; padding: 4px 10px; min-height: 0; font-weight: normal; }}\n"
+        ".sm-icon-chip:hover { background: color-mix(in srgb, var(--accent-color) 14%, var(--card-bg-color)); "
+        "border-color: color-mix(in srgb, var(--accent-color) 48%, transparent); }\n"
+        ".sm-icon-chip.changed { border-color: color-mix(in srgb, var(--accent-color) 52%, transparent); }\n"
         ".sm-icon-changed { color: var(--accent-color); }\n"
         ".sm-icon-preview { background: var(--card-bg-color); "
         "border: 1px solid color-mix(in srgb, var(--window-fg-color) 14%, transparent); "
@@ -256,9 +263,6 @@ class BarView:
         self.areas_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.append(self.areas_box)
 
-        self._maprisma_holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
-        box.append(self._maprisma_holder)
-
         hint = label(
             _("Keys: Tab to a chip; Left and Right move it, Up and Down to the area above or below, "
               "Delete takes it out; Enter puts one from \"Not in the bar\" into the bar."),
@@ -266,6 +270,9 @@ class BarView:
             wrap=True,
         )
         box.append(hint)
+
+        self._maprisma_holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
+        box.append(self._maprisma_holder)
         return scrolled(box)
 
     def on_theme_changed(self) -> None:
@@ -734,6 +741,10 @@ class BarView:
 
         holder.set_visible(True)
         fg = _fg_color()
+        sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+        sep.set_margin_top(4)
+        holder.append(sep)
+
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["sm-bar-area"])
 
         head = Gtk.Box(spacing=8)
@@ -742,6 +753,14 @@ class BarView:
         head.append(title)
         head.append(label(str(len(items)), ("sm-dim",)))
         card.append(head)
+
+        sub = label(
+            _("Click to change an app's bar or tray icon. These are icon styles, not movable bar widgets — "
+              "tray apps like Mail live inside System tray."),
+            ("sm-dim", "sm-bar-icon-hint"),
+            wrap=True,
+        )
+        card.append(sub)
 
         wrap = Adw.WrapBox(child_spacing=6, line_spacing=6)
         for item in items:
@@ -755,52 +774,26 @@ class BarView:
         changed = bool(item.get("changed"))
         raw = self._maprisma_bytes.get(path)
 
-        chip = Gtk.Box(
-            spacing=6,
-            css_classes=["sm-bar-chip", "mine"],
-            focusable=True,
-            can_focus=True,
-            valign=Gtk.Align.CENTER,
+        inner = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        inner.append(_svg_image(raw, 18, fg, symbolic=True, fallback_icon="application-x-addon-symbolic"))
+        inner.append(Gtk.Label(label=name))
+        inner.append(
+            Gtk.Image(
+                icon_name="document-edit-symbolic",
+                pixel_size=14,
+                css_classes=["sm-icon-changed"] if changed else ["sm-dim"],
+            )
         )
-        chip.append(_svg_image(raw, 18, fg, symbolic=True, fallback_icon="application-x-addon-symbolic"))
-        chip.append(Gtk.Label(label=name))
 
-        btn_css = ["flat", "sm-chip-btn"] + (["sm-icon-changed"] if changed else [])
-        edit_btn = Gtk.Button(
-            icon_name="document-edit-symbolic",
+        btn_css = ["flat", "sm-icon-chip"] + (["changed"] if changed else [])
+        btn = Gtk.Button(
+            child=inner,
             css_classes=btn_css,
             valign=Gtk.Align.CENTER,
-            tooltip_text=_("Change icon…"),
+            tooltip_text=_("{0}: click to change its icon").format(name),
         )
-        edit_btn.connect("clicked", lambda _b, it=item: self._open_maprisma_picker(it))
-        chip.append(edit_btn)
-
-        chip.set_tooltip_text(_("{0}: click the pencil to change its bar icon").format(name))
-
-        click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
-
-        def on_pressed(_g, n_press, x, y, it=item, c=chip):
-            if _inside_button(c, x, y):
-                return
-            c.grab_focus()
-            if n_press == 2:
-                self._open_maprisma_picker(it)
-
-        click.connect("pressed", on_pressed)
-        chip.add_controller(click)
-
-        key_ctrl = Gtk.EventControllerKey()
-        key_ctrl.connect(
-            "key-pressed",
-            lambda _c, kv, _code, st, it=item: (
-                (self._open_maprisma_picker(it), True)[1]
-                if not (st & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK))
-                and kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space)
-                else False
-            ),
-        )
-        chip.add_controller(key_ctrl)
-        return chip
+        btn.connect("clicked", lambda _b, it=item: self._open_maprisma_picker(it))
+        return btn
 
     def _open_maprisma_picker(self, item: dict) -> None:
         open_icon_picker(self.app, item, on_changed=self._load_maprisma_icons)

@@ -1,4 +1,8 @@
 {
+ "\u0004{0} icon": [
+  "{0} icona",
+  "{0} icone"
+ ],
  ", the first {0} shown": ", mostrate le prime {0}",
  "All installed bar widgets are in the bar: drop one here to take it out.": "Tutti i widget installati sono nella barra: trascinane uno qui per toglierlo.",
  "Bar icon of {0}": "Icona nella barra di {0}",
@@ -6,6 +10,7 @@
  "Change the icon name or symbol stored for this widget in the bar, or reset it to the widget's default.": "Cambia il nome dell'icona o il simbolo salvato per questo widget nella barra, oppure ripristina il valore predefinito.",
  "Choose an SVG file": "Scegli un file SVG",
  "Choose an SVG file…": "Scegli un file SVG…",
+ "Click to change an app's bar or tray icon. These are icon styles, not movable bar widgets — tray apps like Mail live inside System tray.": "Fai clic per cambiare l'icona di barra o di sistema di un'app. Sono stili di icona, non widget spostabili della barra: le app di sistema come Mail compaiono nell'area di notifica.",
  "Could not change the icon.": "Impossibile cambiare l'icona.",
  "Could not load the online gallery.": "Impossibile caricare la galleria online.",
  "Could not read the icon theme.": "Impossibile leggere il tema di icone.",
@@ -38,11 +43,7 @@
  "the icon theme": "il tema di icone",
  "too long": "troppo lungo",
  "{0} (built into Omarchy): it can be moved, not taken out": "{0} (integrato in Omarchy): può essere spostato, non rimosso",
- "{0}: click the pencil to change its bar icon": "{0}: fai clic sulla matita per cambiare l'icona nella barra",
+ "{0}: click to change its icon": "{0}: fai clic per cambiare l'icona",
  "{0}: drag it into an area (Enter puts it in the bar)": "{0}: trascinalo in un'area (Invio lo mette nella barra)",
- "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: trascinalo o usa i tasti freccia (Canc lo rimuove)",
- "\u0004{0} icon": [
-  "{0} icona",
-  "{0} icone"
- ]
+ "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: trascinalo o usa i tasti freccia (Canc lo rimuove)"
 }

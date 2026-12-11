@@ -1,4 +1,8 @@
 {
+ "\u0004{0} icon": [
+  "{0} icône",
+  "{0} icônes"
+ ],
  ", the first {0} shown": ", les {0} premières affichées",
  "All installed bar widgets are in the bar: drop one here to take it out.": "Tous les widgets installés sont dans la barre : déposez-en un ici pour le retirer.",
  "Bar icon of {0}": "Icône de barre de {0}",
@@ -6,6 +10,7 @@
  "Change the icon name or symbol stored for this widget in the bar, or reset it to the widget's default.": "Modifie le nom d'icône ou le symbole enregistré pour ce widget dans la barre, ou le rétablit par défaut.",
  "Choose an SVG file": "Choisir un fichier SVG",
  "Choose an SVG file…": "Choisir un fichier SVG…",
+ "Click to change an app's bar or tray icon. These are icon styles, not movable bar widgets — tray apps like Mail live inside System tray.": "Cliquez pour changer l'icône de barre ou de zone de notification d'une application. Ce sont des styles d'icônes, pas des widgets déplaçables — les applications comme Mail apparaissent dans la zone de notification.",
  "Could not change the icon.": "Impossible de changer l'icône.",
  "Could not load the online gallery.": "Impossible de charger la galerie en ligne.",
  "Could not read the icon theme.": "Impossible de lire le thème d'icônes.",
@@ -38,11 +43,7 @@
  "the icon theme": "le thème d'icônes",
  "too long": "trop long",
  "{0} (built into Omarchy): it can be moved, not taken out": "{0} (intégré à Omarchy) : peut être déplacé, pas retiré",
- "{0}: click the pencil to change its bar icon": "{0} : cliquez sur le crayon pour changer son icône de barre",
+ "{0}: click to change its icon": "{0} : cliquez pour changer son icône",
  "{0}: drag it into an area (Enter puts it in the bar)": "{0} : glissez-le dans une zone (Entrée le place dans la barre)",
- "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0} : glissez-le ou utilisez les flèches (Suppr le retire)",
- "\u0004{0} icon": [
-  "{0} icône",
-  "{0} icônes"
- ]
+ "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0} : glissez-le ou utilisez les flèches (Suppr le retire)"
 }

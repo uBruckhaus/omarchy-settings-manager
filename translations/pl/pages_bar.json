@@ -1,4 +1,9 @@
 {
+ "\u0004{0} icon": [
+  "{0} ikona",
+  "{0} ikony",
+  "{0} ikon"
+ ],
  ", the first {0} shown": ", pokazano pierwsze {0}",
  "All installed bar widgets are in the bar: drop one here to take it out.": "Wszystkie zainstalowane widżety są już na pasku: upuść tutaj któryś, aby go usunąć.",
  "Bar icon of {0}": "Ikona paska dla {0}",
@@ -6,6 +11,7 @@
  "Change the icon name or symbol stored for this widget in the bar, or reset it to the widget's default.": "Zmień nazwę ikony lub symbol zapisany dla tego widżetu na pasku albo przywróć wartość domyślną.",
  "Choose an SVG file": "Wybierz plik SVG",
  "Choose an SVG file…": "Wybierz plik SVG…",
+ "Click to change an app's bar or tray icon. These are icon styles, not movable bar widgets — tray apps like Mail live inside System tray.": "Kliknij, aby zmienić ikonę aplikacji na pasku lub w zasobniku. To tylko style ikon, a nie przesuwane widżety paska — aplikacje z zasobnika, takie jak Mail, pojawiają się w zasobniku systemowym.",
  "Could not change the icon.": "Nie udało się zmienić ikony.",
  "Could not load the online gallery.": "Nie udało się wczytać galerii online.",
  "Could not read the icon theme.": "Nie udało się odczytać motywu ikon.",
@@ -38,12 +44,7 @@
  "the icon theme": "motywie ikon",
  "too long": "za długi",
  "{0} (built into Omarchy): it can be moved, not taken out": "{0} (wbudowany w Omarchy): można go przesuwać, ale nie usuwać",
- "{0}: click the pencil to change its bar icon": "{0}: kliknij ołówek, aby zmienić ikonę na pasku",
+ "{0}: click to change its icon": "{0}: kliknij, aby zmienić ikonę",
  "{0}: drag it into an area (Enter puts it in the bar)": "{0}: przeciągnij do obszaru (Enter dodaje na pasek)",
- "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: przeciągnij lub użyj strzałek (Delete usuwa z paska)",
- "\u0004{0} icon": [
-  "{0} ikona",
-  "{0} ikony",
-  "{0} ikon"
- ]
+ "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: przeciągnij lub użyj strzałek (Delete usuwa z paska)"
 }

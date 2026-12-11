@@ -1,4 +1,8 @@
 {
+ "\u0004{0} icon": [
+  "{0} Symbol",
+  "{0} Symbole"
+ ],
  ", the first {0} shown": ", die ersten {0} angezeigt",
  "All installed bar widgets are in the bar: drop one here to take it out.": "Alle installierten Leisten-Widgets sind in der Leiste: Eines hierher ziehen, um es herauszunehmen.",
  "Bar icon of {0}": "Leistensymbol von {0}",
@@ -6,6 +10,7 @@
  "Change the icon name or symbol stored for this widget in the bar, or reset it to the widget's default.": "Ändert den gespeicherten Symbolnamen oder das Zeichen für dieses Widget in der Leiste oder setzt es auf den Standard zurück.",
  "Choose an SVG file": "SVG-Datei wählen",
  "Choose an SVG file…": "SVG-Datei wählen…",
+ "Click to change an app's bar or tray icon. These are icon styles, not movable bar widgets — tray apps like Mail live inside System tray.": "Klicken, um das Leisten- oder Tray-Symbol einer App zu ändern. Dies sind nur Symbolstile, keine verschiebbaren Leisten-Widgets – Tray-Apps wie Mail erscheinen im System-Tray.",
  "Could not change the icon.": "Das Symbol konnte nicht geändert werden.",
  "Could not load the online gallery.": "Die Online-Galerie konnte nicht geladen werden.",
  "Could not read the icon theme.": "Das Symbolthema konnte nicht gelesen werden.",
@@ -38,11 +43,7 @@
  "the icon theme": "dem Symbolthema",
  "too long": "zu lang",
  "{0} (built into Omarchy): it can be moved, not taken out": "{0} (in Omarchy integriert): kann verschoben, aber nicht herausgenommen werden",
- "{0}: click the pencil to change its bar icon": "{0}: Auf den Stift klicken, um das Leistensymbol zu ändern",
+ "{0}: click to change its icon": "{0}: Klicken, um das Symbol zu ändern",
  "{0}: drag it into an area (Enter puts it in the bar)": "{0}: In einen Bereich ziehen (Enter setzt es in die Leiste)",
- "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: Ziehen oder Pfeiltasten verwenden (Entf nimmt es heraus)",
- "\u0004{0} icon": [
-  "{0} Symbol",
-  "{0} Symbole"
- ]
+ "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: Ziehen oder Pfeiltasten verwenden (Entf nimmt es heraus)"
 }

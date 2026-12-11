@@ -1,4 +1,8 @@
 {
+ "\u0004{0} icon": [
+  "{0} pictogram",
+  "{0} pictogrammen"
+ ],
  ", the first {0} shown": ", de eerste {0} getoond",
  "All installed bar widgets are in the bar: drop one here to take it out.": "Alle geïnstalleerde balkwidgets staan in de balk: sleep er een hierheen om hem eruit te halen.",
  "Bar icon of {0}": "Balkpictogram van {0}",
@@ -6,6 +10,7 @@
  "Change the icon name or symbol stored for this widget in the bar, or reset it to the widget's default.": "Wijzig de opgeslagen pictogramnaam of het symbool voor deze widget in de balk, of zet het terug op de standaardwaarde.",
  "Choose an SVG file": "Een SVG-bestand kiezen",
  "Choose an SVG file…": "SVG-bestand kiezen…",
+ "Click to change an app's bar or tray icon. These are icon styles, not movable bar widgets — tray apps like Mail live inside System tray.": "Klik om het balk- of systeemvakpictogram van een app te wijzigen. Dit zijn pictogramstijlen, geen verplaatsbare balkwidgets — systeemvakapps zoals Mail verschijnen in het systeemvak.",
  "Could not change the icon.": "Het pictogram kon niet worden gewijzigd.",
  "Could not load the online gallery.": "De online galerij kon niet worden geladen.",
  "Could not read the icon theme.": "Het pictogramthema kon niet worden gelezen.",
@@ -38,11 +43,7 @@
  "the icon theme": "het pictogramthema",
  "too long": "te lang",
  "{0} (built into Omarchy): it can be moved, not taken out": "{0} (ingebouwd in Omarchy): kan worden verplaatst, niet verwijderd",
- "{0}: click the pencil to change its bar icon": "{0}: klik op het potlood om het balkpictogram te wijzigen",
+ "{0}: click to change its icon": "{0}: klik om het pictogram te wijzigen",
  "{0}: drag it into an area (Enter puts it in the bar)": "{0}: sleep naar een gebied (Enter zet het in de balk)",
- "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: sleep of gebruik de pijltjestoetsen (Delete haalt het eruit)",
- "\u0004{0} icon": [
-  "{0} pictogram",
-  "{0} pictogrammen"
- ]
+ "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: sleep of gebruik de pijltjestoetsen (Delete haalt het eruit)"
 }

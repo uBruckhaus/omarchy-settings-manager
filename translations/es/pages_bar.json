@@ -1,4 +1,8 @@
 {
+ "\u0004{0} icon": [
+  "{0} icono",
+  "{0} iconos"
+ ],
  ", the first {0} shown": ", se muestran los primeros {0}",
  "All installed bar widgets are in the bar: drop one here to take it out.": "Todos los widgets instalados ya están en la barra: arrastra uno aquí para quitarlo.",
  "Bar icon of {0}": "Icono de barra de {0}",
@@ -6,6 +10,7 @@
  "Change the icon name or symbol stored for this widget in the bar, or reset it to the widget's default.": "Cambia el nombre del icono o el símbolo guardado para este widget en la barra, o restablécelo al valor predeterminado.",
  "Choose an SVG file": "Elegir un archivo SVG",
  "Choose an SVG file…": "Elegir un archivo SVG…",
+ "Click to change an app's bar or tray icon. These are icon styles, not movable bar widgets — tray apps like Mail live inside System tray.": "Haz clic para cambiar el icono de barra o bandeja de una app. Son estilos de icono, no widgets movibles de la barra: las apps de bandeja como Mail aparecen dentro de la bandeja del sistema.",
  "Could not change the icon.": "No se pudo cambiar el icono.",
  "Could not load the online gallery.": "No se pudo cargar la galería en línea.",
  "Could not read the icon theme.": "No se pudo leer el tema de iconos.",
@@ -38,11 +43,7 @@
  "the icon theme": "el tema de iconos",
  "too long": "demasiado largo",
  "{0} (built into Omarchy): it can be moved, not taken out": "{0} (integrado en Omarchy): se puede mover, pero no quitar",
- "{0}: click the pencil to change its bar icon": "{0}: haz clic en el lápiz para cambiar su icono de barra",
+ "{0}: click to change its icon": "{0}: haz clic para cambiar su icono",
  "{0}: drag it into an area (Enter puts it in the bar)": "{0}: arrástralo a un área (Intro lo pone en la barra)",
- "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: arrástralo o usa las flechas (Supr lo quita)",
- "\u0004{0} icon": [
-  "{0} icono",
-  "{0} iconos"
- ]
+ "{0}: drag it, or use the arrow keys (Delete takes it out)": "{0}: arrástralo o usa las flechas (Supr lo quita)"
 }
