@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a sidebar of page groups left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.7.4 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.7.5 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -188,10 +188,12 @@ automatically when at least one other user plugin is installed besides Settings 
   reorder, drag from *Not in the bar* into any area to add, or drop a removable chip onto *Not in the
   bar* to take it out. Double-click a plugin chip to open its details/settings. Focused chips support
   keyboard reordering (`Left`/`Right` along the bar, `Up`/`Down` between areas, `Delete` to take out,
-  `Enter` to place). Includes an **Icon Picker** (`Change icon…`) for installed Maprisma bar/tray
-  hicolor SVGs (and any widget exposing an `icon` setting): browse your installed icon theme's symbolic
-  SVGs, an optional online gallery (Lucide, Tabler, Material Design, Bootstrap), choose your own SVG
-  file, or reset to the original.
+  `Enter` to place). Widgets that expose an `icon` setting show a pencil button to edit or reset the
+  stored icon name or symbol. Below the bar layout, a separate **Maprisma bar & tray icons** section
+  lists clickable buttons for installed Maprisma hicolor SVGs (icon styles only, not movable bar
+  widgets); clicking one opens the **Icon Picker** to browse your installed icon theme's symbolic
+  SVGs, search an optional online gallery (Lucide, Tabler, Material Design, Bootstrap), choose your
+  own SVG file, or reset to the original.
 - **Displays**: live Hyprland monitor layout, resolution, refresh rate, scale, transform, position
   and VRR via `hyprctl` with opt-in persistence.
 - **Sound**: PipeWire/PulseAudio output and input devices, volumes, mute switches and per-app streams

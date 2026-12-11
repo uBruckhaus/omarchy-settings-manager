@@ -1189,6 +1189,52 @@ class KitLoadableRowsTest(unittest.TestCase):
         self.assertFalse(sc.local_server_model_loadable(row(["llama-server", "--model", " --ctx-size"])))
         self.assertFalse(sc.local_server_model_loadable(row(["llama-server", "--model= -x"])))
 
+    def test_empty_notice_ignores_loaded_embedding_and_malformed_lists(self):
+        cases = [
+            ({"data": []}, ["llama"]),
+            ({"data": [self.router("preset", self.BASE, "unloaded")]}, ["llama"]),
+            ({"data": [{"id": "nomic-embed-text", "status": {"value": "loaded"}}]}, []),
+            ({"data": [None]}, []),
+            ({"data": ["not-a-dict"]}, []),
+            ({"data": "not-a-list"}, []),
+        ]
+        for payload, expected_empty in cases:
+            empty: list[str] = []
+            with mock.patch.object(sc, "port_is_trusted", side_effect=lambda p: p == 8080), \
+                    mock.patch.object(sc, "_local_http_get", return_value=payload):
+                found = sc.discover_local_llms(empty=empty)
+            self.assertEqual(found, [], payload)
+            self.assertEqual(empty, expected_empty, payload)
+
+    def test_llama_models_folder_uses_last_assignment_and_preserves_spaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            env = home / ".config/llama.cpp/server.env"
+            env.parent.mkdir(parents=True)
+            with mock.patch.object(sc, "HOME", home):
+                # Multiple assignments: last wins; consecutive spaces preserved.
+                env.write_bytes(
+                    b"LLAMA_ARG_MODELS_DIR=/old/models\n"
+                    b'LLAMA_ARG_MODELS_DIR="/srv/AI  Models"\n'
+                )
+                self.assertEqual(sc.llama_models_folder(), "/srv/AI  Models")
+
+                # HOME prefix shortened to ~ while keeping spaces intact.
+                env.write_text(f"LLAMA_ARG_MODELS_DIR={home}/My  Models\n", encoding="utf-8")
+                self.assertEqual(sc.llama_models_folder(), "~/My  Models")
+
+                # Unfaithful / hostile values are omitted instead of mangled.
+                for bad in (
+                    b"LLAMA_ARG_MODELS_DIR=/srv/\x1b[31mred\n",
+                    b"LLAMA_ARG_MODELS_DIR=/srv/a\tb\n",
+                    "LLAMA_ARG_MODELS_DIR=/srv/\u202emodel\n".encode("utf-8"),
+                    b"LLAMA_ARG_MODELS_DIR=/srv/\xff\xfe\n",
+                    b"LLAMA_ARG_MODELS_DIR=relative/path\n",
+                    b"LLAMA_ARG_MODELS_DIR=/" + b"a" * 305 + b"\n",
+                ):
+                    env.write_bytes(bad)
+                    self.assertEqual(sc.llama_models_folder(), "", bad)
+
 
 if __name__ == "__main__":
     unittest.main()

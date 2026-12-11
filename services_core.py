@@ -842,12 +842,40 @@ def local_server_model_loadable(row) -> bool:
 
 
 def llama_models_folder() -> str:
-    """llama-server's model folder (LLAMA_ARG_MODELS_DIR in ~/.config/llama.cpp/server.env), shown
-    with ~ for HOME; "" when none is set there."""
+    """llama-server's model folder (last LLAMA_ARG_MODELS_DIR in ~/.config/llama.cpp/server.env),
+    shown with ~ for HOME; "" when none is set or the path cannot be displayed faithfully."""
     data = _read_bytes(HOME / ".config/llama.cpp/server.env", MAX_SMALL_FILE)
-    found = re.search(rb"^\s*LLAMA_ARG_MODELS_DIR=(.*)$", data or b"", re.MULTILINE)
-    value = found.group(1).decode("utf-8", "replace").strip().strip("'\"") if found else ""
-    return clean_text(short_home(value), 300) if value.startswith("/") else ""
+    matches = re.findall(rb"^\s*LLAMA_ARG_MODELS_DIR=(.*)$", data or b"", re.MULTILINE)
+    if not matches:
+        return ""
+    try:
+        raw = matches[-1].decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    if not value.startswith("/"):
+        return ""
+    shown = short_home(value)
+    if len(shown) > 300 or any(not ch.isprintable() or ch in "\r\n\t" for ch in shown):
+        return ""
+    return shown
+
+
+def _server_has_no_loadable_models(kind: str, data) -> bool:
+    """True when an OpenAI-style server replied with a valid model list containing no loadable
+    model (e.g. llama-server router with only empty preset sections). Returns False when any
+    loadable model is present (including non-chat models such as embeddings) or the list is
+    malformed (e.g. contains non-dict entries)."""
+    if kind == "ollama" or not isinstance(data, dict):
+        return False
+    items = data.get("data")
+    if not isinstance(items, list):
+        return False
+    if any(not isinstance(item, dict) for item in items):
+        return False
+    return not any(local_server_model_loadable(item) for item in items)
 
 
 def _extract_server_models(kind: str, data) -> list[str]:
@@ -890,7 +918,7 @@ def discover_local_llms(timeout: float = LOCAL_LLM_TIMEOUT, empty: list | None =
             continue
         data = _local_http_get(port, path, timeout=timeout, max_bytes=MAX_LOCAL_HTTP_BYTES)
         models = _extract_server_models(kind, data)
-        if not models and empty is not None and isinstance(data, dict) and isinstance(data.get("data"), list):
+        if not models and empty is not None and _server_has_no_loadable_models(kind, data):
             empty.append(kind)
         for model in models:
             hid = f"{kind}:{model}"
