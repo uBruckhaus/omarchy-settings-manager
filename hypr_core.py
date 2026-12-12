@@ -604,7 +604,7 @@ def render_lua(state: dict) -> str:
             input_lines.append(f"        left_handed = {_lua_bool(inp['left_handed'])},")
         if _is_finite_number(inp.get("sensitivity")) and -1.0 <= float(inp["sensitivity"]) <= 1.0:
             input_lines.append(f"        sensitivity = {_fmt_number(inp['sensitivity'])},")
-        if isinstance(inp.get("accel_profile"), str) and inp["accel_profile"] in ACCEL_PROFILES:
+        if isinstance(inp.get("accel_profile"), str) and inp["accel_profile"] and inp["accel_profile"] in ACCEL_PROFILES:
             input_lines.append(f"        accel_profile = {escape_lua_string(inp['accel_profile'])},")
         if _is_finite_number(inp.get("mouse_scroll_factor")) and 0.1 <= float(inp["mouse_scroll_factor"]) <= 5.0:
             input_lines.append(f"        scroll_factor = {_fmt_number(inp['mouse_scroll_factor'])},")

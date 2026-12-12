@@ -138,6 +138,19 @@ class RenderLuaTest(unittest.TestCase):
         self.assertIn("scroll_factor = 0.4,", lua)
         self.assertIn("natural_scroll = true,", lua)
 
+    def test_render_input_empty_accel_profile_omitted(self):
+        state = {
+            "monitors": {},
+            "input": {
+                "sensitivity": 0.0,
+                "accel_profile": "",
+            },
+            "animations": {},
+        }
+        lua = hypr_core.render_lua(state)
+        self.assertIn("sensitivity = 0,", lua)
+        self.assertNotIn("accel_profile", lua)
+
     def test_render_input_single_layout_omits_grp_toggle(self):
         state = {
             "monitors": {},
