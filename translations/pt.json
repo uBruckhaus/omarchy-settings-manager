@@ -684,5 +684,20 @@
   "free": "livre",
   "Display arrangement": "Disposição dos ecrãs",
   "Drag a display to place it Left, Right, Above, or Below the others.": "Arraste um ecrã para o colocar à esquerda, direita, acima ou abaixo dos outros.",
-  "Compressed": "Comprimido"
+  "Compressed": "Comprimido",
+  "Navigation & sidebar legend": "Legenda de navegação e barra lateral",
+  "Navigation & sidebar": "Navegação e barra lateral",
+  "Drag groups & pages": "Arrastar grupos e páginas",
+  "Drag a group heading to reorder groups, or drag a page into another group.": "Arraste o cabeçalho de um grupo para reordenar ou arraste uma página para outro grupo.",
+  "Right-click menu": "Menu de contexto",
+  "Right-click a group, page, or sidebar background to hide, pin, rename, or switch presets.": "Clique com o botão direito num grupo, página ou fundo para ocultar, fixar, renomear ou mudar predefinições.",
+  "Pinned pages": "Páginas fixadas",
+  "Pinned pages stay in a quick-access card at the top of the sidebar.": "As páginas fixadas ficam num cartão de acesso rápido no topo da barra lateral.",
+  "Hidden items": "Itens ocultos",
+  "Hidden pages and groups stay out of sight; use the bottom bar to reveal or restore them.": "As páginas e grupos ocultos ficam escondidos; use a barra inferior para mostrar ou restaurar.",
+  "Sidebar presets": "Predefinições da barra lateral",
+  "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Alterne entre as vistas Dia a dia e Utilizador avançado no menu lateral ou nas Definições.",
+  "Press Ctrl+K to jump to any page, including hidden ones.": "Prima Ctrl+K para saltar para qualquer página, incluindo as ocultas.",
+  "Resize sidebar": "Redimensionar barra lateral",
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Arraste a margem da barra lateral para ajustar; duplo clique para repor a largura predefinida."
 }

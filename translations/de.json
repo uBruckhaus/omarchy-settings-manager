@@ -684,5 +684,20 @@
   "free": "frei",
   "Display arrangement": "Bildschirmanordnung",
   "Drag a display to place it Left, Right, Above, or Below the others.": "Ziehe einen Bildschirm, um ihn links, rechts, über oder unter den anderen anzuordnen.",
-  "Compressed": "Komprimiert"
+  "Compressed": "Komprimiert",
+  "Navigation & sidebar legend": "Legende für Navigation & Seitenleiste",
+  "Navigation & sidebar": "Navigation & Seitenleiste",
+  "Drag groups & pages": "Gruppen & Seiten ziehen",
+  "Drag a group heading to reorder groups, or drag a page into another group.": "Ziehe eine Gruppenüberschrift zum Umordnen oder eine Seite in eine andere Gruppe.",
+  "Right-click menu": "Rechtsklick-Menü",
+  "Right-click a group, page, or sidebar background to hide, pin, rename, or switch presets.": "Rechtsklicke auf eine Gruppe, Seite oder den Hintergrund zum Ausblenden, Anheften, Umbenennen oder für Presets.",
+  "Pinned pages": "Angeheftete Seiten",
+  "Pinned pages stay in a quick-access card at the top of the sidebar.": "Angeheftete Seiten bleiben in einer Schnellzugriffskarte oben in der Seitenleiste.",
+  "Hidden items": "Ausgeblendete Einträge",
+  "Hidden pages and groups stay out of sight; use the bottom bar to reveal or restore them.": "Ausgeblendete Seiten und Gruppen bleiben verborgen; nutze die untere Leiste zum Einblenden oder Wiederherstellen.",
+  "Sidebar presets": "Seitenleisten-Presets",
+  "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Wechsle im Seitenleisten-Menü oder in den Einstellungen zwischen Alltag und Power-User.",
+  "Press Ctrl+K to jump to any page, including hidden ones.": "Drücke Strg+K, um zu jeder Seite zu springen, auch zu ausgeblendeten.",
+  "Resize sidebar": "Seitenleiste skalieren",
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Ziehe den Rand der Seitenleiste zum Anpassen; Doppelklick setzt die Standardbreite zurück."
 }

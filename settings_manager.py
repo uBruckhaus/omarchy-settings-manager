@@ -245,6 +245,44 @@ PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
 }
 
+SIDEBAR_LEGEND_ITEMS: tuple[tuple[str, str, str], ...] = (
+    (
+        "list-drag-handle-symbolic",
+        N_("Drag groups & pages"),
+        N_("Drag a group heading to reorder groups, or drag a page into another group."),
+    ),
+    (
+        "view-more-symbolic",
+        N_("Right-click menu"),
+        N_("Right-click a group, page, or sidebar background to hide, pin, rename, or switch presets."),
+    ),
+    (
+        "view-pin-symbolic",
+        N_("Pinned pages"),
+        N_("Pinned pages stay in a quick-access card at the top of the sidebar."),
+    ),
+    (
+        "view-conceal-symbolic",
+        N_("Hidden items"),
+        N_("Hidden pages and groups stay out of sight; use the bottom bar to reveal or restore them."),
+    ),
+    (
+        "starred-symbolic",
+        N_("Sidebar presets"),
+        N_("Switch between Everyday and Power User views from the sidebar menu or Settings."),
+    ),
+    (
+        "system-search-symbolic",
+        N_("Quick search"),
+        N_("Press Ctrl+K to jump to any page, including hidden ones."),
+    ),
+    (
+        "pan-end-symbolic",
+        N_("Resize sidebar"),
+        N_("Drag the sidebar edge to resize; double-click to reset to default width."),
+    ),
+)
+
 
 def search_pages(query: str, visible_keys: list[str] | tuple[str, ...]) -> list[dict]:
     """Return matching pages ordered by relevance for the Ctrl+K quick-search palette."""
@@ -534,6 +572,13 @@ class SettingsManager(Adw.Application):
         self.back_button = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=_("Back (Backspace)"), visible=False)
         self.back_button.connect("clicked", lambda *_: self.go_back())
         header.pack_start(self.back_button)
+        self.legend_button = Gtk.MenuButton(
+            icon_name="help-about-symbolic",
+            tooltip_text=_("Navigation & sidebar legend"),
+            css_classes=["flat"],
+        )
+        self.legend_button.set_create_popup_func(lambda btn: btn.set_popover(self._build_legend_popover()))
+        header.pack_end(self.legend_button)
         self.spinner = Gtk.Spinner(visible=False)
         self.job_label = label("", ("sm-dim",))
         header.pack_end(self.spinner)
@@ -600,6 +645,34 @@ class SettingsManager(Adw.Application):
         self.show_page("system_apps")
 
     # --- sidebar -------------------------------------------------------------------------------
+
+    def _build_legend_popover(self) -> Gtk.Popover:
+        pop = Gtk.Popover()
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            margin_start=14,
+            margin_end=14,
+            margin_top=12,
+            margin_bottom=12,
+            width_request=340,
+        )
+        heading = label(_("Navigation & sidebar"), ("heading",))
+        box.append(heading)
+        box.append(Gtk.Separator())
+        for icon_name, title_en, desc_en in SIDEBAR_LEGEND_ITEMS:
+            row = Gtk.Box(spacing=10)
+            icon = Gtk.Image(icon_name=icon_name, pixel_size=16, valign=Gtk.Align.START, margin_top=2)
+            row.append(icon)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+            col.append(label(_(title_en), ("caption-heading",)))
+            desc = label(_(desc_en), ("sm-dim", "caption"), wrap=True)
+            desc.set_max_width_chars(42)
+            col.append(desc)
+            row.append(col)
+            box.append(row)
+        pop.set_child(box)
+        return pop
 
     def _build_welcome_bar(self) -> Gtk.Widget:
         bar = Gtk.Box(spacing=10, css_classes=["card"], margin_start=12, margin_end=12, margin_top=8, margin_bottom=4)

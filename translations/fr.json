@@ -684,5 +684,20 @@
   "free": "libre",
   "Display arrangement": "Disposition des écrans",
   "Drag a display to place it Left, Right, Above, or Below the others.": "Glissez un écran pour le placer à gauche, à droite, au-dessus ou en dessous des autres.",
-  "Compressed": "Compressé"
+  "Compressed": "Compressé",
+  "Navigation & sidebar legend": "Légende de navigation et barre latérale",
+  "Navigation & sidebar": "Navigation et barre latérale",
+  "Drag groups & pages": "Glisser groupes et pages",
+  "Drag a group heading to reorder groups, or drag a page into another group.": "Faites glisser un titre de groupe pour réorganiser ou une page vers un autre groupe.",
+  "Right-click menu": "Menu contextuel",
+  "Right-click a group, page, or sidebar background to hide, pin, rename, or switch presets.": "Faites un clic droit sur un groupe, une page ou l'arrière-plan pour masquer, épingler, renommer ou changer de préréglage.",
+  "Pinned pages": "Pages épinglées",
+  "Pinned pages stay in a quick-access card at the top of the sidebar.": "Les pages épinglées restent dans une carte d'accès rapide en haut de la barre latérale.",
+  "Hidden items": "Éléments masqués",
+  "Hidden pages and groups stay out of sight; use the bottom bar to reveal or restore them.": "Les pages et groupes masqués restent cachés ; utilisez la barre inférieure pour les afficher ou les restaurer.",
+  "Sidebar presets": "Préréglages de barre latérale",
+  "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Basculez entre les vues Quotidien et Utilisateur avancé depuis le menu ou les Paramètres.",
+  "Press Ctrl+K to jump to any page, including hidden ones.": "Appuyez sur Ctrl+K pour accéder à n'importe quelle page, y compris les pages masquées.",
+  "Resize sidebar": "Redimensionner la barre latérale",
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Faites glisser le bord de la barre latérale pour ajuster la largeur ; double-cliquez pour réinitialiser."
 }

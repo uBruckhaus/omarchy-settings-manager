@@ -1663,7 +1663,7 @@ class SystemPages:
             drives = data.get("drives") if isinstance(data.get("drives"), list) else []
 
             # 1. Hardware & Memory
-            hw_group = Adw.PreferencesGroup(title=_("Hardware & Memory"))
+            hw_group = Adw.PreferencesGroup(title=escape(_("Hardware & Memory")))
             for title, val in (
                 (_("Hardware model"), hw.get("model")),
                 (_("Processor"), hw.get("cpu")),

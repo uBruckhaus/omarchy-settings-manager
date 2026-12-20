@@ -684,5 +684,20 @@
   "free": "vrij",
   "Display arrangement": "Beeldschermindeling",
   "Drag a display to place it Left, Right, Above, or Below the others.": "Sleep een beeldscherm om het links, rechts, boven of onder de andere te plaatsen.",
-  "Compressed": "Gecomprimeerd"
+  "Compressed": "Gecomprimeerd",
+  "Navigation & sidebar legend": "Legenda voor navigatie en zijbalk",
+  "Navigation & sidebar": "Navigatie en zijbalk",
+  "Drag groups & pages": "Groepen en pagina's slepen",
+  "Drag a group heading to reorder groups, or drag a page into another group.": "Sleep een groepskop om te herschikken, of sleep een pagina naar een andere groep.",
+  "Right-click menu": "Rechtermuisknopmenu",
+  "Right-click a group, page, or sidebar background to hide, pin, rename, or switch presets.": "Klik met rechts op een groep, pagina of achtergrond om te verbergen, vast te pinnen, hernoemen of presets te wisselen.",
+  "Pinned pages": "Vastgepinde pagina's",
+  "Pinned pages stay in a quick-access card at the top of the sidebar.": "Vastgepinde pagina's blijven in een sneltoegangskaart bovenaan de zijbalk staan.",
+  "Hidden items": "Verborgen items",
+  "Hidden pages and groups stay out of sight; use the bottom bar to reveal or restore them.": "Verborgen pagina's en groepen blijven uit beeld; gebruik de onderste balk om ze te tonen of herstellen.",
+  "Sidebar presets": "Zijbalk-presets",
+  "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Wissel tussen Dagelijks en Power User via het zijbalkmenu of Instellingen.",
+  "Press Ctrl+K to jump to any page, including hidden ones.": "Druk op Ctrl+K om naar elke pagina te springen, ook verborgen pagina's.",
+  "Resize sidebar": "Zijbalk schalen",
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Sleep de rand van de zijbalk om de breedte aan te passen; dubbelklik om te resetten."
 }

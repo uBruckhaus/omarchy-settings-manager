@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a sidebar of page groups left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.7.6 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.8.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -48,15 +48,20 @@ and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
 
 ## Pages
 
-All 22 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
+All 23 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
 are grouped by topic (as KDE's System Settings, macOS and Windows do): Apps & Windows, Network,
 Appearance & Style, Input & Output, AI & Voice, System, and Settings on its own at the end; the built-in
 names follow the interface language until you rename a group. A named group has a heading (its symbol,
 the name, a count when folded, a fold arrow, a ⋮ menu); a group without a name a thin grab bar. Click a
 heading to fold the group (the open page stays visible). Drag a group by its heading to reorder groups;
 drag a page within its group, into another group or onto a heading; drop a page on **New group** at the
-bottom to start a group with it. Right-click a group, a page or the empty area for rename, fold, move,
-delete, new group and **Default groups by topic** (also Settings › Sidebar › Reset to default). Drag
+bottom to start a group with it. Right-click a group, a page or the empty area to rename, fold, move,
+delete, hide/unhide, pin/unpin to a top quick-access card, create a new group, switch between
+**Everyday** and **Power User** presets (also in Settings › Sidebar), or restore **Default groups by
+topic**. Hidden pages and groups show a `"N hidden · Restore"` bar at the bottom and remain findable
+via `Ctrl+K` quick search. A header **Navigation & sidebar legend** icon (`i`) explains all sidebar
+gestures and marks at a glance, page switches use a smooth 160 ms crossfade (respecting
+`gtk-enable-animations`), and first-time users see a dismissible quick-start hint bar. Drag
 the sidebar's right edge to make it wider or narrower (double-click: default width); it is as wide as
 its longest name by default and scrolls sideways when you make it narrower, so no name is cut. An
 older saved order with separators becomes groups (each separator starts one). No symbol appears twice
@@ -194,8 +199,10 @@ automatically when at least one other user plugin is installed besides Settings 
   widgets); clicking one opens the **Icon Picker** to browse your installed icon theme's symbolic
   SVGs, search an optional online gallery (Lucide, Tabler, Material Design, Bootstrap), choose your
   own SVG file, or reset to the original.
-- **Displays**: live Hyprland monitor layout, resolution, refresh rate, scale, transform, position
-  and VRR via `hyprctl` with opt-in persistence.
+- **Displays**: live Hyprland monitor layout with an interactive drag-to-place arrangement canvas
+  (Left, Right, Above, Below) preserving saved monitor settings with a 15-second Keep/Revert
+  confirmation, plus resolution, refresh rate, scale, transform, position and VRR via `hyprctl` with
+  opt-in persistence.
 - **Sound**: PipeWire/PulseAudio output and input devices, volumes, mute switches and per-app streams
   via `pactl`.
 - **Notifications**: Do not disturb of the shell's notification service (`omarchy-shell notifications
@@ -238,6 +245,10 @@ automatically when at least one other user plugin is installed besides Settings 
   `timedatectl`, plus system language (`LANG`) and regional formats (`LC_TIME`, `LC_NUMERIC`,
   `LC_MONETARY`, `LC_MEASUREMENT`, `LC_PAPER`) via `localectl` (listing only generated locales).
   *Needs administrator password* (polkit, via `timedatectl`/`localectl`, only on explicit changes).
+- **Storage & System**: read-only hardware, Memory (RAM) and Swap usage bars, software stack overview
+  (OS, Omarchy, Hyprland, kernel, desktop/session, installed packages, audio and network stacks), and
+  graphical proportional drive partition bars (`lsblk`, `/proc/mounts`, `/etc/fstab`) with `LUKS`,
+  compression, `fstab`, and `RO` badges plus **Open folder** for mounted partitions.
 - **Input devices**: keyboard layout, Caps Lock behaviour, repeat rate/delay, mouse and touchpad
   sensitivity, natural scroll and tap-to-click for Hyprland.
 - **Shortcuts**: manage all live Hyprland and Omarchy keyboard shortcuts in collapsible subcategory

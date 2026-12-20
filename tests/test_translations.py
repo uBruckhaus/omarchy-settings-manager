@@ -281,6 +281,16 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
         self.assertIn("--accent-fg-color: #ffffff;", rendered_css)
         self.assertIn("--warning-fg-color: #ffffff;", rendered_css)
 
+    def test_sidebar_legend_items_complete(self):
+        self.assertGreaterEqual(len(sm.SIDEBAR_LEGEND_ITEMS), 5)
+        titles = set()
+        for icon, title, desc in sm.SIDEBAR_LEGEND_ITEMS:
+            self.assertTrue(icon.endswith("-symbolic"), icon)
+            self.assertTrue(title.strip())
+            self.assertTrue(desc.strip())
+            self.assertNotIn(title, titles)
+            titles.add(title)
+
 
 if __name__ == "__main__":
     unittest.main()

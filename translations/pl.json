@@ -688,5 +688,20 @@
   "free": "wolny",
   "Display arrangement": "Układ ekranów",
   "Drag a display to place it Left, Right, Above, or Below the others.": "Przeciągnij ekran, aby ustawić go po lewej, prawej, nad lub pod pozostałymi.",
-  "Compressed": "Skompresowany"
+  "Compressed": "Skompresowany",
+  "Navigation & sidebar legend": "Legenda nawigacji i paska bocznego",
+  "Navigation & sidebar": "Nawigacja i pasek boczny",
+  "Drag groups & pages": "Przeciąganie grup i stron",
+  "Drag a group heading to reorder groups, or drag a page into another group.": "Przeciągnij nagłówek grupy, aby zmienić kolejność, lub stronę do innej grupy.",
+  "Right-click menu": "Menu kontekstowe",
+  "Right-click a group, page, or sidebar background to hide, pin, rename, or switch presets.": "Kliknij prawym przyciskiem grupę, stronę lub tło, aby ukryć, przypiąć, zmienić nazwę lub przełączyć profil.",
+  "Pinned pages": "Przypięte strony",
+  "Pinned pages stay in a quick-access card at the top of the sidebar.": "Przypięte strony pozostają na karcie szybkiego dostępu u góry paska bocznego.",
+  "Hidden items": "Ukryte elementy",
+  "Hidden pages and groups stay out of sight; use the bottom bar to reveal or restore them.": "Ukryte strony i grupy pozostają niewidoczne; użyj dolnego paska, aby je pokazać lub przywrócić.",
+  "Sidebar presets": "Profile paska bocznego",
+  "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Przełączaj między widokiem Codziennym a Zaawansowanym w menu paska lub Ustawieniach.",
+  "Press Ctrl+K to jump to any page, including hidden ones.": "Naciśnij Ctrl+K, aby przejść do dowolnej strony, w tym ukrytych.",
+  "Resize sidebar": "Zmiana szerokości paska",
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Przeciągnij krawędź paska, aby zmienić szerokość; kliknij dwukrotnie, aby przywrócić domyślną."
 }
