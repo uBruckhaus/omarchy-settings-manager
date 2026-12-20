@@ -868,6 +868,41 @@ class StorageOverviewTest(unittest.TestCase):
         self.assertEqual(rootp["mountpoint"], "/")
         self.assertEqual(rootp["use_pct"], 40)
 
+    def test_parse_lsblk_drives_multiple_mountpoints(self):
+        lsblk_out = json.dumps({
+            "blockdevices": [{
+                "name": "nvme0n1",
+                "size": 1000000000000,
+                "type": "disk",
+                "tran": "nvme",
+                "children": [{
+                    "name": "nvme0n1p1",
+                    "size": 1000000000000,
+                    "fstype": "btrfs",
+                    "fsused": 300000000000,
+                    "fsavail": 700000000000,
+                    "fsuse%": "30%",
+                    "mountpoints": ["/", "/home", None, "/"],
+                    "type": "part",
+                }],
+            }],
+        })
+        mounts_info = {
+            "/": {"compress": "zstd", "readonly": False},
+            "/home": {"compress": "zstd", "readonly": True},
+        }
+        drives = sc._parse_lsblk_drives(lsblk_out, mounts_info, {"/"})
+        self.assertEqual(len(drives), 1)
+        self.assertEqual(len(drives[0]["segments"]), 1)
+        self.assertEqual(len(drives[0]["partitions"]), 2)
+        p_root, p_home = drives[0]["partitions"]
+        self.assertEqual(p_root["mountpoint"], "/")
+        self.assertTrue(p_root["fstab"])
+        self.assertFalse(p_root["readonly"])
+        self.assertEqual(p_home["mountpoint"], "/home")
+        self.assertFalse(p_home["fstab"])
+        self.assertTrue(p_home["readonly"])
+
 
 if __name__ == "__main__":
     unittest.main()

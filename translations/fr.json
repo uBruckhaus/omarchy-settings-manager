@@ -699,5 +699,6 @@
   "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Basculez entre les vues Quotidien et Utilisateur avancé depuis le menu ou les Paramètres.",
   "Press Ctrl+K to jump to any page, including hidden ones.": "Appuyez sur Ctrl+K pour accéder à n'importe quelle page, y compris les pages masquées.",
   "Resize sidebar": "Redimensionner la barre latérale",
-  "Drag the sidebar edge to resize; double-click to reset to default width.": "Faites glisser le bord de la barre latérale pour ajuster la largeur ; double-cliquez pour réinitialiser."
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Faites glisser le bord de la barre latérale pour ajuster la largeur ; double-cliquez pour réinitialiser.",
+  "Everyday hides advanced pages; Power User shows all available pages.": "Quotidien masque les pages avancées ; Utilisateur avancé affiche toutes les pages disponibles."
 }

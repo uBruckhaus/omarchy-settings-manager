@@ -8,6 +8,7 @@ and clipboard writes use GTK's native ``copy_to_clipboard()``.
 
 from __future__ import annotations
 
+import os
 import re
 
 import gi
@@ -138,6 +139,27 @@ class SystemPages:
         # About state
         self._about_rows: list[tuple[str, str]] = []
         self._display_applying: bool = False
+        self._pending_display_revert = None
+        self._close_after_display_revert: bool = False
+
+    def handle_close_during_display_change(self) -> bool:
+        """If a display apply or revert confirmation is active, revert before closing the window."""
+        if self._pending_display_revert is not None:
+            self._close_after_display_revert = True
+            cb = self._pending_display_revert
+            self._pending_display_revert = None
+            cb()
+            return True
+        if self._display_applying:
+            self._close_after_display_revert = True
+            return True
+        return False
+
+    def _finish_deferred_close(self) -> None:
+        if self._close_after_display_revert:
+            self._close_after_display_revert = False
+            if self.app.window is not None:
+                GLib.idle_add(lambda: (self.app.window.close(), False)[1])
 
     def build_all(self, stack: Gtk.Stack) -> None:
         self._build_displays_page(stack)
@@ -216,6 +238,8 @@ class SystemPages:
         self._add_page(stack, "displays", header)
 
     def _confirm_reset_displays(self) -> None:
+        if self._display_applying:
+            return
         dialog = Adw.AlertDialog(
             heading=_("Reset display settings?"),
             body=_("All display overrides saved by Settings Manager will be cleared and Hyprland will reload."),
@@ -227,16 +251,19 @@ class SystemPages:
         dialog.set_close_response("cancel")
 
         def _on_response(_dlg, response: str) -> None:
-            if response != "reset":
+            if response != "reset" or self._display_applying:
                 return
+            self._display_applying = True
 
             def _done(res):
+                self._display_applying = False
                 ok, msg = _unpack_result(res)
                 if ok:
                     self.app.toast(_("Display settings reset."))
                 else:
                     self.app.toast(msg or _("Could not reset displays."))
                 self.refresh("displays")
+                self._finish_deferred_close()
 
             run_async(self.app, hypr_core.reset_monitors, _done, busy_text=_("Resetting displays…"))
 
@@ -377,7 +404,7 @@ class SystemPages:
         def _begin(_g, x, y):
             if self._display_applying:
                 return
-            for name, (sx, sy, sw, sh) in state["base_rects"].items():
+            for name, (sx, sy, sw, sh) in reversed(list(state["base_rects"].items())):
                 if sx <= x <= sx + sw and sy <= y <= sy + sh:
                     state["drag_name"] = name
                     state["selected"] = name
@@ -430,6 +457,7 @@ class SystemPages:
                     self._display_applying = False
                     err = res.get("msg") if isinstance(res, dict) else ""
                     self.app.toast(err or _("Could not apply display settings."))
+                    self._finish_deferred_close()
                     return
                 self._confirm_display_settings(res["revert"])
 
@@ -599,6 +627,7 @@ class SystemPages:
                     self._display_applying = False
                     err = res.get("msg") or res.get("error") if isinstance(res, dict) else ""
                     self.app.toast(err or _("Could not apply display settings."))
+                    self._finish_deferred_close()
                     return
                 self._confirm_display_settings(res["revert"])
 
@@ -631,6 +660,8 @@ class SystemPages:
                 timer_id[0] = 0
 
         def _do_revert() -> None:
+            self._pending_display_revert = None
+
             def _done(res):
                 self._display_applying = False
                 ok, msg = _unpack_result(res)
@@ -639,6 +670,7 @@ class SystemPages:
                 else:
                     self.app.toast(msg or _("Could not revert display settings."))
                 self.refresh("displays")
+                self._finish_deferred_close()
 
             run_async(
                 self.app,
@@ -647,17 +679,31 @@ class SystemPages:
                 busy_text=_("Reverting display settings…"),
             )
 
+        if self._close_after_display_revert:
+            _do_revert()
+            return
+
         def _on_response(_dlg, response: str) -> None:
             if resolved[0]:
                 return
             resolved[0] = True
+            self._pending_display_revert = None
             _stop_timer()
-            if response == "keep":
+            if response == "keep" and not self._close_after_display_revert:
                 self._display_applying = False
                 self.app.toast(_("Display settings kept."))
                 self.refresh("displays")
             else:
                 _do_revert()
+
+        def _force_revert() -> None:
+            if resolved[0]:
+                return
+            resolved[0] = True
+            self._pending_display_revert = None
+            _stop_timer()
+            dialog.force_close()
+            _do_revert()
 
         def _on_tick() -> bool:
             if resolved[0]:
@@ -666,6 +712,7 @@ class SystemPages:
             remaining[0] -= 1
             if remaining[0] <= 0:
                 resolved[0] = True
+                self._pending_display_revert = None
                 timer_id[0] = 0
                 dialog.force_close()
                 _do_revert()
@@ -673,6 +720,7 @@ class SystemPages:
             dialog.set_body(escape(_("Reverting in {0} seconds if not confirmed.").format(remaining[0])))
             return True
 
+        self._pending_display_revert = _force_revert
         dialog.connect("response", _on_response)
         timer_id[0] = GLib.timeout_add_seconds(1, _on_tick)
         dialog.present(self.app.window)
@@ -1457,7 +1505,6 @@ class SystemPages:
             screensaver_s = int(round(screensaver_row.get_value()))
             lock_s = int(round(lock_row.get_value()))
             apply_btn.set_sensitive(False)
-            self._display_applying = True
 
             def _after(res):
                 apply_btn.set_sensitive(True)
@@ -1772,7 +1819,12 @@ class SystemPages:
                             valign=Gtk.Align.CENTER,
                             css_classes=["flat"],
                         )
-                        open_btn.connect("clicked", lambda _b, path=mp: self.app.open_folder(path))
+                        def _open_mount(_b, path=mp):
+                            if os.path.isdir(path) and os.path.ismount(path):
+                                self.app.open_folder(path)
+                            else:
+                                self.refresh("storage")
+                        open_btn.connect("clicked", _open_mount)
                         prow.add_suffix(open_btn)
                     d_group.add(prow)
                 box.append(d_group)

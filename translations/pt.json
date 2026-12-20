@@ -699,5 +699,6 @@
   "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Alterne entre as vistas Dia a dia e Utilizador avançado no menu lateral ou nas Definições.",
   "Press Ctrl+K to jump to any page, including hidden ones.": "Prima Ctrl+K para saltar para qualquer página, incluindo as ocultas.",
   "Resize sidebar": "Redimensionar barra lateral",
-  "Drag the sidebar edge to resize; double-click to reset to default width.": "Arraste a margem da barra lateral para ajustar; duplo clique para repor a largura predefinida."
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Arraste a margem da barra lateral para ajustar; duplo clique para repor a largura predefinida.",
+  "Everyday hides advanced pages; Power User shows all available pages.": "Dia a dia oculta páginas avançadas; Utilizador avançado mostra todas as páginas disponíveis."
 }

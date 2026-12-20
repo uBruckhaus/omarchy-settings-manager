@@ -703,5 +703,6 @@
   "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Przełączaj między widokiem Codziennym a Zaawansowanym w menu paska lub Ustawieniach.",
   "Press Ctrl+K to jump to any page, including hidden ones.": "Naciśnij Ctrl+K, aby przejść do dowolnej strony, w tym ukrytych.",
   "Resize sidebar": "Zmiana szerokości paska",
-  "Drag the sidebar edge to resize; double-click to reset to default width.": "Przeciągnij krawędź paska, aby zmienić szerokość; kliknij dwukrotnie, aby przywrócić domyślną."
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Przeciągnij krawędź paska, aby zmienić szerokość; kliknij dwukrotnie, aby przywrócić domyślną.",
+  "Everyday hides advanced pages; Power User shows all available pages.": "Codzienny ukrywa zaawansowane strony; Zaawansowany pokazuje wszystkie dostępne strony."
 }

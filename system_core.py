@@ -1401,31 +1401,41 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
         pct = _parse_pct(leaf.get("fsuse%"))
         if pct is None and used_b > 0 and (used_b + avail_b) > 0:
             pct = int(round(used_b * 100 / (used_b + avail_b)))
-        # Keep exact mountpoint for /proc/mounts & fstab lookup and Open folder!
-        mp_raw = str(leaf.get("mountpoint") or "")
+        # Support multi-mount filesystems (e.g. Btrfs subvolumes mounted at / and /home) via MOUNTPOINTS
+        # while staying backward-compatible with singular mountpoint.
+        mps_raw = leaf.get("mountpoints")
+        if isinstance(mps_raw, list):
+            mps = list(dict.fromkeys(str(m) for m in mps_raw if isinstance(m, str) and m))
+        else:
+            mps = []
+        if not mps:
+            mp_single = str(leaf.get("mountpoint") or "")
+            mps = [mp_single] if mp_single else [""]
+
         fstype = _clean_text(str(leaf.get("fstype") or node.get("fstype") or ""), 40)
         label = _clean_text(str(leaf.get("label") or node.get("label") or ""), 80)
-        minfo = mounts_info.get(mp_raw, {})
         vol_name = _clean_text(str(leaf.get("name") or part_name), 40)
         if pct is not None:
             max_pct = pct if max_pct is None else max(max_pct, pct)
         total_used += used_b
         total_fs += (used_b + avail_b) if (used_b + avail_b) > 0 else leaf_size
-        volumes.append({
-            "name": vol_name,
-            "part_name": part_name,
-            "label": label,
-            "fstype": fstype,
-            "size_bytes": leaf_size,
-            "used_bytes": used_b,
-            "avail_bytes": avail_b,
-            "use_pct": pct,
-            "mountpoint": mp_raw,
-            "encrypted": enc,
-            "compress": str(minfo.get("compress") or ""),
-            "readonly": bool(node.get("ro")) or bool(leaf.get("ro")) or bool(minfo.get("readonly")),
-            "fstab": bool(mp_raw and mp_raw in fstab_mounts),
-        })
+        for mp_raw in mps:
+            minfo = mounts_info.get(mp_raw, {})
+            volumes.append({
+                "name": vol_name,
+                "part_name": part_name,
+                "label": label,
+                "fstype": fstype,
+                "size_bytes": leaf_size,
+                "used_bytes": used_b,
+                "avail_bytes": avail_b,
+                "use_pct": pct,
+                "mountpoint": mp_raw,
+                "encrypted": enc,
+                "compress": str(minfo.get("compress") or ""),
+                "readonly": bool(node.get("ro")) or bool(leaf.get("ro")) or bool(minfo.get("readonly")),
+                "fstab": bool(mp_raw and mp_raw in fstab_mounts),
+            })
 
     seg_pct = max_pct
     if len(volumes) > 1 and total_fs > 0:
@@ -1484,7 +1494,7 @@ def read_storage_overview() -> dict:
 
     res = core.run(
         ["lsblk", "-J", "-b", "-o",
-         "NAME,KNAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINT,LABEL,TYPE,RO,RM,TRAN,MODEL"],
+         "NAME,KNAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINTS,LABEL,TYPE,RO,RM,TRAN,MODEL"],
         timeout=8,
     )
     drives = _parse_lsblk_drives(res.out, mounts_info, fstab_mounts) if res.ok else []

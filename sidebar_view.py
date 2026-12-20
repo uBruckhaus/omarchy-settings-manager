@@ -449,7 +449,7 @@ class SidebarView:
         inner.append(label(_("New group")))
         button.set_child(inner)
         button.connect("clicked", lambda *_: self.new_group())
-        button.set_sensitive(sc.can_add(self.groups()))
+        button.set_sensitive(sc.can_add(self.app.settings["sidebar_groups"]))
         target = self._drop_target(button)
         target.connect("enter", lambda *_: (button.add_css_class("sm-drop-into"), Gdk.DragAction.MOVE)[1])
         target.connect("leave", lambda *_: button.remove_css_class("sm-drop-into"))
@@ -630,7 +630,11 @@ class SidebarView:
         entry.grab_focus()
 
     def new_group(self, page: str | None = None) -> None:
+        if not sc.can_add(self.app.settings["sidebar_groups"]):
+            return
         def done(name):
+            if not sc.can_add(self.app.settings["sidebar_groups"]):
+                return
             groups = self.groups()
             if page is None or page in sc.flat_pages(groups):
                 self.change(sc.with_new_group(groups, name, page))

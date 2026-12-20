@@ -870,6 +870,8 @@ class SettingsManager(Adw.Application):
             self.set_setting("window_size", list(norm))
 
     def _on_window_close(self, *_args) -> bool:
+        if getattr(self, "system_pages", None) is not None and self.system_pages.handle_close_during_display_change():
+            return True
         self._persist_window_size()
         shortcuts_core.leave_capture()
         return False
@@ -1420,7 +1422,7 @@ class SettingsManager(Adw.Application):
             Gtk.UriLauncher.new(uri).launch(self.window, None, None, None)
 
     def open_folder(self, folder: str):
-        if folder:
+        if folder and os.path.isdir(folder):
             Gtk.FileLauncher.new(Gio.File.new_for_path(folder)).launch(self.window, None, None, None)
 
     def plugin_menu(self, plugin: dict) -> Gtk.MenuButton:
@@ -2050,7 +2052,7 @@ class SettingsManager(Adw.Application):
         sidebar.add(order)
 
         preset_row = Adw.ActionRow(title=_("Sidebar preset"),
-                                   subtitle=_("Everyday hides advanced pages; Power User shows all 22 pages."))
+                                   subtitle=_("Everyday hides advanced pages; Power User shows all available pages."))
         preset_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         everyday_btn = Gtk.Button(label=_("Everyday"))
         everyday_btn.connect("clicked", lambda *_: self.apply_sidebar_preset("everyday"))

@@ -699,5 +699,6 @@
   "Switch between Everyday and Power User views from the sidebar menu or Settings.": "Wechsle im Seitenleisten-Menü oder in den Einstellungen zwischen Alltag und Power-User.",
   "Press Ctrl+K to jump to any page, including hidden ones.": "Drücke Strg+K, um zu jeder Seite zu springen, auch zu ausgeblendeten.",
   "Resize sidebar": "Seitenleiste skalieren",
-  "Drag the sidebar edge to resize; double-click to reset to default width.": "Ziehe den Rand der Seitenleiste zum Anpassen; Doppelklick setzt die Standardbreite zurück."
+  "Drag the sidebar edge to resize; double-click to reset to default width.": "Ziehe den Rand der Seitenleiste zum Anpassen; Doppelklick setzt die Standardbreite zurück.",
+  "Everyday hides advanced pages; Power User shows all available pages.": "Alltag blendet erweiterte Seiten aus; Power-User zeigt alle verfügbaren Seiten."
 }
