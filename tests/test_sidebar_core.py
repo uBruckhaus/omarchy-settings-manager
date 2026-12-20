@@ -224,6 +224,38 @@ class HostileInputTests(unittest.TestCase):
             self.assertIsNone(sc.saved_width(raw))
             self.assertEqual(sc.clamp_width(raw), sc.DEFAULT_WIDTH)
 
+    def test_hidden_groups_and_pages_roundtrip(self):
+        groups = [
+            sc.Group(name="First", pages=["a", "b"]),
+            sc.Group(name="Secret", hidden=True, pages=["c", "d"]),
+            sc.Group(name="Last", pages=["e"]),
+        ]
+        shown = sc.visible(groups, lambda p: p == "b")
+        self.assertEqual([g.name for g in shown], ["First", "Last"])
+        self.assertEqual(pages(shown), [["a"], ["e"]])
+        reordered = sc.moved_group(shown, 1, 0)
+        restored = sc.with_hidden(reordered, groups, lambda p: p == "b")
+        self.assertEqual([g.name for g in restored], ["Last", "Secret", "First"])
+        self.assertEqual(pages(restored), [["e"], ["c", "d"], ["a", "b"]])
+        self.assertTrue(restored[1].hidden)
+        self.assertFalse(any(g.hidden for g in sc.unhide_all_groups(restored)))
+
+    def test_clean_hidden_pinned_and_presets(self):
+        self.assertEqual(
+            sc.clean_hidden_pages(["optimize", "settings", "unknown", "optimize"], KEYS),
+            ["optimize"],
+        )
+        pinned = sc.toggled_pinned([], "displays", KEYS)
+        self.assertEqual(pinned, ["displays"])
+        pinned = sc.toggled_pinned(pinned, "theme", KEYS)
+        self.assertEqual(pinned, ["displays", "theme"])
+        self.assertEqual(sc.toggled_pinned(pinned, "displays", KEYS), ["theme"])
+        everyday_hidden = sc.preset_hidden_pages("everyday", KEYS)
+        self.assertIn("optimize", everyday_hidden)
+        self.assertNotIn("displays", everyday_hidden)
+        self.assertNotIn("settings", everyday_hidden)
+        self.assertEqual(sc.preset_hidden_pages("power", KEYS), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -34,7 +34,7 @@ TOPICS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("look", ("appearance", "theme", "presets", "bar")),
     ("devices", ("displays", "sound", "input")),
     ("ai", ("ai", "voice")),
-    ("system", ("power", "optimize", "time", "about")),
+    ("system", ("power", "optimize", "time", "storage", "about")),
     ("", ("settings",)),
 )
 
@@ -54,18 +54,26 @@ NEW_GROUP_ICON = "folder-new-symbolic"
 _ids = itertools.count(1)
 
 
+# Everyday preset keeps core daily pages visible and hides power-user pages.
+EVERYDAY_PAGES: frozenset[str] = frozenset({
+    "system_apps", "apps", "network", "bluetooth", "appearance", "theme",
+    "displays", "sound", "input", "power", "time", "storage", "about", "settings",
+})
+
+
 @dataclass
 class Group:
     """A group of the sidebar. `id` only tells groups apart while the window runs (not saved)."""
     name: str = ""
     topic: str = ""
     collapsed: bool = False
+    hidden: bool = False
     pages: list[str] = field(default_factory=list)
     id: int = field(default_factory=lambda: next(_ids))
 
     def copy(self, **changes) -> "Group":
         values = {"name": self.name, "topic": self.topic, "collapsed": self.collapsed,
-                  "pages": list(self.pages), "id": self.id}
+                  "hidden": self.hidden, "pages": list(self.pages), "id": self.id}
         values.update(changes)
         return Group(**values)
 
@@ -78,6 +86,8 @@ class Group:
         out = {"name": self.name, "collapsed": self.collapsed, "pages": list(self.pages)}
         if self.topic:
             out["topic"] = self.topic
+        if self.hidden:
+            out["hidden"] = True
         return out
 
 
@@ -156,7 +166,8 @@ def merge_groups(saved, page_keys) -> list[Group]:
                 seen.add(page)
                 pages.append(page)
         out.append(Group(name=name, topic=topic if topic in GROUP_ICONS else "",
-                         collapsed=raw.get("collapsed") is True, pages=pages))
+                         collapsed=raw.get("collapsed") is True,
+                         hidden=raw.get("hidden") is True, pages=pages))
     if not out:
         return default_groups(keys)
     for i, page in enumerate(keys):
@@ -176,22 +187,92 @@ def to_json(groups: list[Group]) -> list[dict]:
     return [g.to_json() for g in groups]
 
 
-def visible(groups: list[Group], hidden) -> list[Group]:
-    """The groups as the sidebar shows them: pages `hidden(page)` says are hidden left out."""
-    return [g.copy(pages=[p for p in g.pages if not hidden(p)]) for g in groups]
+def visible(groups: list[Group], hidden, include_hidden_groups: bool = False) -> list[Group]:
+    """The groups as the sidebar shows them: pages `hidden(page)` says are hidden (and hidden
+    groups unless `include_hidden_groups` is True or they contain `settings`) are left out."""
+    return [g.copy(pages=[p for p in g.pages if not hidden(p)])
+            for g in groups if include_hidden_groups or not g.hidden or "settings" in g.pages]
 
 
 def with_hidden(shown: list[Group], old: list[Group], hidden) -> list[Group]:
-    """`shown` (changed by the user) with the hidden pages of `old` back in their group (or the
-    first one when their group is gone), at about their old place."""
-    nxt = copy_all(shown) or [Group()]
+    """`shown` (changed by the user) with hidden groups and hidden pages of `old` back in their
+    place, so reordering/editing visible items never drops hidden ones."""
+    nxt = copy_all(shown) or []
+    shown_ids = {g.id for g in nxt}
+    for gi, group in enumerate(old):
+        if group.hidden and group.id not in shown_ids:
+            nxt.insert(min(gi, len(nxt)), group.copy(pages=[]))
+            shown_ids.add(group.id)
+    if not nxt:
+        nxt = [Group()]
     for group in old:
         for i, page in enumerate(group.pages):
-            if not hidden(page) or any(page in g.pages for g in nxt):
+            if any(page in g.pages for g in nxt):
+                continue
+            if not hidden(page) and not group.hidden:
                 continue
             home = next((g for g in nxt if g.id == group.id), nxt[0])
             home.pages.insert(min(i, len(home.pages)), page)
     return nxt
+
+
+def set_group_hidden(groups: list[Group], group: int, hidden: bool) -> list[Group]:
+    nxt = copy_all(groups)
+    if not (0 <= group < len(nxt)):
+        return nxt
+    if hidden and "settings" in nxt[group].pages:
+        return nxt
+    nxt[group] = nxt[group].copy(hidden=hidden)
+    return nxt
+
+
+def unhide_all_groups(groups: list[Group]) -> list[Group]:
+    return [g.copy(hidden=False) for g in groups]
+
+
+def clean_hidden_pages(raw, page_keys) -> list[str]:
+    """Sanitize a saved `hidden_pages` list: known keys only, unique, never hiding `settings`."""
+    if not isinstance(raw, list):
+        return []
+    known = set(page_keys)
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item in known and item != "settings" and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def clean_pinned_pages(raw, page_keys) -> list[str]:
+    """Sanitize a saved `sidebar_pinned` list: known keys only, unique."""
+    if not isinstance(raw, list):
+        return []
+    known = set(page_keys)
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item in known and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def toggled_pinned(pinned: list[str], page: str, page_keys) -> list[str]:
+    """Toggle `page` in `pinned` (preserving order; appending if not pinned)."""
+    clean = clean_pinned_pages(pinned, page_keys)
+    if page in clean:
+        return [p for p in clean if p != page]
+    if page not in set(page_keys):
+        return clean
+    return [*clean, page]
+
+
+def preset_hidden_pages(preset: str, page_keys) -> list[str]:
+    """Return `hidden_pages` for a named sidebar preset ('everyday' or 'power')."""
+    if preset == "everyday":
+        return [p for p in page_keys if p not in EVERYDAY_PAGES and p != "settings"]
+    return []
 
 
 def moved_group(groups: list[Group], src: int, dst: int) -> list[Group]:

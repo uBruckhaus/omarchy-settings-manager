@@ -109,6 +109,7 @@ PAGES = (
     ("shortcuts", N_("Shortcuts"), "preferences-desktop-keyboard-shortcuts-symbolic"),
     ("applications", N_("Applications"), "preferences-desktop-apps-symbolic"),
     ("time", N_("Time & Language"), "preferences-desktop-locale-symbolic"),
+    ("storage", N_("Storage & System"), "drive-harddisk-symbolic"),
     ("about", N_("About"), "dialog-information-symbolic"),
     ("settings", N_("Settings"), "preferences-system-symbolic"),
 )
@@ -229,6 +230,10 @@ PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
     "time": (
         N_("Date & time, NTP, time zone, system language, regional formats"),
         ("time", "timezone", "ntp", "clock", "date", "locale", "language", "formats"),
+    ),
+    "storage": (
+        N_("Drives, partitions, free space, LUKS encryption, Btrfs, RAM, hardware and software config"),
+        ("storage", "disk", "partition", "nvme", "ssd", "luks", "btrfs", "fstab", "ram", "memory", "cpu", "gpu"),
     ),
     "about": (
         N_("Hardware, OS, kernel, Omarchy version, compositor, session"),
@@ -367,6 +372,9 @@ def load_settings() -> dict:
             "show_plugins": data.get("show_plugins", True) is not False,
             "sidebar_groups": load_sidebar_groups(data),
             "sidebar_width": sidebar_core.saved_width(data.get("sidebar_width")),
+            "hidden_pages": sidebar_core.clean_hidden_pages(data.get("hidden_pages"), PAGE_KEYS),
+            "sidebar_pinned": sidebar_core.clean_pinned_pages(data.get("sidebar_pinned"), PAGE_KEYS),
+            "welcome_seen": data.get("welcome_seen") is True,
             "shortcut_dialog_size": shortcuts_core.normalize_dialog_size(data.get("shortcut_dialog_size")),
             "window_size": normalize_window_size(data.get("window_size"))}
 
@@ -511,8 +519,12 @@ class SettingsManager(Adw.Application):
 
         # Not homogeneous: the page that is shown sets the width it needs, so one wide page can't make
         # every other page wider than the window (it would be cut off on the right).
-        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.NONE, hexpand=True, vexpand=True,
-                               hhomogeneous=False, vhomogeneous=False)
+        gtk_anim = bool(Gtk.Settings.get_default().get_property("gtk-enable-animations"))
+        self.stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE if gtk_anim else Gtk.StackTransitionType.NONE,
+            transition_duration=160 if gtk_anim else 0,
+            hexpand=True, vexpand=True, hhomogeneous=False, vhomogeneous=False,
+        )
         self.page_title = Gtk.Label(css_classes=["title"])
         header = Adw.HeaderBar()
         header.set_title_widget(self.page_title)
@@ -528,9 +540,13 @@ class SettingsManager(Adw.Application):
         header.pack_end(self.job_label)
         self.toasts = Adw.ToastOverlay()
         self.toasts.set_child(self.stack)
+        self.welcome_bar = self._build_welcome_bar()
+        content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content_box.append(self.welcome_bar)
+        content_box.append(self.toasts)
         view = Adw.ToolbarView()
         view.add_top_bar(header)
-        view.set_content(self.toasts)
+        view.set_content(content_box)
 
         self.updates_pill = None
         self.sidebar_view = SidebarView(self, PAGE_MAP)
@@ -585,9 +601,39 @@ class SettingsManager(Adw.Application):
 
     # --- sidebar -------------------------------------------------------------------------------
 
-    def page_hidden(self, key: str) -> bool:
-        """Maprisma pages show while show_maprisma is on and a Maprisma app is installed;
-        the Plugins page shows while show_plugins is on and another Omarchy plugin is installed."""
+    def _build_welcome_bar(self) -> Gtk.Widget:
+        bar = Gtk.Box(spacing=10, css_classes=["card"], margin_start=12, margin_end=12, margin_top=8, margin_bottom=4)
+        bar.set_visible(not self.settings.get("welcome_seen", False))
+        icon = Gtk.Image(icon_name="preferences-system-symbolic", pixel_size=18, margin_start=10)
+        bar.append(icon)
+        msg = label(
+            _("New here? Drag sidebar groups, right-click any item to hide or pin it, or press Ctrl+K to search."),
+            ("caption",),
+        )
+        msg.set_hexpand(True)
+        msg.set_wrap(True)
+        msg.set_margin_top(6)
+        msg.set_margin_bottom(6)
+        bar.append(msg)
+        everyday_btn = Gtk.Button(label=_("Everyday view"), valign=Gtk.Align.CENTER)
+        everyday_btn.connect("clicked", lambda *_: (
+            self.apply_sidebar_preset("everyday"),
+            self.dismiss_welcome(),
+        ))
+        bar.append(everyday_btn)
+        close_btn = Gtk.Button(icon_name="window-close-symbolic", tooltip_text=_("Dismiss"),
+                               css_classes=["flat"], valign=Gtk.Align.CENTER, margin_end=4)
+        close_btn.connect("clicked", lambda *_: self.dismiss_welcome())
+        bar.append(close_btn)
+        return bar
+
+    def dismiss_welcome(self) -> None:
+        if getattr(self, "welcome_bar", None) is not None:
+            self.welcome_bar.set_visible(False)
+        self.set_setting("welcome_seen", True)
+
+    def system_page_hidden(self, key: str) -> bool:
+        """Install/feature-gated hiding (not user-hideable)."""
         if key in MAPRISMA_PAGES:
             if not self.settings.get("show_maprisma", True):
                 return True
@@ -602,9 +648,91 @@ class SettingsManager(Adw.Application):
             return not self._plugins_found
         return False
 
+    def page_hidden(self, key: str) -> bool:
+        """True if hidden by install gate or by the user (unless show-hidden is on)."""
+        if key in MAPRISMA_PAGES:
+            if not self.settings.get("show_maprisma", True):
+                return True
+            if getattr(self, "_maprisma_found", None) is None:
+                self._maprisma_found = maprisma_installed()
+            if not self._maprisma_found:
+                return True
+        if key in PLUGINS_PAGES:
+            if not self.settings.get("show_plugins", True):
+                return True
+            if getattr(self, "_plugins_found", None) is None:
+                self._plugins_found = other_plugins_installed()
+            if not self._plugins_found:
+                return True
+        if key == "settings" or getattr(self, "_show_hidden_sidebar", False):
+            return False
+        if key in self.settings.get("hidden_pages", []):
+            return True
+        for g in self.settings.get("sidebar_groups", []):
+            if g.hidden and key in g.pages:
+                return True
+        return False
+
+    def user_hidden_count(self) -> int:
+        hidden_p = set(self.settings.get("hidden_pages", []))
+        hidden_g = [g for g in self.settings.get("sidebar_groups", []) if g.hidden]
+        hidden_g_pages = {p for g in hidden_g for p in g.pages}
+        empty_hidden_groups = sum(1 for g in hidden_g if not g.pages)
+        return len((hidden_p | hidden_g_pages) - {"settings"}) + empty_hidden_groups
+
+    def toggle_page_hidden(self, key: str) -> None:
+        if key == "settings" or key not in PAGE_MAP:
+            return
+        cur = list(self.settings.get("hidden_pages", []))
+        if key in cur:
+            cur = [p for p in cur if p != key]
+        else:
+            cur.append(key)
+        self.set_setting("hidden_pages", sidebar_core.clean_hidden_pages(cur, PAGE_KEYS))
+        self.rebuild_sidebar()
+        if self.page_hidden(self.current_page()):
+            self.show_page(self.sidebar_pages()[0] if self.sidebar_pages() else "settings")
+
+    def toggle_group_hidden(self, gid) -> None:
+        groups = self.settings["sidebar_groups"]
+        gi = sidebar_core.index_of(groups, gid)
+        if gi is None:
+            return
+        nxt = sidebar_core.set_group_hidden(groups, gi, not groups[gi].hidden)
+        self.set_groups(nxt)
+        if self.page_hidden(self.current_page()):
+            self.show_page(self.sidebar_pages()[0] if self.sidebar_pages() else "settings")
+
+    def toggle_page_pinned(self, key: str) -> None:
+        nxt = sidebar_core.toggled_pinned(self.settings.get("sidebar_pinned", []), key, PAGE_KEYS)
+        self.set_setting("sidebar_pinned", nxt)
+        self.rebuild_sidebar()
+
+    def apply_sidebar_preset(self, preset: str) -> None:
+        self._show_hidden_sidebar = False
+        hidden = sidebar_core.preset_hidden_pages(preset, PAGE_KEYS)
+        self.set_setting("hidden_pages", hidden)
+        self.set_groups(sidebar_core.unhide_all_groups(self.settings["sidebar_groups"]))
+        if self.page_hidden(self.current_page()):
+            self.show_page(self.sidebar_pages()[0] if self.sidebar_pages() else "settings")
+        self.toast(_("Everyday sidebar applied.") if preset == "everyday" else _("Power User sidebar applied."))
+
+    def restore_hidden_sidebar(self) -> None:
+        self._show_hidden_sidebar = False
+        self.set_setting("hidden_pages", [])
+        self.set_groups(sidebar_core.unhide_all_groups(self.settings["sidebar_groups"]))
+        self.toast(_("All hidden categories and pages restored."))
+
+    def toggle_show_hidden_sidebar(self) -> None:
+        self._show_hidden_sidebar = not getattr(self, "_show_hidden_sidebar", False)
+        self.rebuild_sidebar()
+
     def sidebar_pages(self) -> list[str]:
-        """The pages the sidebar shows, in its order (Ctrl+1…9, quick search)."""
-        return [p for g in self.settings["sidebar_groups"] for p in g.pages if p in PAGE_MAP and not self.page_hidden(p)]
+        """The pages the sidebar shows, pinned first, then in group order (Ctrl+1…9, quick search)."""
+        pinned = [p for p in self.settings.get("sidebar_pinned", []) if p in PAGE_MAP and not self.page_hidden(p)]
+        rest = [p for g in self.settings["sidebar_groups"] for p in g.pages
+                if p in PAGE_MAP and not self.page_hidden(p) and p not in pinned]
+        return [*pinned, *rest]
 
     def rebuild_sidebar(self):
         view = getattr(self, "sidebar_view", None)
@@ -631,8 +759,11 @@ class SettingsManager(Adw.Application):
 
     def reset_sidebar(self) -> None:
         """The default groups by topic and the default width back (the saved ones are removed)."""
+        self._show_hidden_sidebar = False
         self.settings["sidebar_groups"] = sidebar_core.default_groups(PAGE_KEYS)
-        self.remove_settings("sidebar_groups", "sidebar_order", "sidebar_width")
+        self.settings["hidden_pages"] = []
+        self.settings["sidebar_pinned"] = []
+        self.remove_settings("sidebar_groups", "sidebar_order", "sidebar_width", "hidden_pages", "sidebar_pinned")
         self.sidebar_view.apply_width()
         self.sidebar_view.rebuild_later()
 
@@ -699,7 +830,7 @@ class SettingsManager(Adw.Application):
         dialog.set_child(toolbar)
         guard_text_fields(box, self)
 
-        visible_keys = self.sidebar_pages()
+        visible_keys = [p for p in PAGE_KEYS if not self.system_page_hidden(p)]
 
         def _jump(row: Gtk.ListBoxRow | None) -> None:
             key = getattr(row, "page_key", "") if row is not None else ""
@@ -715,7 +846,10 @@ class SettingsManager(Adw.Application):
             scroll.set_visible(bool(hits))
             first_row = None
             for hit in hits:
-                row = Adw.ActionRow(title=hit["title"], subtitle=hit["subtitle"], activatable=True)
+                sub = hit["subtitle"]
+                if self.page_hidden(hit["key"]):
+                    sub = f"{sub} · {_('Hidden')}" if sub else _("Hidden")
+                row = Adw.ActionRow(title=hit["title"], subtitle=sub, activatable=True)
                 row.set_use_markup(False)
                 row.set_subtitle_lines(1)
                 row.add_prefix(Gtk.Image(icon_name=hit["icon"], pixel_size=16))
@@ -845,7 +979,7 @@ class SettingsManager(Adw.Application):
     def show_page(self, key: str):
         if key != "detail" and key not in PAGE_MAP:
             return
-        if self.page_hidden(key):
+        if self.system_page_hidden(key):
             key = "system_apps"
         self.stack.set_visible_child_name(key)
         self.back_button.set_visible(key == "detail")
@@ -1841,6 +1975,18 @@ class SettingsManager(Adw.Application):
                                              self.toast(_("The sidebar is back to its default groups and order."))))
         order.add_suffix(reset)
         sidebar.add(order)
+
+        preset_row = Adw.ActionRow(title=_("Sidebar preset"),
+                                   subtitle=_("Everyday hides advanced pages; Power User shows all 22 pages."))
+        preset_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        everyday_btn = Gtk.Button(label=_("Everyday"))
+        everyday_btn.connect("clicked", lambda *_: self.apply_sidebar_preset("everyday"))
+        power_btn = Gtk.Button(label=_("Power User"))
+        power_btn.connect("clicked", lambda *_: self.apply_sidebar_preset("power"))
+        preset_box.append(everyday_btn)
+        preset_box.append(power_btn)
+        preset_row.add_suffix(preset_box)
+        sidebar.add(preset_row)
         box.append(sidebar)
 
         about = Adw.PreferencesGroup(title=_("About"))

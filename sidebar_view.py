@@ -145,8 +145,10 @@ class SidebarView:
     # --- groups -----------------------------------------------------------------------------
 
     def groups(self) -> list[sc.Group]:
-        """The groups as shown (hidden pages left out)."""
-        return sc.visible(self.app.settings["sidebar_groups"], self.app.page_hidden)
+        """The groups as shown (hidden pages and hidden groups left out unless Show Hidden is on)."""
+        show_all = getattr(self.app, "_show_hidden_sidebar", False)
+        return sc.visible(self.app.settings["sidebar_groups"], self.app.page_hidden,
+                          include_hidden_groups=show_all)
 
     def change(self, shown: list[sc.Group]) -> None:
         self.app.set_groups(sc.with_hidden(shown, self.app.settings["sidebar_groups"], self.app.page_hidden))
@@ -185,11 +187,89 @@ class SidebarView:
         stack = getattr(self.app, "stack", None)
         self.current = self.app.current_page() if stack is not None else ""
         groups = self.groups()
+        pinned = [p for p in self.app.settings.get("sidebar_pinned", [])
+                  if p in self.page_map and not self.app.page_hidden(p)]
+        if pinned:
+            self.box.append(self._pinned_card(pinned))
+        shown_cards = 0
         for gi in range(len(groups)):
+            g = groups[gi]
+            # Hide a group automatically if all its pages were user-hidden (unless Show Hidden is on or it contains settings).
+            if not g.pages and "settings" not in g.pages:
+                full_g = next((fg for fg in self.app.settings["sidebar_groups"] if fg.id == g.id), None)
+                if full_g and any(not self.app.system_page_hidden(p) for p in full_g.pages) and not getattr(self.app, "_show_hidden_sidebar", False):
+                    continue
             self.box.append(self._card(groups, gi))
+            shown_cards += 1
+        if shown_cards == 0 and not pinned:
+            self.box.append(self._all_hidden_card())
         self.box.append(self._new_group_button())
+        hidden_count = self.app.user_hidden_count()
+        if hidden_count > 0 or getattr(self.app, "_show_hidden_sidebar", False):
+            self.box.append(self._hidden_footer(hidden_count))
         self.select(self.current)
         self.apply_width()
+
+    def _pinned_card(self, pinned: list[str]) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sm-group"])
+        hdr = Gtk.Box(spacing=6)
+        hdr.set_margin_top(6)
+        hdr.set_margin_bottom(2)
+        hdr.set_margin_start(8)
+        hdr.set_margin_end(8)
+        hdr.append(Gtk.Image(icon_name="view-pin-symbolic", pixel_size=14, css_classes=["sm-dim"]))
+        title = label(_("Pinned"), ("sm-dim", "caption"))
+        title.set_hexpand(True)
+        hdr.append(title)
+        card.append(hdr)
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["sm-sidebar-list"])
+        box.connect("row-activated", self.app.on_sidebar)
+        for key in pinned:
+            _key, name, icon = self.page_map[key]
+            row = Gtk.ListBoxRow()
+            row.page = key
+            rbox = Gtk.Box(spacing=8)
+            rbox.append(Gtk.Image(icon_name=icon, pixel_size=16))
+            rbox.append(label(_(name)))
+            row.set_child(rbox)
+            click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+            click.connect("pressed", lambda _g, _n, x, y, r=row, k=key: self._menu(
+                r, x, y, [(_("Unpin"), lambda p=k: self.app.toggle_page_pinned(p), True)]
+            ))
+            row.add_controller(click)
+            box.append(row)
+        self.lists.append(box)
+        card.append(box)
+        return card
+
+    def _all_hidden_card(self) -> Gtk.Widget:
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["sm-group"])
+        card.set_margin_top(6)
+        card.set_margin_bottom(6)
+        lbl = label(_("All categories are hidden."), ("sm-dim", "caption"))
+        lbl.set_halign(Gtk.Align.CENTER)
+        lbl.set_margin_top(10)
+        btn = Gtk.Button(label=_("Restore all"), halign=Gtk.Align.CENTER, margin_bottom=10)
+        btn.connect("clicked", lambda *_: self.app.restore_hidden_sidebar())
+        card.append(lbl)
+        card.append(btn)
+        return card
+
+    def _hidden_footer(self, hidden_count: int) -> Gtk.Widget:
+        show_all = getattr(self.app, "_show_hidden_sidebar", False)
+        row = Gtk.Box(spacing=4)
+        row.set_margin_start(4)
+        row.set_margin_end(4)
+        row.set_margin_bottom(4)
+        toggle_lbl = _("Hide hidden") if show_all else _("{0} hidden").format(hidden_count)
+        toggle_btn = Gtk.Button(label=toggle_lbl, css_classes=["flat", "caption"], hexpand=True)
+        toggle_btn.get_child().set_xalign(0)
+        toggle_btn.connect("clicked", lambda *_: self.app.toggle_show_hidden_sidebar())
+        restore_btn = Gtk.Button(label=_("Restore"), css_classes=["flat", "caption"])
+        restore_btn.connect("clicked", lambda *_: self.app.restore_hidden_sidebar())
+        row.append(toggle_btn)
+        row.append(restore_btn)
+        return row
 
     def select(self, key: str) -> None:
         """Mark the open page; a folded group shows the open page, so it is drawn again."""
@@ -422,7 +502,9 @@ class SidebarView:
     def _background_pressed(self, gesture, _n, x, y):
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         self._menu(self.scroll, x, y, [
-            (_("New group…"), lambda: self.new_group(), sc.can_add(self.groups())),
+            (_("New group…"), lambda: self.new_group(), sc.can_add(self.app.settings["sidebar_groups"])),
+            (_("Everyday sidebar"), lambda: self.app.apply_sidebar_preset("everyday"), True),
+            (_("Power User sidebar"), lambda: self.app.apply_sidebar_preset("power"), True),
             (_("Default groups by topic"), self.app.reset_sidebar, True),
         ])
 
@@ -433,15 +515,18 @@ class SidebarView:
             return
         g = groups[gi]
         named = bool(g.shown)
+        full_groups = self.app.settings["sidebar_groups"]
+        can_add_group = sc.can_add(full_groups)
         items = [(_("Rename…") if named else _("Name this group…"), lambda: self.rename(gid), True)]
         if named:
             items.append((_("Unfold") if g.collapsed else _("Fold"), lambda: self.act(gid, sc.toggled), True))
         items += [
+            (_("Show group") if g.hidden else _("Hide group"), lambda: self.app.toggle_group_hidden(gid), "settings" not in g.pages),
             (_("Move up"), lambda: self.act(gid, lambda gs, i: sc.moved_group(gs, i, i - 1) if i > 0 else gs), gi > 0),
             (_("Move down"), lambda: self.act(gid, lambda gs, i: sc.moved_group(gs, i, i + 1)), gi < len(groups) - 1),
-            (_("Delete group"), lambda: self.delete(gid), len(groups) > 1),
+            (_("Delete group"), lambda: self.delete(gid), len(full_groups) > 1),
             None,
-            (_("New group…"), lambda: self.new_group(), sc.can_add(groups)),
+            (_("New group…"), lambda: self.new_group(), can_add_group),
             (_("Default groups by topic"), self.app.reset_sidebar, True),
         ]
         self._menu(parent, x, y, items)
@@ -451,17 +536,24 @@ class SidebarView:
         gi = sc.index_of(groups, gid)
         if gi is None or page not in groups[gi].pages:
             return
-        items = []
+        pinned = page in self.app.settings.get("sidebar_pinned", [])
+        is_hidden = page in self.app.settings.get("hidden_pages", [])
+        items = [
+            (_("Unpin") if pinned else _("Pin to top"), lambda: self.app.toggle_page_pinned(page), True),
+            (_("Show page") if is_hidden else _("Hide page"), lambda: self.app.toggle_page_hidden(page), page != "settings"),
+            None,
+        ]
         for i, other in enumerate(groups):
             if i != gi:
                 items.append((_("Move to “{0}”").format(sc.label(groups, i)),
                               lambda tid=other.id: self.move_page_to(page, tid), True))
         index = groups[gi].pages.index(page)
+        can_add_group = sc.can_add(self.app.settings["sidebar_groups"])
         items += [
             (_("Start a new group below"),
              lambda: self.act(gid, lambda gs, i: sc.split(gs, i, gs[i].pages.index(page)), page=page),
-             index < len(groups[gi].pages) - 1 and sc.can_add(groups)),
-            (_("New group with this page…"), lambda: self.new_group(page), sc.can_add(groups)),
+             index < len(groups[gi].pages) - 1 and can_add_group),
+            (_("New group with this page…"), lambda: self.new_group(page), can_add_group),
             None,
             (_("Default groups by topic"), self.app.reset_sidebar, True),
         ]
@@ -553,18 +645,22 @@ class SidebarView:
                       lambda name: self.act(gid, lambda gs, i: sc.renamed(gs, i, name)))
 
     def delete(self, gid) -> None:
-        groups = self.groups()
-        gi = sc.index_of(groups, gid)
-        if gi is None or len(groups) < 2:
+        full = self.app.settings["sidebar_groups"]
+        full_gi = sc.index_of(full, gid)
+        if full_gi is None or len(full) < 2:
             return
-        if not groups[gi].pages:
-            self.change(sc.deleted(groups, gi))
+        if not full[full_gi].pages:
+            self.app.set_groups(sc.deleted(full, full_gi))
             return
-        body = _("Its pages move to the group below.") if gi == 0 else _("Its pages move to the group above.")
+        body = _("Its pages move to the group below.") if full_gi == 0 else _("Its pages move to the group above.")
+
         def run():
-            if len(self.groups()) > 1:
-                self.act(gid, sc.deleted)
-        self.app.confirm(_("Delete “{0}”?").format(sc.label(groups, gi)), body, _("Delete"), run, destructive=True)
+            cur = self.app.settings["sidebar_groups"]
+            ci = sc.index_of(cur, gid)
+            if ci is not None and len(cur) > 1:
+                self.app.set_groups(sc.deleted(cur, ci))
+
+        self.app.confirm(_("Delete “{0}”?").format(sc.label(full, full_gi)), body, _("Delete"), run, destructive=True)
 
 
 def _group_id(raw: str) -> int | None:

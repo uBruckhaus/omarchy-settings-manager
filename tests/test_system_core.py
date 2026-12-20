@@ -770,5 +770,104 @@ class AboutTest(unittest.TestCase):
         self.assertTrue(by_key["disk"])
 
 
+class StorageOverviewTest(unittest.TestCase):
+    def test_read_storage_overview_parses_luks_btrfs_fstab_and_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mem = root / "meminfo"
+            mem.write_text(
+                "MemTotal:       33554432 kB\n"
+                "MemAvailable:   16777216 kB\n"
+                "SwapTotal:       8388608 kB\n"
+                "SwapFree:        6291456 kB\n"
+            )
+            mounts = root / "mounts"
+            mounts.write_text(
+                "/dev/mapper/root / btrfs rw,relatime,compress=zstd:3,ssd 0 0\n"
+                "/dev/nvme0n1p1 /boot vfat ro,relatime 0 0\n"
+            )
+            fstab = root / "fstab"
+            fstab.write_text(
+                "# comment\n"
+                "UUID=1234 / btrfs defaults 0 1\n"
+                "UUID=5678 /boot vfat defaults 0 2\n"
+            )
+            lsblk_out = json.dumps({
+                "blockdevices": [
+                    {
+                        "name": "nvme0n1",
+                        "size": 1000000000000,
+                        "type": "disk",
+                        "tran": "nvme",
+                        "rm": False,
+                        "model": "Samsung 990 PRO",
+                        "children": [
+                            {
+                                "name": "nvme0n1p1",
+                                "size": 1073741824,
+                                "fstype": "vfat",
+                                "fsused": 107374182,
+                                "fsavail": 966367642,
+                                "fsuse%": "10%",
+                                "mountpoint": "/boot",
+                                "label": "EFI",
+                                "type": "part",
+                                "ro": False,
+                            },
+                            {
+                                "name": "nvme0n1p2",
+                                "size": 998000000000,
+                                "fstype": "crypto_LUKS",
+                                "type": "part",
+                                "children": [
+                                    {
+                                        "name": "root",
+                                        "size": 997000000000,
+                                        "fstype": "btrfs",
+                                        "fsused": 400000000000,
+                                        "fsavail": 597000000000,
+                                        "fsuse%": "40%",
+                                        "mountpoint": "/",
+                                        "label": "Omarchy",
+                                        "type": "crypt",
+                                    }
+                                ],
+                            },
+                        ],
+                    },
+                    {"name": "zram0", "size": 8589934592, "type": "disk", "fstype": "swap"},
+                ]
+            })
+
+            def fake_run(argv, **_kw):
+                if argv and argv[0] == "lsblk":
+                    return core.Result(0, lsblk_out)
+                if argv == ["pacman", "-Qq"]:
+                    return core.Result(0, "linux\nhyprland\n")
+                return core.Result(1, "")
+
+            with mock.patch.object(sc, "PROC_MEMINFO", mem), \
+                    mock.patch.object(sc, "PROC_MOUNTS", mounts), \
+                    mock.patch.object(sc, "ETC_FSTAB", fstab), \
+                    mock.patch.object(core, "run", side_effect=fake_run):
+                data = sc.read_storage_overview()
+
+        self.assertEqual(data["hardware"]["memory"]["use_pct"], 50)
+        self.assertEqual(data["hardware"]["memory"]["swap_pct"], 25)
+        self.assertEqual(data["software"]["packages"], "2")
+        self.assertEqual(len(data["drives"]), 1)
+        drv = data["drives"][0]
+        self.assertEqual(drv["model"], "Samsung 990 PRO")
+        self.assertEqual(len(drv["partitions"]), 2)
+        efi, rootp = drv["partitions"]
+        self.assertTrue(efi["readonly"])
+        self.assertTrue(efi["fstab"])
+        self.assertTrue(rootp["encrypted"])
+        self.assertEqual(rootp["compress"], "zstd")
+        self.assertTrue(rootp["fstab"])
+        self.assertEqual(rootp["mountpoint"], "/")
+        self.assertEqual(rootp["use_pct"], 40)
+
+
 if __name__ == "__main__":
     unittest.main()

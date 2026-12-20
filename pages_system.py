@@ -14,7 +14,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 import hypr_core  # noqa: E402
 import system_core  # noqa: E402
@@ -114,7 +114,7 @@ def _describe_idle_seconds(seconds: int) -> str:
 class SystemPages:
     """Builds and manages the Displays, Sound, Bluetooth, Power, and About pages."""
 
-    PAGE_KEYS = ("displays", "sound", "bluetooth", "power", "about")
+    PAGE_KEYS = ("displays", "sound", "bluetooth", "power", "storage", "about")
 
     def __init__(self, app):
         self.app = app
@@ -137,12 +137,14 @@ class SystemPages:
 
         # About state
         self._about_rows: list[tuple[str, str]] = []
+        self._display_applying: bool = False
 
     def build_all(self, stack: Gtk.Stack) -> None:
         self._build_displays_page(stack)
         self._build_sound_page(stack)
         self._build_bluetooth_page(stack)
         self._build_power_page(stack)
+        self._build_storage_page(stack)
         self._build_about_page(stack)
 
     def refresh(self, page_key: str) -> None:
@@ -158,6 +160,8 @@ class SystemPages:
             self._load_bluetooth(gen)
         elif page_key == "power":
             self._load_power(gen)
+        elif page_key == "storage":
+            self._load_storage(gen)
         elif page_key == "about":
             self._load_about(gen)
 
@@ -261,10 +265,185 @@ class SystemPages:
                 box.append(_note_group("", _("No displays found.")))
                 return
             all_names = [m["name"] for m in monitors if isinstance(m, dict) and m.get("name")]
+            box.append(self._build_displays_canvas(monitors))
             for mon in monitors:
                 box.append(self._build_monitor_group(mon, all_names))
 
         run_async(self.app, hypr_core.list_monitors, _done)
+
+    def _build_displays_canvas(self, monitors: list[dict]) -> Adw.PreferencesGroup:
+        """Interactive arrangement canvas: shows monitor geometry and lets users drag to place Left/Right/Above/Below."""
+        group = Adw.PreferencesGroup(
+            title=_("Display arrangement"),
+            description=_("Drag a display to place it Left, Right, Above, or Below the others."),
+        )
+        area = Gtk.DrawingArea(height_request=180, hexpand=True)
+        area.set_margin_start(12)
+        area.set_margin_end(12)
+        area.set_margin_top(8)
+        area.set_margin_bottom(8)
+
+        # Compute logical rectangles for each monitor
+        def _logical_rect(mon: dict) -> tuple[float, float, float, float]:
+            w = float(mon.get("width") or 1920)
+            h = float(mon.get("height") or 1080)
+            scale = float(mon.get("scale") or 1.0)
+            if scale <= 0:
+                scale = 1.0
+            lw, lh = w / scale, h / scale
+            if int(mon.get("transform") or 0) in (1, 3):
+                lw, lh = lh, lw
+            return float(mon.get("x") or 0), float(mon.get("y") or 0), max(320.0, lw), max(200.0, lh)
+
+        state = {
+            "base_rects": {},  # name -> (sx, sy, sw, sh) without drag delta
+            "rects": {},       # name -> (sx, sy, sw, sh) rendered
+            "drag_name": None,
+            "dx": 0.0,
+            "dy": 0.0,
+            "selected": str(monitors[0].get("name") or "") if monitors else "",
+        }
+
+        def draw(_area, cr, width, height):
+            if width <= 20 or height <= 20:
+                return
+            # Subtle background
+            cr.set_source_rgba(0.5, 0.5, 0.55, 0.10)
+            cr.rectangle(0, 0, width, height)
+            cr.fill()
+
+            logical = {str(m.get("name") or ""): _logical_rect(m) for m in monitors if m.get("name")}
+            if not logical:
+                return
+            min_x = min(r[0] for r in logical.values())
+            min_y = min(r[1] for r in logical.values())
+            max_x = max(r[0] + r[2] for r in logical.values())
+            max_y = max(r[1] + r[3] for r in logical.values())
+            span_w = max(max_x - min_x, 1.0)
+            span_h = max(max_y - min_y, 1.0)
+            pad = 20.0
+            scale_f = min((width - 2 * pad) / span_w, (height - 2 * pad) / span_h)
+            ox = (width - span_w * scale_f) / 2.0 - min_x * scale_f
+            oy = (height - span_h * scale_f) / 2.0 - min_y * scale_f
+
+            state["base_rects"] = {}
+            state["rects"] = {}
+            for m in monitors:
+                name = str(m.get("name") or "")
+                if not name or name not in logical:
+                    continue
+                lx, ly, lw, lh = logical[name]
+                sx = ox + lx * scale_f
+                sy = oy + ly * scale_f
+                sw = max(36.0, lw * scale_f)
+                sh = max(24.0, lh * scale_f)
+                state["base_rects"][name] = (sx, sy, sw, sh)
+                if state["drag_name"] == name:
+                    sx += state["dx"]
+                    sy += state["dy"]
+                state["rects"][name] = (sx, sy, sw, sh)
+
+                enabled = bool(m.get("enabled", True))
+                selected = (state["selected"] == name)
+                if not enabled:
+                    cr.set_source_rgba(0.5, 0.5, 0.55, 0.18)
+                elif selected:
+                    cr.set_source_rgba(0.24, 0.58, 0.92, 0.34)
+                else:
+                    cr.set_source_rgba(0.24, 0.58, 0.92, 0.18)
+                cr.rectangle(sx, sy, sw, sh)
+                cr.fill()
+
+                cr.set_line_width(2.0 if selected else 1.2)
+                if selected:
+                    cr.set_source_rgba(0.24, 0.58, 0.92, 0.95)
+                else:
+                    cr.set_source_rgba(0.6, 0.65, 0.72, 0.55)
+                cr.rectangle(sx + 0.5, sy + 0.5, sw - 1.0, sh - 1.0)
+                cr.stroke()
+
+                # Label
+                cr.set_source_rgba(0.92, 0.94, 0.97, 0.95 if enabled else 0.5)
+                cr.select_font_face("Sans", 0, 1)
+                cr.set_font_size(11.5)
+                ext = cr.text_extents(name)
+                cr.move_to(sx + max(4.0, (sw - ext.width) / 2.0), sy + sh / 2.0 + 2.0)
+                cr.show_text(name)
+
+        area.set_draw_func(draw)
+
+        drag = Gtk.GestureDrag(button=Gdk.BUTTON_PRIMARY)
+
+        def _begin(_g, x, y):
+            if self._display_applying:
+                return
+            for name, (sx, sy, sw, sh) in state["base_rects"].items():
+                if sx <= x <= sx + sw and sy <= y <= sy + sh:
+                    state["drag_name"] = name
+                    state["selected"] = name
+                    state["dx"] = 0.0
+                    state["dy"] = 0.0
+                    area.queue_draw()
+                    return
+
+        def _update(_g, dx, dy):
+            if state["drag_name"]:
+                state["dx"] = dx
+                state["dy"] = dy
+                area.queue_draw()
+
+        def _end(_g, dx, dy):
+            name = state["drag_name"]
+            state["drag_name"] = None
+            state["dx"] = 0.0
+            state["dy"] = 0.0
+            if not name or self._display_applying:
+                area.queue_draw()
+                return
+            if (abs(dx) < 12 and abs(dy) < 12) or len(state["base_rects"]) < 2:
+                area.queue_draw()
+                return
+            # Compute relative placement from original base_rects + final delta (applied once)
+            sx, sy, sw, sh = state["base_rects"].get(name, (0, 0, 0, 0))
+            cx = sx + sw / 2.0 + dx
+            cy = sy + sh / 2.0 + dy
+            others = [r for k, r in state["base_rects"].items() if k != name]
+            if not others:
+                area.queue_draw()
+                return
+            ox = sum(r[0] + r[2] / 2.0 for r in others) / len(others)
+            oy = sum(r[1] + r[3] / 2.0 for r in others) / len(others)
+            vx, vy = cx - ox, cy - oy
+            if abs(vx) >= abs(vy):
+                pos = "auto-right" if vx >= 0 else "auto-left"
+            else:
+                pos = "auto-down" if vy >= 0 else "auto-up"
+            area.queue_draw()
+            self._display_applying = True
+
+            def _worker():
+                ok, msg, revert = hypr_core.apply_monitor_position_revertible(name, pos)
+                return {"ok": ok, "msg": msg, "revert": revert}
+
+            def _done(res):
+                if not isinstance(res, dict) or not res.get("ok"):
+                    self._display_applying = False
+                    err = res.get("msg") if isinstance(res, dict) else ""
+                    self.app.toast(err or _("Could not apply display settings."))
+                    return
+                self._confirm_display_settings(res["revert"])
+
+            run_async(self.app, _worker, _done, busy_text=_("Applying display settings…"))
+
+        drag.connect("drag-begin", _begin)
+        drag.connect("drag-update", _update)
+        drag.connect("drag-end", _end)
+        area.add_controller(drag)
+
+        row = Gtk.ListBoxRow(activatable=False, selectable=False)
+        row.set_child(area)
+        group.add(row)
+        return group
 
     def _build_monitor_group(self, mon: dict, all_names: list[str]) -> Adw.PreferencesGroup:
         output = str(mon.get("name") or "")
@@ -380,6 +559,8 @@ class SystemPages:
         group.add(apply_row)
 
         def _on_apply(*_args) -> None:
+            if self._display_applying:
+                return
             is_enabled = bool(enabled_row.get_active())
             cfg: dict = {"enabled": is_enabled}
             if is_enabled:
@@ -404,6 +585,7 @@ class SystemPages:
                 cfg["hdr"] = bool(hdr_row.get_active())
 
             apply_btn.set_sensitive(False)
+            self._display_applying = True
 
             def _worker():
                 # The revert data (this output's entry before the change) is captured inside the
@@ -414,6 +596,7 @@ class SystemPages:
             def _done(res):
                 apply_btn.set_sensitive(True)
                 if not isinstance(res, dict) or not res.get("ok"):
+                    self._display_applying = False
                     err = res.get("msg") or res.get("error") if isinstance(res, dict) else ""
                     self.app.toast(err or _("Could not apply display settings."))
                     return
@@ -449,6 +632,7 @@ class SystemPages:
 
         def _do_revert() -> None:
             def _done(res):
+                self._display_applying = False
                 ok, msg = _unpack_result(res)
                 if ok:
                     self.app.toast(_("Display settings reverted."))
@@ -469,6 +653,7 @@ class SystemPages:
             resolved[0] = True
             _stop_timer()
             if response == "keep":
+                self._display_applying = False
                 self.app.toast(_("Display settings kept."))
                 self.refresh("displays")
             else:
@@ -1272,6 +1457,7 @@ class SystemPages:
             screensaver_s = int(round(screensaver_row.get_value()))
             lock_s = int(round(lock_row.get_value()))
             apply_btn.set_sensitive(False)
+            self._display_applying = True
 
             def _after(res):
                 apply_btn.set_sensitive(True)
@@ -1381,3 +1567,214 @@ class SystemPages:
             box.append(group)
 
         run_async(self.app, system_core.read_about, _done)
+
+    # ------------------------------------------------------------------ Storage & System overview
+
+    @staticmethod
+    def _fmt_bytes(num: int) -> str:
+        val = float(max(0, num))
+        for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+            if val < 1024.0 or unit == "TiB":
+                return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+            val /= 1024.0
+        return f"{val:.1f} TiB"
+
+    def _build_storage_page(self, stack: Gtk.Stack) -> None:
+        header = make_header_row(
+            _("Hardware and software overview with graphical drive partitions, configuration, and free space."),
+            lambda: self.refresh("storage"),
+        )
+        self._add_page(stack, "storage", header)
+
+    def _partition_bar(self, drive_size: int, partitions: list[dict]) -> Gtk.DrawingArea:
+        area = Gtk.DrawingArea(height_request=26, hexpand=True)
+        area.set_margin_start(12)
+        area.set_margin_end(12)
+        area.set_margin_top(6)
+        area.set_margin_bottom(6)
+
+        def draw(_area, cr, width, height):
+            if width <= 4 or height <= 4:
+                return
+            total = max(drive_size, sum(int(p.get("size_bytes") or 0) for p in partitions), 1)
+            r = 6.0
+            # Background track
+            cr.new_sub_path()
+            cr.arc(width - r, r, r, -1.5708, 0)
+            cr.arc(width - r, height - r, r, 0, 1.5708)
+            cr.arc(r, height - r, r, 1.5708, 3.1416)
+            cr.arc(r, r, r, 3.1416, 4.7124)
+            cr.close_path()
+            cr.set_source_rgba(0.5, 0.5, 0.55, 0.16)
+            cr.fill_preserve()
+            cr.clip()
+
+            x = 0.0
+            for idx, part in enumerate(partitions):
+                sz = int(part.get("size_bytes") or 0)
+                if sz <= 0:
+                    continue
+                seg_w = max(6.0, (sz / total) * width)
+                if x + seg_w > width:
+                    seg_w = max(0.0, width - x)
+                pct = part.get("use_pct")
+                if isinstance(pct, int) and pct >= 90:
+                    base = (0.88, 0.25, 0.25)
+                elif isinstance(pct, int) and pct >= 80:
+                    base = (0.90, 0.62, 0.18)
+                else:
+                    palette = (
+                        (0.24, 0.58, 0.92),
+                        (0.22, 0.70, 0.58),
+                        (0.56, 0.45, 0.88),
+                        (0.35, 0.65, 0.82),
+                    )
+                    base = palette[idx % len(palette)]
+                # Free portion of segment
+                cr.set_source_rgba(base[0], base[1], base[2], 0.28)
+                cr.rectangle(x, 0, max(0.0, seg_w - 1.5), height)
+                cr.fill()
+                # Used portion of segment
+                if isinstance(pct, int) and pct > 0:
+                    used_w = max(2.0, (seg_w - 1.5) * (pct / 100.0))
+                    cr.set_source_rgba(base[0], base[1], base[2], 0.88)
+                    cr.rectangle(x, 0, used_w, height)
+                    cr.fill()
+                x += seg_w
+
+        area.set_draw_func(draw)
+        return area
+
+    def _load_storage(self, gen: int) -> None:
+        box = self._content["storage"]
+        clear(box)
+        box.append(_loading_group(_("Scanning hardware, software, and partitions…")))
+
+        def _done(data):
+            if gen != self._gen["storage"]:
+                return
+            clear(box)
+            if not isinstance(data, dict):
+                box.append(_note_group(_("Storage & System"), _("No storage information available.")))
+                return
+
+            hw = data.get("hardware") if isinstance(data.get("hardware"), dict) else {}
+            sw = data.get("software") if isinstance(data.get("software"), dict) else {}
+            drives = data.get("drives") if isinstance(data.get("drives"), list) else []
+
+            # 1. Hardware & Memory
+            hw_group = Adw.PreferencesGroup(title=_("Hardware & Memory"))
+            for title, val in (
+                (_("Hardware model"), hw.get("model")),
+                (_("Processor"), hw.get("cpu")),
+                (_("Graphics"), hw.get("graphics")),
+            ):
+                if val:
+                    hw_group.add(Adw.ActionRow(title=escape(title), subtitle=escape(str(val))))
+
+            mem = hw.get("memory") if isinstance(hw.get("memory"), dict) else {}
+            if mem.get("total_bytes"):
+                used_s = self._fmt_bytes(int(mem.get("used_bytes") or 0))
+                total_s = self._fmt_bytes(int(mem["total_bytes"]))
+                pct = int(mem.get("use_pct") or 0)
+                row = Adw.ActionRow(title=_("Memory (RAM)"), subtitle=f"{used_s} / {total_s} ({pct}%)")
+                bar = Gtk.ProgressBar(fraction=max(0.0, min(1.0, pct / 100.0)), valign=Gtk.Align.CENTER, width_request=140)
+                row.add_suffix(bar)
+                hw_group.add(row)
+            if mem.get("swap_total_bytes"):
+                s_used = self._fmt_bytes(int(mem.get("swap_used_bytes") or 0))
+                s_total = self._fmt_bytes(int(mem["swap_total_bytes"]))
+                s_pct = int(mem.get("swap_pct") or 0)
+                srow = Adw.ActionRow(title=_("Swap"), subtitle=f"{s_used} / {s_total} ({s_pct}%)")
+                sbar = Gtk.ProgressBar(fraction=max(0.0, min(1.0, s_pct / 100.0)), valign=Gtk.Align.CENTER, width_request=140)
+                srow.add_suffix(sbar)
+                hw_group.add(srow)
+            box.append(hw_group)
+
+            # 2. Software Configuration
+            sw_group = Adw.PreferencesGroup(title=_("Software Configuration"))
+            sw_items = [
+                (_("Operating system"), sw.get("os")),
+                (_("Omarchy"), sw.get("omarchy")),
+                (_("Hyprland"), sw.get("hyprland")),
+                (_("Kernel"), f"{sw.get('kernel', '')} ({sw.get('arch', '')})".strip(" ()")),
+                (_("Desktop & Session"), " · ".join(x for x in (sw.get("desktop"), sw.get("session")) if x)),
+                (_("Installed packages"), sw.get("packages")),
+                (_("Audio stack"), sw.get("audio")),
+                (_("Network stack"), sw.get("network")),
+            ]
+            for title, val in sw_items:
+                if val:
+                    sw_group.add(Adw.ActionRow(title=escape(title), subtitle=escape(str(val))))
+            box.append(sw_group)
+
+            # 3. Drives & Partitions
+            if not drives:
+                box.append(_note_group(_("Drives & Partitions"), _("No physical drives reported.")))
+                return
+
+            for drv in drives:
+                d_name = str(drv.get("name") or "disk")
+                d_model = str(drv.get("model") or d_name)
+                d_size = self._fmt_bytes(int(drv.get("size_bytes") or 0))
+                d_tran = str(drv.get("transport") or "").upper()
+                header_title = f"{d_model} (/dev/{d_name})" if d_model != d_name else f"/dev/{d_name}"
+                desc = f"{d_size}" + (f" · {d_tran}" if d_tran else "") + (f" · {_('Removable')}" if drv.get("removable") else "")
+                d_group = Adw.PreferencesGroup(title=escape(header_title), description=escape(desc))
+                segments = drv.get("segments") if isinstance(drv.get("segments"), list) else []
+                parts = drv.get("partitions") if isinstance(drv.get("partitions"), list) else []
+                bar_items = segments or parts
+                if bar_items:
+                    bar_row = Gtk.ListBoxRow(activatable=False, selectable=False)
+                    bar_row.set_child(self._partition_bar(int(drv.get("size_bytes") or 0), bar_items))
+                    d_group.add(bar_row)
+                for part in parts:
+                    pname = str(part.get("name") or "")
+                    mp = str(part.get("mountpoint") or "")
+                    lbl = str(part.get("label") or "")
+                    fstype = str(part.get("fstype") or "unknown")
+                    sz_s = self._fmt_bytes(int(part.get("size_bytes") or 0))
+                    pct = part.get("use_pct")
+                    flags = [fstype]
+                    if part.get("encrypted"):
+                        flags.append("LUKS")
+                    if part.get("compress"):
+                        flags.append(str(part["compress"]))
+                    elif part.get("compressed"):
+                        flags.append(_("Compressed"))
+                    if part.get("fstab"):
+                        flags.append("fstab")
+                    if part.get("readonly"):
+                        flags.append("RO")
+
+                    title_str = mp or _("Unmounted")
+                    if lbl:
+                        title_str = f"{title_str} ({lbl})"
+                    if isinstance(pct, int):
+                        used_s = self._fmt_bytes(int(part.get("used_bytes") or 0))
+                        avail_s = self._fmt_bytes(int(part.get("avail_bytes") or 0))
+                        sub_str = f"/dev/{pname} · {used_s} / {sz_s} ({pct}%, {avail_s} {_('free')}) · {' · '.join(flags)}"
+                    else:
+                        sub_str = f"/dev/{pname} · {sz_s} · {' · '.join(flags)}"
+
+                    prow = Adw.ActionRow(title=escape(title_str), subtitle=escape(sub_str))
+                    if isinstance(pct, int):
+                        pbar = Gtk.ProgressBar(
+                            fraction=max(0.0, min(1.0, pct / 100.0)),
+                            valign=Gtk.Align.CENTER,
+                            width_request=96,
+                        )
+                        prow.add_suffix(pbar)
+                    if mp and mp.startswith("/"):
+                        open_btn = Gtk.Button(
+                            icon_name="folder-open-symbolic",
+                            tooltip_text=_("Open folder"),
+                            valign=Gtk.Align.CENTER,
+                            css_classes=["flat"],
+                        )
+                        open_btn.connect("clicked", lambda _b, path=mp: self.app.open_folder(path))
+                        prow.add_suffix(open_btn)
+                    d_group.add(prow)
+                box.append(d_group)
+
+        run_async(self.app, system_core.read_storage_overview, _done)

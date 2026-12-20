@@ -1289,3 +1289,233 @@ def read_about() -> dict:
     ]
     rows = [{"key": key, "label": label, "value": value} for key, label, value in candidates if value]
     return {"rows": rows}
+
+
+PROC_MOUNTS = Path("/proc/mounts")
+ETC_FSTAB = Path("/etc/fstab")
+
+
+def _parse_int(raw) -> int:
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, (int, float)):
+        return max(0, int(raw))
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    return 0
+
+
+def _parse_pct(raw) -> int | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return max(0, min(100, int(round(raw))))
+    if isinstance(raw, str):
+        s = raw.strip().rstrip("%")
+        if s.isdigit():
+            return max(0, min(100, int(s)))
+    return None
+
+
+def _parse_meminfo(text: str) -> dict:
+    vals: dict[str, int] = {}
+    for line in text.splitlines():
+        m = re.match(r"^(\w+):\s+(\d+)\s+kB", line)
+        if m:
+            vals[m.group(1)] = int(m.group(2)) * 1024
+    total = vals.get("MemTotal", 0)
+    avail = vals.get("MemAvailable", vals.get("MemFree", 0))
+    used = max(0, total - avail) if total else 0
+    swap_total = vals.get("SwapTotal", 0)
+    swap_free = vals.get("SwapFree", 0)
+    swap_used = max(0, swap_total - swap_free) if swap_total else 0
+    return {
+        "total_bytes": total,
+        "used_bytes": used,
+        "avail_bytes": avail,
+        "use_pct": int(round(used * 100 / total)) if total else 0,
+        "swap_total_bytes": swap_total,
+        "swap_used_bytes": swap_used,
+        "swap_pct": int(round(swap_used * 100 / swap_total)) if swap_total else 0,
+    }
+
+
+def _parse_mounts_options(text: str) -> dict[str, dict]:
+    """Map mountpoint -> {'fstype': str, 'compress': str, 'readonly': bool}."""
+    out: dict[str, dict] = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        mp = parts[1].replace("\\040", " ")
+        fstype = parts[2]
+        opts = parts[3].split(",")
+        compress = ""
+        for o in opts:
+            if o.startswith("compress=") or o.startswith("compress-force="):
+                compress = o.split("=", 1)[1].split(":", 1)[0]
+                break
+        out[mp] = {
+            "fstype": fstype,
+            "compress": compress,
+            "readonly": "ro" in opts,
+        }
+    return out
+
+
+def _parse_fstab_mounts(text: str) -> set[str]:
+    mounts: set[str] = set()
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split()
+        if len(parts) >= 2:
+            mounts.add(parts[1].replace("\\040", " "))
+    return mounts
+
+
+def _collect_leaf_nodes(node: dict, encrypted: bool = False) -> list[tuple[dict, bool]]:
+    enc = encrypted or (node.get("fstype") == "crypto_LUKS") or (node.get("type") == "crypt")
+    children = [c for c in (node.get("children") or ()) if isinstance(c, dict)]
+    if not children:
+        return [(node, enc)]
+    out: list[tuple[dict, bool]] = []
+    for child in children:
+        out.extend(_collect_leaf_nodes(child, enc))
+    return out
+
+
+def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_mounts: set[str]) -> tuple[dict, list[dict]]:
+    """Return (physical_bar_segment, list_of_leaf_volumes) preserving branched stacks (e.g. LUKS+LVM)."""
+    leaves = _collect_leaf_nodes(node)
+    phys_size = _parse_int(node.get("size"))
+    part_name = _clean_text(str(node.get("name") or ""), 40)
+    volumes: list[dict] = []
+    max_pct: int | None = None
+    total_used = 0
+    total_fs = 0
+
+    for leaf, enc in leaves:
+        leaf_size = _parse_int(leaf.get("size")) or phys_size
+        used_b = _parse_int(leaf.get("fsused"))
+        avail_b = _parse_int(leaf.get("fsavail"))
+        pct = _parse_pct(leaf.get("fsuse%"))
+        if pct is None and used_b > 0 and (used_b + avail_b) > 0:
+            pct = int(round(used_b * 100 / (used_b + avail_b)))
+        # Keep exact mountpoint for /proc/mounts & fstab lookup and Open folder!
+        mp_raw = str(leaf.get("mountpoint") or "")
+        fstype = _clean_text(str(leaf.get("fstype") or node.get("fstype") or ""), 40)
+        label = _clean_text(str(leaf.get("label") or node.get("label") or ""), 80)
+        minfo = mounts_info.get(mp_raw, {})
+        vol_name = _clean_text(str(leaf.get("name") or part_name), 40)
+        if pct is not None:
+            max_pct = pct if max_pct is None else max(max_pct, pct)
+        total_used += used_b
+        total_fs += (used_b + avail_b) if (used_b + avail_b) > 0 else leaf_size
+        volumes.append({
+            "name": vol_name,
+            "part_name": part_name,
+            "label": label,
+            "fstype": fstype,
+            "size_bytes": leaf_size,
+            "used_bytes": used_b,
+            "avail_bytes": avail_b,
+            "use_pct": pct,
+            "mountpoint": mp_raw,
+            "encrypted": enc,
+            "compress": str(minfo.get("compress") or ""),
+            "readonly": bool(node.get("ro")) or bool(leaf.get("ro")) or bool(minfo.get("readonly")),
+            "fstab": bool(mp_raw and mp_raw in fstab_mounts),
+        })
+
+    seg_pct = max_pct
+    if len(volumes) > 1 and total_fs > 0:
+        seg_pct = int(round(total_used * 100 / total_fs))
+    bar_seg = {"name": part_name, "size_bytes": phys_size, "use_pct": seg_pct}
+    return bar_seg, volumes
+
+
+def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mounts: set[str]) -> list[dict]:
+    try:
+        data = json.loads(raw_json)
+    except (ValueError, RecursionError):
+        return []
+    devs = data.get("blockdevices") if isinstance(data, dict) else None
+    if not isinstance(devs, list):
+        return []
+    drives: list[dict] = []
+    for dev in devs:
+        if not isinstance(dev, dict):
+            continue
+        dtype = str(dev.get("type") or "")
+        name = _clean_text(str(dev.get("name") or ""), 40)
+        if dtype != "disk" or name.startswith(("zram", "loop", "ram")):
+            continue
+        children = dev.get("children") if isinstance(dev.get("children"), list) else []
+        segments: list[dict] = []
+        volumes: list[dict] = []
+        for c in children:
+            if isinstance(c, dict):
+                seg, vols = _resolve_partition_volumes(c, mounts_info, fstab_mounts)
+                segments.append(seg)
+                volumes.extend(vols)
+        if not children and dev.get("fstype"):
+            seg, vols = _resolve_partition_volumes(dev, mounts_info, fstab_mounts)
+            segments.append(seg)
+            volumes.extend(vols)
+        drives.append({
+            "name": name,
+            "model": _clean_text(str(dev.get("model") or ""), 80),
+            "transport": _clean_text(str(dev.get("tran") or ""), 20),
+            "removable": bool(dev.get("rm")),
+            "size_bytes": _parse_int(dev.get("size")),
+            "segments": segments,
+            "partitions": volumes,
+        })
+    return drives
+
+
+def read_storage_overview() -> dict:
+    """Collect hardware/software config summary and graphical partition/usage data."""
+    mem_text = _read_text_file(PROC_MEMINFO, max_bytes=64 * 1024) or ""
+    mounts_text = _read_text_file(PROC_MOUNTS, max_bytes=128 * 1024) or ""
+    fstab_text = _read_text_file(ETC_FSTAB, max_bytes=64 * 1024) or ""
+    mounts_info = _parse_mounts_options(mounts_text)
+    fstab_mounts = _parse_fstab_mounts(fstab_text)
+
+    res = core.run(
+        ["lsblk", "-J", "-b", "-o",
+         "NAME,KNAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINT,LABEL,TYPE,RO,RM,TRAN,MODEL"],
+        timeout=8,
+    )
+    drives = _parse_lsblk_drives(res.out, mounts_info, fstab_mounts) if res.ok else []
+
+    uname = os.uname()
+    pkg_count = ""
+    pac = core.run(["pacman", "-Qq"], timeout=6)
+    if pac.ok:
+        pkg_count = str(len([l for l in pac.out.splitlines() if l.strip()]))
+
+    audio_srv = "PipeWire" if shutil.which("pw-cli") else ("PulseAudio" if shutil.which("pactl") else "")
+    net_srv = "NetworkManager" if shutil.which("nmcli") else ("iwd" if shutil.which("iwctl") else "")
+
+    return {
+        "hardware": {
+            "model": _hardware_model(),
+            "cpu": _read_cpu(),
+            "graphics": _read_gpus(),
+            "memory": _parse_meminfo(mem_text),
+        },
+        "software": {
+            "os": _read_os_pretty(),
+            "omarchy": _read_omarchy_version(),
+            "hyprland": _read_hyprland_version(),
+            "kernel": _clean_text(uname.release, 120),
+            "arch": _clean_text(uname.machine, 64),
+            "desktop": _clean_text(os.environ.get("XDG_CURRENT_DESKTOP", ""), 80),
+            "session": _clean_text(os.environ.get("XDG_SESSION_TYPE", ""), 40),
+            "packages": pkg_count,
+            "audio": audio_srv,
+            "network": net_srv,
+        },
+        "drives": drives,
+    }

@@ -1180,6 +1180,32 @@ def apply_monitor_revertible(output: str, cfg: dict) -> tuple[bool, str, dict]:
     return ok, msg, (revert if ok else {})
 
 
+def apply_monitor_position_revertible(output: str, position: str) -> tuple[bool, str, dict]:
+    """Update only `position` (and ensure enabled=True) while preserving any existing saved
+    mode, scale, transform, VRR, mirror, or HDR settings under the same lock."""
+    if not valid_output(output):
+        return False, "Invalid output name", {}
+    if not valid_position(position):
+        return False, "Invalid position", {}
+    revert: dict = {"output": output}
+
+    def change(state: dict) -> str | None:
+        before = state["monitors"].get(output)
+        revert["before"] = copy.deepcopy(before) if isinstance(before, dict) else None
+        merged = copy.deepcopy(before) if isinstance(before, dict) else {}
+        merged["enabled"] = True
+        merged["position"] = position
+        validated, err = _validate_monitor_cfg(output, merged)
+        if validated is None:
+            return err
+        revert["applied"] = copy.deepcopy(validated)
+        state["monitors"][output] = validated
+        return None
+
+    ok, msg = update_managed_state(change)
+    return ok, msg, (revert if ok else {})
+
+
 def revert_monitor(revert: object) -> tuple[bool, str]:
     """Undo one apply_monitor_revertible: put back only that output's earlier entry, and only while
     the entry still is the one that apply wrote (a later save of the same display is kept). Every
