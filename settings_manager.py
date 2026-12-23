@@ -802,8 +802,9 @@ class SettingsManager(Adw.Application):
         self.theme_pages = ThemePages(self)
         self.presets_pages = PresetsPages(self)
         self.shortcuts_pages = ShortcutsPages(self)
+        self.apps_pages = AppsPages(self)
         self.page_groups = [self.home_pages, self.system_pages, self.desktop_pages, self.theme_pages,
-                            self.presets_pages, self.shortcuts_pages, AppsPages(self), ServicesPages(self),
+                            self.presets_pages, self.shortcuts_pages, self.apps_pages, ServicesPages(self),
                             TunePages(self)]
         for group in self.page_groups:
             group.build_all(self.stack)
@@ -1021,6 +1022,10 @@ class SettingsManager(Adw.Application):
     def on_active(self, window, _param):
         if not window.is_active():
             self.left_front = time.monotonic()
+            return
+        if getattr(self, "apps_pages", None) is not None and self.apps_pages._refresh_on_focus:
+            self._refresh_apps_after_change()
+            self.apps_pages.on_window_active()
 
     def _schedule_save_window_size(self) -> None:
         if self._save_window_size_timer:
@@ -1399,12 +1404,36 @@ class SettingsManager(Adw.Application):
         self.monitors = []
         self._presets_reload_pending = False
         self._theme_reload_pending = False
+        self._apps_reload_pending = False
         self._tm_monitor = None
         self._watch_dir(theme.THEME_DIR.parent, self._on_theme_dir_changed)
         # shell.json changes (another tool, the bar's own menu) and theme-manager/ creation:
         self._watch_dir(core.SHELL_JSON.parent, self._config_changed)
         self._watch_dir(core.PLUGINS_DIR, self._config_changed)
+        self._watch_dir(Path.home() / "Applications", self._on_apps_dir_changed)
+        self._watch_dir(Path.home() / ".local/share/applications", self._on_apps_dir_changed)
         self._watch_presets_dir()
+
+    def _on_apps_dir_changed(self, *_args):
+        if getattr(self, "_apps_reload_pending", False):
+            return
+        self._apps_reload_pending = True
+        GLib.timeout_add(600, self._apps_reload_later)
+
+    def _apps_reload_later(self):
+        self._apps_reload_pending = False
+        self._refresh_apps_after_change()
+        if getattr(self, "apps_pages", None) is not None:
+            self.apps_pages.refresh_installed_views()
+        return False
+
+    def _refresh_apps_after_change(self):
+        was_hidden = self.system_page_hidden("apps")
+        self._maprisma_found = maprisma_installed()
+        if self.system_page_hidden("apps") != was_hidden:
+            self.rebuild_sidebar()
+        if getattr(self, "home_pages", None) is not None and "home" in self.loaded_pages:
+            self.home_pages.refresh("home")
 
     def _watch_presets_dir(self):
         if self._tm_monitor is not None or not presets_core.STORE_DIR.is_dir():

@@ -440,6 +440,20 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
         self.assertEqual(app._nav_index, 2)
         self.assertEqual(visited[-1], ("displays", True))
 
+        # Apps auto-refresh on focus return after terminal install
+        import pages_apps
+        refreshed = []
+        apps_page = pages_apps.AppsPages.__new__(pages_apps.AppsPages)
+        apps_page.app = app
+        app.loaded_pages = {"apps", "system_apps"}
+        apps_page.refresh = refreshed.append
+        apps_page._refresh_on_focus = True
+        apps_page.on_window_active()
+        self.assertFalse(apps_page._refresh_on_focus)
+        self.assertEqual(refreshed, ["apps", "system_apps"])
+        apps_page.on_window_active()
+        self.assertEqual(refreshed, ["apps", "system_apps"])
+
 
 if __name__ == "__main__":
     unittest.main()

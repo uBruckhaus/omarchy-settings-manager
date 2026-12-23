@@ -88,6 +88,7 @@ class AppsPages(PageGroup):
         self.discovered_apps: list[dict] = []
         self.org_fetch_failed = False
         self._discover_on_next_load = False
+        self._refresh_on_focus = False
 
     # --- building --------------------------------------------------------------------------
 
@@ -787,10 +788,23 @@ class AppsPages(PageGroup):
 
         def done(result):
             ok, err = _pair(result)
+            if ok:
+                self._refresh_on_focus = True
             self.app.toast(done_text + " " + _("Refresh the page when it is done.") if ok
                            else _("The terminal didn't open: {0}").format(err))
 
         run_async(self.app, lambda: apps_core.run_in_terminal(command), done)
+
+    def on_window_active(self) -> None:
+        if not self._refresh_on_focus:
+            return
+        self._refresh_on_focus = False
+        self.refresh_installed_views()
+
+    def refresh_installed_views(self) -> None:
+        for key in ("apps", "system_apps"):
+            if key in self.app.loaded_pages:
+                self.refresh(key)
 
     def trash(self, files: list[str], key: str, done_text: str, launcher: bool = False) -> None:
         def work():
