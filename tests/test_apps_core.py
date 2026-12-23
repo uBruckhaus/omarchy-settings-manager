@@ -902,12 +902,13 @@ class MaprismaAppsTests(Sandbox):
 
     def test_new_catalog_apps_detection_and_pin_invariant(self):
         import release_pins
-        new_keys = ("chords", "radio", "price-watch", "ai-monitor", "control")
+        new_keys = ("chords", "radio", "ai-monitor", "control")
         self.tools.discard("pacman")
 
-        # When not installed: all five appear in available with github_ready=True, release=False, no install pin.
+        # Private repo price-watch must not appear in catalog; public github_ready apps have no install pin.
         data = ac.read_maprisma_apps()
         avail = {a["key"]: a for a in data["available"]}
+        self.assertNotIn("price-watch", avail)
         for key in new_keys:
             self.assertIn(key, avail)
             self.assertFalse(avail[key]["release"])
@@ -916,22 +917,19 @@ class MaprismaAppsTests(Sandbox):
             self.assertIsNone(ac.install_command(avail[key]["repo"]))
         self.assertEqual(self.fake.calls, [])
 
-        # Install each of the 5 via a different realistic mechanism:
+        # Install each of the 4 via a different realistic mechanism:
         # 1. chords: tarball in ~/.local/lib/maprisma-chords
         chords_lib = self.local_lib / "maprisma-chords"
         self.write(chords_lib / "maprisma-chords", b"ELF", 0o755)
         self.write(chords_lib / "data/flutter_assets/version.json", json.dumps({"version": "1.7.15"}))
         # 2. radio: AppImage in ~/Applications
         self.write(self.applications / "Maprisma-Radio-0.9.12-x86_64.AppImage", b"ELF", 0o755)
-        # 3. price-watch: desktop entry
-        self.write(self.user_apps / "com.maprisma.PriceWatch.desktop",
-                   desktop("Maprisma Price Watch", "/opt/price-watch/maprisma-price-watch", "com.maprisma.PriceWatch"))
-        # 4. ai-monitor: tarball bundle in ~/.local/opt/maprisma-ai-monitor (with symlink in ~/.local/bin)
+        # 3. ai-monitor: tarball bundle in ~/.local/opt/maprisma-ai-monitor (with symlink in ~/.local/bin)
         ai_opt = self.local_opt / "maprisma-ai-monitor"
         ai_bin = self.write(ai_opt / "maprisma-ai-monitor", b"ELF", 0o755)
         self.write(ai_opt / "data/flutter_assets/version.json", json.dumps({"version": "0.1.0"}))
         os.symlink(ai_bin, self.local_bin / "maprisma-ai-monitor")
-        # 5. control: binaries in ~/.local/bin, with only maprisma-control-tray running
+        # 4. control: binaries in ~/.local/bin, with only maprisma-control-tray running
         self.write(self.local_bin / "maprisma-applet", b"ELF", 0o755)
         tray = self.write(self.local_bin / "maprisma-control-tray", b"ELF", 0o755)
         self.process(42, str(tray), str(tray))
@@ -946,7 +944,6 @@ class MaprismaAppsTests(Sandbox):
         self.assertEqual(inst["chords"]["version"], "1.7.15")
         self.assertEqual(inst["radio"]["how"], "appimage")
         self.assertEqual(inst["radio"]["version"], "0.9.12")
-        self.assertEqual(inst["price-watch"]["how"], "desktop")
         self.assertEqual(inst["ai-monitor"]["how"], "tarball")
         self.assertEqual(inst["ai-monitor"]["version"], "0.1.0")
         self.assertEqual(inst["ai-monitor"]["folder"], str(ai_opt))

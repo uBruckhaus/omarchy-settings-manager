@@ -26,6 +26,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import apps_core  # noqa: E402
+import icons_core  # noqa: E402
 import release_pins  # noqa: E402
 import system_core  # noqa: E402
 import theme as app_theme  # noqa: E402
@@ -169,12 +170,6 @@ MAPRISMA_SHOWCASE: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
         N_("Fast local Whisper voice-to-text dictation anywhere"),
         N_("Hold a key, speak naturally, and have text typed directly into any focused app using local Vulkan-accelerated whisper.cpp."),
         (N_("100% local"), N_("Vulkan Whisper"), N_("Auto-type")),
-    ),
-    "price-watch": (
-        "media", "chart",
-        N_("Track product prices and get notified when deals drop"),
-        N_("Monitor products across shops, visualize price history trends, and receive instant desktop alerts when a target price is hit."),
-        (N_("Price history"), N_("Target alerts"), N_("Local storage")),
     ),
     "lights": (
         "monitors", "default",
@@ -694,9 +689,30 @@ class AppsPages(PageGroup):
                 open_btn.connect("clicked", lambda *_a: self.launch(
                     apps_core.open_argv(app), _("Starting {0}…").format(app["name"])))
                 actions.append(open_btn)
+            if self._can_bind_shortcut(app):
+                sc_btn = Gtk.Button(label=_("Add shortcut…"), css_classes=["flat"])
+                sc_btn.connect("clicked", lambda *_a: self._add_shortcut(app))
+                actions.append(sc_btn)
+            tray_bin = apps_core.tray_binary_for(app)
+            if tray_bin:
+                tray_btn = Gtk.Button(label=_("Show in tray bar"), css_classes=["flat"])
+                tray_btn.connect("clicked", lambda *_a, tb=tray_bin: self.launch(
+                    [tb], _("Starting {0} tray…").format(app["name"])))
+                actions.append(tray_btn)
+            bar_icon_item = self._bar_icon_for(app)
+            if bar_icon_item is not None:
+                icon_btn = Gtk.Button(label=_("Bar icon…"), css_classes=["flat"])
+                icon_btn.connect("clicked", lambda *_a, it=bar_icon_item: self._open_bar_icon_picker(it))
+                actions.append(icon_btn)
             det_btn = Gtk.Button(label=_("Details…"), css_classes=["flat"])
             det_btn.connect("clicked", lambda *_a: self.maprisma_details(app))
             actions.append(det_btn)
+            uninstall_cb = self._maprisma_uninstall_action(app, data or {})
+            if uninstall_cb is not None:
+                ulabel, ufn = uninstall_cb
+                un_btn = Gtk.Button(label=ulabel, css_classes=["destructive-action"])
+                un_btn.connect("clicked", lambda *_a, fn=ufn: fn())
+                actions.append(un_btn)
         else:
             release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
             if (release or {}).get("appimage"):
@@ -790,6 +806,44 @@ class AppsPages(PageGroup):
     def available_row(self, app: dict) -> Adw.ExpanderRow:
         return self._build_expandable_card(app, installed=False)
 
+    def _bar_icon_for(self, app: dict) -> dict | None:
+        """Find a changeable Maprisma bar/tray icon item matching `app`, if any."""
+        try:
+            items = icons_core.list_changeable_bar_icons()
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(items, list):
+            return None
+        key = str(app.get("key") or "").casefold()
+        name = str(app.get("name") or "").casefold()
+        short = name.removeprefix("maprisma ").strip()
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            it_key = str(it.get("key") or "").casefold()
+            it_name = str(it.get("name") or "").casefold()
+            if "problem" in it_key:
+                continue
+            if (short and (it_name == short or it_name == name)) or (key and key in it_key):
+                return it
+        return None
+
+    def _open_bar_icon_picker(self, item: dict) -> None:
+        import pages_bar
+        on_changed = (lambda: self.app.bar_view._load_maprisma_icons()) if getattr(self.app, "bar_view", None) else None
+        pages_bar.open_icon_picker(self.app, item, on_changed=on_changed)
+
+    def _maprisma_uninstall_action(self, app: dict, data: dict):
+        settings = data.get("settings_program") or ""
+        if app.get("how") == "appimage" and app.get("file"):
+            return _("Uninstall…"), lambda: self.confirm_trash_appimage(app, "apps")
+        if app.get("how") in ("tarball", "pacman") and settings and app.get("key") != "settings":
+            return _("Uninstall in Maprisma Settings…"), lambda: self.open_maprisma_settings(settings)
+        launcher = app.get("desktop") or ""
+        if launcher and apps_core.trashable(launcher, [apps_core.USER_APPS]):
+            return _("Remove from the app list…"), lambda: self.confirm_trash_launcher({**app, "path": launcher})
+        return None
+
     def maprisma_menu(self, app: dict, data: dict) -> list:
         items = []
         if apps_core.open_argv(app):
@@ -805,6 +859,16 @@ class AppsPages(PageGroup):
             ], ("submenu",)))
         if self._can_bind_shortcut(app):
             items.append(self._shortcut_menu_item(app, actions))
+        tray_sub = []
+        tray_bin = apps_core.tray_binary_for(app)
+        if tray_bin:
+            tray_sub.append((_("Show in tray bar"), lambda tb=tray_bin: self.launch(
+                [tb], _("Starting {0} tray…").format(app["name"])), ()))
+        bar_icon_item = self._bar_icon_for(app)
+        if bar_icon_item is not None:
+            tray_sub.append((_("Choose bar icon…"), lambda it=bar_icon_item: self._open_bar_icon_picker(it), ()))
+        tray_sub.append((_("Open Bar settings"), lambda: self.app.show_page("bar"), ()))
+        items.append((_("Tray & bar"), tray_sub, ("submenu",)))
         items.append((_("Details…"), lambda: self.maprisma_details(app), ()))
         if app.get("folder"):
             items.append((_("Show folder"), lambda: self.app.open_folder(app["folder"]), ()))
@@ -820,11 +884,9 @@ class AppsPages(PageGroup):
             items.append((_("Open on GitHub"), lambda u=url: self.app.open_uri(u), ()))
         if app.get("how") == "appimage" and app.get("older"):
             items.append((_("Remove older copies…"), lambda: self.confirm_trash_older(app, "apps"), ()))
-        if app.get("how") == "appimage" and app.get("file") and not settings:
-            items.append((_("Uninstall…"), lambda: self.confirm_trash_appimage(app, "apps"), ("error",)))
-        elif app.get("how") in ("tarball", "appimage", "pacman") and settings and app.get("key") != "settings":
-            items.append((_("Uninstall in Maprisma Settings…"), lambda: self.open_maprisma_settings(settings),
-                          ("error",)))
+        uninstall_cb = self._maprisma_uninstall_action(app, data)
+        if uninstall_cb is not None:
+            items.append((uninstall_cb[0], uninstall_cb[1], ("error",)))
         return items
 
     def open_maprisma_settings(self, program: str) -> None:

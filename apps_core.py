@@ -1070,9 +1070,6 @@ CATALOG = (
     _entry("radio", "Maprisma Radio", "maprisma/radio", "com.maprisma.Radio",
            desktops=("com.maprisma.Radio.desktop",), lib="maprisma-radio", bins=("maprisma-radio",),
            appimage="Maprisma-Radio", github_ready=True),
-    _entry("price-watch", "Maprisma Price Watch", "maprisma/price-watch", "com.maprisma.PriceWatch",
-           desktops=("com.maprisma.PriceWatch.desktop",), lib="maprisma-price-watch", bins=("maprisma-price-watch",),
-           appimage="Maprisma-Price-Watch", github_ready=True),
     _entry("ai-monitor", "Maprisma AI Monitor", "maprisma/ai-monitor", "com.maprisma.AiMonitor",
            desktops=("com.maprisma.AiMonitor.desktop",), lib="maprisma-ai-monitor", bins=("maprisma-ai-monitor",),
            appimage="Maprisma-AI-Monitor", github_ready=True),
@@ -1614,3 +1611,27 @@ def maprisma_settings_argv(program: str) -> list[str] | None:
     if not program:
         return None
     return open_argv({"program": program}, ("--page", "apps"))
+
+
+def tray_binary_for(app: dict) -> str:
+    """Return the executable path of a Maprisma app's tray companion (e.g. maprisma-mail-tray), or ''."""
+    candidates: list[str] = []
+    prog = str(app.get("program") or "")
+    if prog:
+        base = os.path.basename(prog)
+        if base.endswith("-tray"):
+            candidates.append(prog)
+        else:
+            candidates.append(f"{base}-tray")
+    key = str(app.get("key") or "")
+    if key and SLUG_RE.match(f"maprisma/{key}"):
+        candidates.append(f"maprisma-{key}-tray")
+    for cand in candidates:
+        if cand.startswith("/"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+        else:
+            found = _which(cand)
+            if found:
+                return found
+    return ""
