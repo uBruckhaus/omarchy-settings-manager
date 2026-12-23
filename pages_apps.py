@@ -748,7 +748,7 @@ class AppsPages(PageGroup):
                 row.add_suffix(_pill(_("Plugin installed"), "sm-pill-dim",
                                      _("Omarchy plugin {0} is installed").format(alt["name"])))
             if image:
-                btn_css = [] if (alt is not None and not alt["installed"]) else ["suggested-action"]
+                btn_css = ["suggested-action"] if alt is None else []
                 button = Gtk.Button(
                     label=_("Install app") if alt is not None else _("Install"),
                     valign=Gtk.Align.CENTER,
@@ -822,7 +822,7 @@ class AppsPages(PageGroup):
             if (release or {}).get("appimage"):
                 inst_btn = Gtk.Button(
                     label=_("Install AppImage"),
-                    css_classes=[] if (alt is not None and not alt["installed"]) else ["suggested-action"],
+                    css_classes=["suggested-action"] if alt is None else [],
                 )
                 inst_btn.connect("clicked", lambda *_a: self.confirm_install(app))
                 actions.append(inst_btn)

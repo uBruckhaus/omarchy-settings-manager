@@ -93,7 +93,7 @@ i18n.SETTINGS_FILE = SETTINGS_FILE
 PAGES = (
     ("home", N_("Overview"), "go-home-symbolic"),
     ("system_apps", N_("Apps"), "view-app-grid-symbolic"),
-    ("apps", N_("Maprisma Apps"), "application-x-addon-symbolic"),
+    ("apps", N_("Maprisma Apps & Plugins"), "application-x-addon-symbolic"),
     ("plugins", N_("Plugins"), "system-software-install-symbolic"),
     ("network", N_("Network & Wireless"), "network-wireless-symbolic"),
     ("bluetooth", N_("Bluetooth"), "bluetooth-active-symbolic"),
