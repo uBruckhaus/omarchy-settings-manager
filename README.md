@@ -376,7 +376,11 @@ with its process group. Text from manifests and system tools is cleaned before i
   Picker's optional **Online gallery** tab (Iconify SVG packs from `cdn.jsdelivr.net`, allowlisted to
   Lucide, Tabler, Material Design and Bootstrap, `curl --proto =https`, 6 MiB cap, cached 7 days in
   `~/.cache/omarchy-settings-manager/icon-gallery/`, every SVG validated before display or saving),
-  and GitHub or marketplace links, which open in your browser. Settings Manager does not install plugins.
+  and GitHub or marketplace links, which open in your browser. On the **Maprisma Apps & Plugins** page,
+  the **Install plugin** button offers an explicit confirmation dialog and, only after you confirm, runs
+  `omarchy plugin add https://github.com/uBruckhaus/<repo>.git --enable` in a visible terminal for the
+  allowlisted Omarchy plugin alternatives (`MAPRISMA_PLUGIN_ALTERNATIVES` in `pages_apps.py`); the
+  **New Omarchy Plugins** discovery list only copies the install command to your clipboard.
 - **Updating and removing plugins** is only done when you press the button and, for remove, confirm a
   dialog. It runs Omarchy's own `omarchy-plugin-update` and `-remove` (argv, never a shell). Settings
   Manager refuses to remove itself.

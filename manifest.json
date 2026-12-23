@@ -5,7 +5,7 @@
   "version": "1.9.0",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
-  "description": "One settings window for your Omarchy desktop: Overview & Quick Start guide for new users, setting-level Ctrl+K search, apps and updates, shell plugins, bar layout (drag and drop, Icon Picker), keyboard shortcuts (with Essentials filter), Workspace and App Presets, Theme (with Undo), Appearance (with Animation presets), Storage & System, Displays (theme-aware drag-to-place canvas with snap preview, keyboard placement & crash-safe rollback), Network, Bluetooth, Sound, Notifications, Power, Input, Time & Language, AI helper, plus customizable sidebar hide/pin/presets and profile backup/restore. Styled like Maprisma Settings.",
+  "description": "One settings window for Omarchy: Overview & Quick Start guide, setting-level Ctrl+K search, Apps & updates, Maprisma Apps & Plugins, Bar layout & Icon Picker, Shortcuts (with Essentials filter), Workspace Presets, Theme (with Undo), Appearance (Animation presets), Storage & System, Displays (drag canvas with snap preview & rollback), Network, Bluetooth, Sound, Notifications, Power, Input, Time & Language, AI, customizable sidebar, and profile backup.",
   "kinds": [
     "bar-widget"
   ],

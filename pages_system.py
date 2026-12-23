@@ -711,6 +711,23 @@ class SystemPages:
         timer_id = [0]
         hypr_core.cancel_revert_watchdog(self._display_watchdog)
         self._display_watchdog = hypr_core.schedule_revert_watchdog(revert, _DISPLAY_REVERT_SECONDS + 3)
+        if self._display_watchdog is None:
+            def _revert_done(res):
+                self._display_applying = False
+                ok, msg = _unpack_result(res)
+                self.app.toast(
+                    _("Display settings reverted.") if ok else (msg or _("Could not revert display settings."))
+                )
+                self.refresh("displays")
+                self._finish_deferred_close()
+
+            run_async(
+                self.app,
+                lambda: hypr_core.revert_monitor(revert),
+                _revert_done,
+                busy_text=_("Reverting display settings…"),
+            )
+            return
 
         dialog = Adw.AlertDialog(
             heading=_("Keep these display settings?"),
