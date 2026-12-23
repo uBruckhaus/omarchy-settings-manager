@@ -66,9 +66,10 @@ class SidebarAndArgsTests(unittest.TestCase):
         default = sm.normalize_sidebar_order(None)
         self.assertEqual(default, list(sm.DEFAULT_SIDEBAR_ORDER))
         # Default order matches Maprisma Settings with Plugins inline and a single separator above Settings.
-        self.assertEqual(default[0], "system_apps")
-        self.assertEqual(default[1], "apps")
-        self.assertEqual(default[2], "plugins")
+        self.assertEqual(default[0], "home")
+        self.assertEqual(default[1], "system_apps")
+        self.assertEqual(default[2], "apps")
+        self.assertEqual(default[3], "plugins")
         self.assertNotIn("updates", default)
         self.assertEqual(default[-2:], ["---", "settings"])
         self.assertEqual(default.count("---"), 1)
@@ -345,6 +346,50 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
             self.assertEqual(app.behind["b"], 0)
             self.assertNotIn("b", app.incoming)
             self.assertEqual(app.behind["a"], 2)
+
+    def test_search_all_settings_recent_and_home_overview(self):
+        import pages_home
+        import pages_shortcuts
+
+        all_keys = list(sm.PAGE_KEYS)
+        # Empty query puts recent pages first
+        recent_hits = sm.search_all("", all_keys, recent_keys=["displays", "theme"])
+        self.assertEqual(recent_hits[0]["key"], "displays")
+        self.assertEqual(recent_hits[1]["key"], "theme")
+
+        # Setting-level search finds concrete settings by newcomer synonyms
+        nat = sm.search_all("trackpad", all_keys)
+        self.assertTrue(any(h["kind"] == "setting" and h["key"] == "input" for h in nat))
+        dnd = sm.search_all("Do Not Disturb", all_keys)
+        self.assertTrue(any(h["kind"] == "setting" and h["key"] == "notifications" for h in dnd))
+        ess = sm.search_all("cheat sheet", all_keys)
+        self.assertTrue(any(h.get("essentials") and h["key"] == "shortcuts" for h in ess))
+
+        # Everyday preset keeps Day-1 pages visible
+        for key in ("home", "shortcuts", "applications", "system_apps"):
+            self.assertIn(key, sm.sidebar_core.EVERYDAY_PAGES)
+
+        # Essential shortcut matcher (matches production action_value field)
+        self.assertTrue(pages_shortcuts._is_essential_shortcut(
+            {"entry_type": "original", "description": "Menu", "action_value": "omarchy-launcher"}
+        ))
+        self.assertFalse(pages_shortcuts._is_essential_shortcut(
+            {"entry_type": "disabled", "description": "App launcher", "action_value": "omarchy-launch"}
+        ))
+
+        # Overview snapshot reads production dict shapes from hypr_core and system_core
+        from unittest import mock
+        with mock.patch.object(pages_home.theme_core, "current_slug", return_value="catppuccin"), \
+                mock.patch.object(pages_home.hypr_core, "list_monitors", return_value={
+                    "monitors": [{"name": "DP-1", "width": 2560, "height": 1440, "refresh_rate": 144.0, "enabled": True}]
+                }), \
+                mock.patch.object(pages_home.system_core, "read_power", return_value={"active_profile": "balanced"}):
+            snap = pages_home.collect_overview_snapshot()
+        self.assertEqual(snap["theme"], "catppuccin")
+        self.assertEqual(snap["displays_count"], 1)
+        self.assertEqual(snap["primary_display"], "DP-1 · 2560×1440 @ 144 Hz")
+        self.assertEqual(snap["power_profile"], "balanced")
+        self.assertGreaterEqual(snap["disk_total"], 0)
 
 
 if __name__ == "__main__":

@@ -92,6 +92,7 @@ CATEGORY_META: dict[str, tuple[str, str, str]] = {
 
 FILTER_PILLS: tuple[tuple[str, str], ...] = (
     ("all", N_("All")),
+    ("essentials", N_("Essentials")),
     ("conflicts", N_("Conflicts")),
     ("custom_all", N_("Custom")),
     ("apps", N_("Apps")),
@@ -103,6 +104,20 @@ FILTER_PILLS: tuple[tuple[str, str], ...] = (
     ("originals_all", N_("Originals")),
     ("disabled", N_("Disabled")),
 )
+
+_ESSENTIAL_TERMS: tuple[str, ...] = (
+    "launcher", "terminal", "close", "kill", "workspace", "screenshot",
+    "lock", "notification", "dictation", "floating", "fullscreen",
+)
+
+
+def _is_essential_shortcut(item: dict) -> bool:
+    if item.get("entry_type") == "disabled":
+        return False
+    desc = str(item.get("description") or "").casefold()
+    action = str(item.get("action_value") or item.get("action") or "").casefold()
+    hay = f"{desc} {action}"
+    return any(term in hay for term in _ESSENTIAL_TERMS)
 
 OTHER_KEYS: tuple[str, ...] = (
     "Return", "space", "Tab", "BackSpace", "Delete", "Home", "End", "Print",
@@ -1534,9 +1549,11 @@ class ShortcutsPages(PageGroup):
         custom_cnt = sum(1 for it in self.snapshot.items if it["entry_type"] != "disabled" and not it.get("is_original"))
         orig_cnt = sum(1 for it in self.snapshot.items if it["entry_type"] != "disabled" and it.get("is_original"))
         total_cnt = sum(1 for it in self.snapshot.items if it["entry_type"] != "disabled")
+        ess_cnt = sum(1 for it in self.snapshot.items if _is_essential_shortcut(it))
 
         counts = {
             "all": total_cnt,
+            "essentials": ess_cnt,
             "conflicts": len(self._conflict_ids),
             "custom_all": custom_cnt,
             "originals_all": orig_cnt,
@@ -1557,9 +1574,20 @@ class ShortcutsPages(PageGroup):
                 else:
                     btn.remove_css_class("sm-sc-pill-conflict")
 
+    def set_filter_mode(self, mode: str) -> None:
+        self._filter_mode = mode
+        btn = self._pill_buttons.get(mode)
+        if btn is not None and not btn.get_active():
+            btn.set_active(True)
+        elif self.snapshot is not None:
+            self._render_cards()
+
     def _matches_filter_and_search(self, item: dict, query: str) -> bool:
         mode = self._filter_mode
-        if mode == "conflicts":
+        if mode == "essentials":
+            if not _is_essential_shortcut(item):
+                return False
+        elif mode == "conflicts":
             if item["id"] not in self._conflict_ids:
                 return False
         elif mode == "custom_all":

@@ -50,6 +50,7 @@ from i18n import N_, _, ngettext  # noqa: E402
 from pages_apps import AppsPages  # noqa: E402
 from pages_bar import BarView  # noqa: E402
 from pages_desktop import DesktopPages  # noqa: E402
+from pages_home import HomePages  # noqa: E402
 from pages_presets import PresetsPages  # noqa: E402
 from pages_services import ServicesPages  # noqa: E402
 from pages_shortcuts import ShortcutsPages  # noqa: E402
@@ -90,6 +91,7 @@ SETTINGS_FILE = CONFIG_DIR / "settings.json"
 i18n.SETTINGS_FILE = SETTINGS_FILE
 
 PAGES = (
+    ("home", N_("Overview"), "go-home-symbolic"),
     ("system_apps", N_("Apps"), "view-app-grid-symbolic"),
     ("apps", N_("Maprisma Apps"), "application-x-addon-symbolic"),
     ("plugins", N_("Plugins"), "system-software-install-symbolic"),
@@ -108,7 +110,7 @@ PAGES = (
     ("optimize", N_("Optimize"), "power-profile-performance-symbolic"),
     ("input", N_("Input devices"), "input-keyboard-symbolic"),
     ("shortcuts", N_("Shortcuts"), "preferences-desktop-keyboard-shortcuts-symbolic"),
-    ("applications", N_("Applications"), "preferences-desktop-apps-symbolic"),
+    ("applications", N_("Default Apps & Autostart"), "preferences-desktop-apps-symbolic"),
     ("time", N_("Time & Language"), "preferences-desktop-locale-symbolic"),
     ("storage", N_("Storage & System"), "drive-harddisk-symbolic"),
     ("about", N_("About"), "dialog-information-symbolic"),
@@ -150,6 +152,10 @@ def other_plugins_installed() -> bool:
 DEFAULT_SIDEBAR_ORDER = [*(key for key, _t, _i in PAGES if key != "settings"), SEPARATOR, "settings"]
 
 PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
+    "home": (
+        N_("System snapshot, quick links, and first-run checklist for new Omarchy users"),
+        ("home", "overview", "start", "quickstart", "welcome", "guide", "help", "checklist", "status"),
+    ),
     "system_apps": (
         N_("Packages, AUR, Flatpak, AppImages, web apps, updates, uninstall"),
         ("pacman", "aur", "yay", "paru", "flatpak", "appimage", "webapp", "tui", "install", "remove"),
@@ -283,6 +289,115 @@ SIDEBAR_LEGEND_ITEMS: tuple[tuple[str, str, str], ...] = (
         N_("Drag the sidebar edge to resize; double-click to reset to default width."),
     ),
 )
+
+
+# Setting-level entries indexed by Ctrl+K: (page_key, label_en, section_en, keywords)
+SETTING_SEARCH_ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("input", N_("Natural scrolling"), N_("Touchpad"), ("trackpad", "scroll", "reverse", "two-finger", "swipe")),
+    ("input", N_("Tap to click"), N_("Touchpad"), ("trackpad", "tap", "click", "touchpad")),
+    ("input", N_("Keyboard layout"), N_("Keyboard"), ("qwertz", "qwerty", "azerty", "keymap", "de", "us")),
+    ("input", N_("Caps Lock & Compose key"), N_("Keyboard"), ("capslock", "escape", "ctrl", "umlaut", "compose")),
+    ("input", N_("Mouse speed & acceleration"), N_("Mouse"), ("pointer", "dpi", "sensitivity", "flat", "accel")),
+    ("displays", N_("Monitor arrangement"), N_("Displays"), ("dual", "screen", "position", "left", "right", "above", "below")),
+    ("displays", N_("Display scaling & refresh rate"), N_("Displays"), ("hidpi", "fractional", "hz", "120hz", "144hz", "zoom")),
+    ("displays", N_("HDR & VRR (Adaptive Sync)"), N_("Displays"), ("hdr", "vrr", "freesync", "gsync", "gaming")),
+    ("theme", N_("Dark & light theme"), N_("Theme"), ("dark mode", "light mode", "colorscheme", "palette")),
+    ("theme", N_("Wallpapers & favorites"), N_("Theme"), ("background", "wallpaper", "picture", "star")),
+    ("appearance", N_("System & terminal fonts"), N_("Fonts"), ("nerd font", "monospace", "font size", "text size", "dpi")),
+    ("appearance", N_("Window & workspace animations"), N_("Animations"), ("speed", "popin", "slide", "motion", "reduced")),
+    ("appearance", N_("Cursor theme & size"), N_("Cursor"), ("hyprcursor", "mouse pointer", "cursor")),
+    ("power", N_("Power profile"), N_("Power"), ("performance", "balanced", "power saver", "battery", "laptop")),
+    ("power", N_("Screen lock, screensaver & idle"), N_("Power"), ("sleep", "suspend", "lock", "timeout", "stay awake", "caffeinate")),
+    ("network", N_("Wi-Fi networks & passwords"), N_("Network"), ("wifi", "wireless", "ssid", "connect", "password")),
+    ("network", N_("VPN connections"), N_("Network"), ("wireguard", "openvpn", "tailscale", "vpn")),
+    ("bluetooth", N_("Pair & connect Bluetooth devices"), N_("Bluetooth"), ("headphones", "earbuds", "speaker", "mouse", "pair")),
+    ("sound", N_("Output device, microphone & volume"), N_("Sound"), ("speakers", "headset", "mic", "mute", "pipewire", "boost")),
+    ("notifications", N_("Do Not Disturb & reminders"), N_("Notifications"), ("dnd", "mute", "silence", "alerts", "crash")),
+    ("applications", N_("Default browser, editor & file manager"), N_("Default Apps"), ("browser", "chrome", "firefox", "vivaldi", "mime")),
+    ("applications", N_("Autostart apps at login"), N_("Autostart"), ("startup", "boot", "login", "autostart")),
+    ("shortcuts", N_("Essential Omarchy shortcuts"), N_("Shortcuts"), ("cheat sheet", "hotkeys", "super", "basics", "help")),
+    ("shortcuts", N_("Custom keyboard shortcuts & conflicts"), N_("Shortcuts"), ("keybind", "hotkey", "remap", "conflict")),
+    ("bar", N_("Top bar widgets & Icon Picker"), N_("Bar"), ("waybar", "quickshell", "tray", "clock", "icon")),
+    ("presets", N_("Workspace window limits & tiling layouts"), N_("Presets"), ("tile", "tiling", "split", "grid", "app preset")),
+    ("optimize", N_("DNS servers & TCP BBR"), N_("Optimize"), ("cloudflare", "quad9", "dns", "bbr", "latency", "speed")),
+    ("optimize", N_("Pacman mirrors & Wi-Fi power saving"), N_("Optimize"), ("mirrors", "arch", "wifi", "bluez", "fastconnectable")),
+    ("voice", N_("Dictation & speech-to-text"), N_("Voice"), ("superwhisper", "voxtype", "whisper", "microphone", "stt")),
+    ("storage", N_("Disks, LUKS encryption, Btrfs & RAM"), N_("Storage & System"), ("nvme", "ssd", "free space", "luks", "btrfs", "swap")),
+    ("system_apps", N_("System updates & uninstall apps"), N_("Apps"), ("pacman", "aur", "flatpak", "remove", "uninstall", "upgrade")),
+    ("time", N_("Time zone, NTP & system locale"), N_("Time & Language"), ("clock", "date", "24h", "timezone", "locale")),
+    ("settings", N_("Interface language & window corners"), N_("Settings"), ("deutsch", "english", "radius", "square", "rounded", "sidebar")),
+)
+
+_PAGE_TOPIC_MAP: dict[str, str] = {
+    page: topic for topic, pages in sidebar_core.TOPICS for page in pages
+}
+
+
+def search_all(
+    query: str,
+    visible_keys: list[str] | tuple[str, ...],
+    recent_keys: list[str] | tuple[str, ...] = (),
+) -> list[dict]:
+    """Return matching pages and individual settings for the Ctrl+K command palette."""
+    tokens = [tok for tok in (query or "").strip().casefold().split() if tok]
+    visible_set = set(visible_keys)
+    if not tokens:
+        out: list[dict] = []
+        seen: set[str] = set()
+        for key in recent_keys:
+            if key in visible_set and key in PAGE_MAP and key not in seen:
+                seen.add(key)
+                _k, title_en, icon = PAGE_MAP[key]
+                topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(key, ""))
+                sub = f"{_('Recent')} · {topic}" if topic else _("Recent")
+                out.append({"kind": "page", "key": key, "title": _(title_en), "subtitle": sub, "icon": icon})
+        for hit in search_pages("", visible_keys):
+            if hit["key"] not in seen:
+                topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(hit["key"], ""))
+                sub = f"{topic} · {hit['subtitle']}" if topic and hit["subtitle"] else (hit["subtitle"] or topic)
+                out.append({"kind": "page", **hit, "subtitle": sub})
+        return out
+
+    scored: list[tuple[int, int, dict]] = []
+    # 1. Matching pages
+    for idx, hit in enumerate(search_pages(query, visible_keys)):
+        key = hit["key"]
+        _k, title_en, _icon = PAGE_MAP[key]
+        title_loc = hit["title"]
+        title_cf = f"{title_loc} {title_en}".casefold()
+        rank = 0 if (title_loc.casefold().startswith(tokens[0]) or title_en.casefold().startswith(tokens[0])) \
+            else (1 if all(tok in title_cf for tok in tokens) else 3)
+        topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(key, ""))
+        sub = f"{topic} · {hit['subtitle']}" if topic and hit["subtitle"] else (hit["subtitle"] or topic)
+        scored.append((rank, idx, {"kind": "page", **hit, "subtitle": sub}))
+
+    # 2. Matching individual settings
+    for idx, (page_key, label_en, section_en, extra) in enumerate(SETTING_SEARCH_ITEMS):
+        if page_key not in visible_set or page_key not in PAGE_MAP:
+            continue
+        _k, page_title_en, icon = PAGE_MAP[page_key]
+        label_loc = _(label_en)
+        section_loc = _(section_en)
+        page_loc = _(page_title_en)
+        label_cf = f"{label_loc} {label_en}".casefold()
+        hay = " ".join((label_loc, label_en, section_loc, section_en, page_loc, page_title_en, *extra)).casefold()
+        if not all(tok in hay for tok in tokens):
+            continue
+        rank = 0 if (label_loc.casefold().startswith(tokens[0]) or label_en.casefold().startswith(tokens[0])) \
+            else (2 if all(tok in label_cf for tok in tokens) else 4)
+        topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(page_key, ""))
+        crumb = f"{topic} › {page_loc}" if topic else page_loc
+        scored.append((rank, 1000 + idx, {
+            "kind": "setting",
+            "key": page_key,
+            "title": label_loc,
+            "subtitle": f"{crumb} · {section_loc}",
+            "icon": icon,
+            "essentials": (page_key == "shortcuts" and label_en == "Essential Omarchy shortcuts"),
+        }))
+
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in scored]
 
 
 def search_pages(query: str, visible_keys: list[str] | tuple[str, ...]) -> list[dict]:
@@ -627,13 +742,15 @@ class SettingsManager(Adw.Application):
         self.build_detail_page()
         self.bar_view = BarView(self)
         self.stack.add_named(self.bar_view.build(), "bar")
+        self.home_pages = HomePages(self)
         self.system_pages = SystemPages(self)
         self.desktop_pages = DesktopPages(self)
         self.theme_pages = ThemePages(self)
         self.presets_pages = PresetsPages(self)
         self.shortcuts_pages = ShortcutsPages(self)
-        self.page_groups = [self.system_pages, self.desktop_pages, self.theme_pages, self.presets_pages,
-                            self.shortcuts_pages, AppsPages(self), ServicesPages(self), TunePages(self)]
+        self.page_groups = [self.home_pages, self.system_pages, self.desktop_pages, self.theme_pages,
+                            self.presets_pages, self.shortcuts_pages, AppsPages(self), ServicesPages(self),
+                            TunePages(self)]
         for group in self.page_groups:
             group.build_all(self.stack)
         self.build_settings_page()
@@ -644,7 +761,8 @@ class SettingsManager(Adw.Application):
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.on_key)
         window.add_controller(keys)
-        self.show_page("system_apps")
+        self._recent_pages: list[str] = []
+        self.show_page("system_apps" if self.page_hidden("home") else "home")
 
     # --- sidebar -------------------------------------------------------------------------------
 
@@ -913,12 +1031,15 @@ class SettingsManager(Adw.Application):
             key = getattr(row, "page_key", "") if row is not None else ""
             if not key:
                 return
+            essentials = bool(getattr(row, "open_essentials", False))
             dialog.close()
+            if essentials and getattr(self, "shortcuts_pages", None) is not None:
+                self.shortcuts_pages.set_filter_mode("essentials")
             self.show_page(key)
 
         def _populate() -> None:
             clear(listbox)
-            hits = search_pages(entry.get_text(), visible_keys)
+            hits = search_all(entry.get_text(), visible_keys, getattr(self, "_recent_pages", ()))
             empty_lbl.set_visible(not hits)
             scroll.set_visible(bool(hits))
             first_row = None
@@ -931,6 +1052,7 @@ class SettingsManager(Adw.Application):
                 row.set_subtitle_lines(1)
                 row.add_prefix(Gtk.Image(icon_name=hit["icon"], pixel_size=16))
                 row.page_key = hit["key"]
+                row.open_essentials = bool(hit.get("essentials"))
                 listbox.append(row)
                 if first_row is None:
                     first_row = row
@@ -991,10 +1113,6 @@ class SettingsManager(Adw.Application):
                 return True
             if self.current_page() == "detail":
                 self.go_back()
-            elif self.current_page() != "system_apps":
-                self.show_page("system_apps")
-            else:
-                self.window.close()
             return True
         if ctrl and keyval in (Gdk.KEY_k, Gdk.KEY_K):
             self.open_quick_search()
@@ -1066,6 +1184,12 @@ class SettingsManager(Adw.Application):
         else:
             self.page_title.set_text(_(PAGE_MAP[key][1]))
             self.sidebar_view.select(key)
+            recent = getattr(self, "_recent_pages", None)
+            if isinstance(recent, list):
+                if key in recent:
+                    recent.remove(key)
+                recent.insert(0, key)
+                del recent[5:]
         if getattr(self, "split_view", None) is not None and self.split_view.get_collapsed():
             self.split_view.set_show_sidebar(False)
         if key not in self.loaded_pages:

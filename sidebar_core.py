@@ -29,7 +29,7 @@ PAGE_ROOM = 408          # what a page keeps next to the sidebar before the side
 
 # The default groups: (topic, pages). A page no topic lists goes into System.
 TOPICS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("apps", ("system_apps", "apps", "plugins", "applications", "notifications", "shortcuts")),
+    ("apps", ("home", "system_apps", "apps", "plugins", "applications", "notifications", "shortcuts")),
     ("network", ("network", "bluetooth")),
     ("look", ("appearance", "theme", "presets", "bar")),
     ("devices", ("displays", "sound", "input")),
@@ -54,10 +54,10 @@ NEW_GROUP_ICON = "folder-new-symbolic"
 _ids = itertools.count(1)
 
 
-# Everyday preset keeps core daily pages visible and hides power-user pages.
+# Everyday preset keeps core daily and Day-1 Omarchy pages visible and hides power-user pages.
 EVERYDAY_PAGES: frozenset[str] = frozenset({
-    "system_apps", "apps", "network", "bluetooth", "appearance", "theme",
-    "displays", "sound", "input", "power", "time", "storage", "about", "settings",
+    "home", "system_apps", "apps", "applications", "shortcuts", "network", "bluetooth",
+    "appearance", "theme", "displays", "sound", "input", "power", "time", "storage", "about", "settings",
 })
 
 

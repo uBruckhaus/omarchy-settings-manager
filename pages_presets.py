@@ -170,7 +170,7 @@ class PresetsPages(PageGroup):
         self._pending_commit: tuple | None = None
 
     def description(self, key: str) -> str:
-        return _("Configure workspace window limits, tiling layout presets, and saved App Presets.")
+        return _("Set how many tiled windows fit per workspace, pick automatic layouts, or save reusable app suites.")
 
     def _corner_radius(self) -> int:
         try:

@@ -75,8 +75,8 @@ class SavedGroupsTests(unittest.TestCase):
         self.assertEqual(sorted(flat), sorted(KEYS))
         # "apps" follows "system_apps" in PAGE_KEYS, so it comes in right after it
         self.assertEqual(groups[1].pages[:2], ["system_apps", "apps"])
-        # "bluetooth" follows "network"
-        self.assertEqual(groups[0].pages[:2], ["network", "bluetooth"])
+        # "home" has no predecessor so it goes at the start of the first group; "bluetooth" follows "network"
+        self.assertEqual(groups[0].pages[:3], ["home", "network", "bluetooth"])
 
     def test_merge_of_nothing_is_the_default(self):
         for raw in (None, [], "x", [1, 2]):

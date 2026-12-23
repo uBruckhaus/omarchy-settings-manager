@@ -128,7 +128,7 @@ class TunePages(PageGroup):
 
     def description(self, key: str) -> str:
         if key == "optimize":
-            return _("System mirrors, DNS, TCP congestion control, Wi-Fi power saving, and Bluetooth options.")
+            return _("Optional network, mirror, and Bluetooth speed tweaks. Safe to leave at defaults; admin prompt only on click.")
         if key == "time":
             return _("Automatic clock sync, time zone, and system language and regional formats.")
         return ""
