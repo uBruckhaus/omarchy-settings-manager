@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a sidebar of page groups left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.8.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.9.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -48,7 +48,7 @@ and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
 
 ## Pages
 
-All 23 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
+All 24 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
 are grouped by topic (as KDE's System Settings, macOS and Windows do): Apps & Windows, Network,
 Appearance & Style, Input & Output, AI & Voice, System, and Settings on its own at the end; the built-in
 names follow the interface language until you rename a group. A named group has a heading (its symbol,

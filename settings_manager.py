@@ -82,7 +82,7 @@ def _load_version() -> str:
             return ver.strip()
     except (OSError, ValueError):
         pass
-    return "1.8.0"
+    return "1.9.0"
 
 
 VERSION = _load_version()

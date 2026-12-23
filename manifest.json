@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.settings-manager",
   "name": "Settings Manager",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
-  "description": "One settings window for your Omarchy desktop: apps and updates, shell plugins, bar layout (drag and drop, Icon Picker), keyboard shortcuts, Workspace and App Presets, Theme, Appearance, Storage & System (drives, LUKS/Btrfs partitions, RAM, software stack), Displays (drag-to-place arrangement canvas), Network, Bluetooth, Sound, Notifications, Power, Input, Time & Language, AI helper, plus customizable sidebar hide/pin/presets and header legend. Styled like Maprisma Settings.",
+  "description": "One settings window for your Omarchy desktop: Overview & Quick Start guide for new users, setting-level Ctrl+K search, apps and updates, shell plugins, bar layout (drag and drop, Icon Picker), keyboard shortcuts (with Essentials filter), Workspace and App Presets, Theme (with Undo), Appearance (with Animation presets), Storage & System, Displays (theme-aware drag-to-place canvas with snap preview, keyboard placement & crash-safe rollback), Network, Bluetooth, Sound, Notifications, Power, Input, Time & Language, AI helper, plus customizable sidebar hide/pin/presets and profile backup/restore. Styled like Maprisma Settings.",
   "kinds": [
     "bar-widget"
   ],
