@@ -611,7 +611,7 @@ class AppsPages(PageGroup):
         links.append(site_btn)
         if not self.app.system_page_hidden("plugins"):
             plg_btn = Gtk.Button(label=_("Open Plugins"), css_classes=["flat"])
-            plg_btn.connect("clicked", lambda *_: self.app.show_page("plugins"))
+            plg_btn.connect("clicked", lambda *_: self.app.show_page("plugins", return_to="apps"))
             links.append(plg_btn)
         body.append(links)
         wrap_row = Gtk.ListBoxRow(activatable=False, selectable=False)
@@ -867,7 +867,7 @@ class AppsPages(PageGroup):
         bar_icon_item = self._bar_icon_for(app)
         if bar_icon_item is not None:
             tray_sub.append((_("Choose bar icon…"), lambda it=bar_icon_item: self._open_bar_icon_picker(it), ()))
-        tray_sub.append((_("Open Bar settings"), lambda: self.app.show_page("bar"), ()))
+        tray_sub.append((_("Open Bar settings"), lambda: self.app.show_page("bar", return_to="apps"), ()))
         items.append((_("Tray & bar"), tray_sub, ("submenu",)))
         items.append((_("Details…"), lambda: self.maprisma_details(app), ()))
         if app.get("folder"):

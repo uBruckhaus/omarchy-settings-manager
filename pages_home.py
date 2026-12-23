@@ -193,7 +193,7 @@ class HomePages(PageGroup):
     def _open_step(self, page_key: str) -> None:
         if page_key == "shortcuts" and getattr(self.app, "shortcuts_pages", None) is not None:
             self.app.shortcuts_pages.set_filter_mode("essentials")
-        self.app.show_page(page_key)
+        self.app.show_page(page_key, return_to="home")
 
     def _render(self, body: Gtk.Box, snap: dict) -> None:
         clear(body)
@@ -262,7 +262,7 @@ class HomePages(PageGroup):
                 badge.set_valign(Gtk.Align.CENTER)
                 row.add_suffix(badge)
             row.add_suffix(Gtk.Image(icon_name="go-next-symbolic", pixel_size=14))
-            row.connect("activated", lambda *_a, pk=page_key: self.app.show_page(pk))
+            row.connect("activated", lambda *_a, pk=page_key: self.app.show_page(pk, return_to="home"))
             status_group.add(row)
 
         theme_name = snap.get("theme") or _("Current theme")

@@ -739,7 +739,13 @@ class SettingsManager(Adw.Application):
         self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
                                                tooltip_text=_("Toggle sidebar"), visible=False)
         header.pack_start(self.sidebar_toggle)
-        self.back_button = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=_("Back (Backspace)"), visible=False)
+        self.back_button = Gtk.Button(tooltip_text=_("Back (Backspace)"), visible=False)
+        self._back_box = Gtk.Box(spacing=4)
+        self._back_box.append(Gtk.Image(icon_name="go-previous-symbolic", pixel_size=14))
+        self._back_label = Gtk.Label(label="")
+        self._back_label.set_visible(False)
+        self._back_box.append(self._back_label)
+        self.back_button.set_child(self._back_box)
         self.back_button.connect("clicked", lambda *_: self.go_back())
         header.pack_start(self.back_button)
         self.legend_button = Gtk.MenuButton(
@@ -821,6 +827,7 @@ class SettingsManager(Adw.Application):
         self._recent_pages: list[str] = []
         self._nav_history: list[str] = []
         self._nav_index: int = -1
+        self._return_page: str = ""
         self.show_page("system_apps" if self.page_hidden("home") else "home")
 
     # --- sidebar -------------------------------------------------------------------------------
@@ -1174,8 +1181,10 @@ class SettingsManager(Adw.Application):
             if self.split_view.get_collapsed() and self.split_view.get_show_sidebar():
                 self.split_view.set_show_sidebar(False)
                 return True
-            if self.current_page() == "detail":
+            if self.current_page() == "detail" or getattr(self, "_return_page", ""):
                 self.go_back()
+            else:
+                self.window.close()
             return True
         if ctrl and keyval in (Gdk.KEY_k, Gdk.KEY_K):
             self.open_quick_search()
@@ -1195,7 +1204,9 @@ class SettingsManager(Adw.Application):
                 screenshot.take(self)
                 return True
             return False
-        if keyval == Gdk.KEY_BackSpace and not typing and self.current_page() == "detail":
+        if keyval == Gdk.KEY_BackSpace and not typing and (
+            self.current_page() == "detail" or getattr(self, "_return_page", "")
+        ):
             self.go_back()
             return True
         if ctrl and Gdk.KEY_1 <= keyval <= Gdk.KEY_9:
@@ -1244,18 +1255,32 @@ class SettingsManager(Adw.Application):
     def current_page(self) -> str:
         return self.stack.get_visible_child_name() or "system_apps"
 
-    def show_page(self, key: str, _from_history: bool = False):
+    def show_page(self, key: str, _from_history: bool = False, return_to: str = ""):
         if key != "detail" and key not in PAGE_MAP:
             return
         if self.system_page_hidden(key):
             key = "system_apps"
+        if key != "detail":
+            self._return_page = return_to if (return_to and return_to != key and return_to in PAGE_MAP) else ""
         self.stack.set_visible_child_name(key)
-        self.back_button.set_visible(key == "detail")
+        ret = getattr(self, "_return_page", "")
+        self.back_button.set_visible(key == "detail" or bool(ret))
+        if hasattr(self, "_back_label"):
+            if ret and key != "detail" and ret in PAGE_MAP:
+                self._back_label.set_text(f"{_(PAGE_MAP[ret][1])} · ⌫")
+                self._back_label.set_visible(True)
+            else:
+                self._back_label.set_text("")
+                self._back_label.set_visible(False)
         if key == "detail":
             plugin = self.plugin(self.detail_id)
             self.page_title.set_text(plugin["name"] if plugin else _("Plugin"))
         else:
-            self.page_title.set_text(_(PAGE_MAP[key][1]))
+            page_name = _(PAGE_MAP[key][1])
+            if ret and ret in PAGE_MAP:
+                self.page_title.set_text(f"{_(PAGE_MAP[ret][1])} › {page_name}")
+            else:
+                self.page_title.set_text(page_name)
             self.sidebar_view.select(key)
             recent = getattr(self, "_recent_pages", None)
             if isinstance(recent, list):
@@ -1338,6 +1363,14 @@ class SettingsManager(Adw.Application):
             self.split_view.set_show_sidebar(False)
 
     def go_back(self):
+        if self.current_page() == "detail":
+            self.show_page(getattr(self, "detail_from", "system_apps"))
+            return
+        ret = getattr(self, "_return_page", "")
+        if ret:
+            self._return_page = ""
+            self.show_page(ret)
+            return
         self.show_page(getattr(self, "detail_from", "system_apps"))
 
     # --- theme ---------------------------------------------------------------------------------

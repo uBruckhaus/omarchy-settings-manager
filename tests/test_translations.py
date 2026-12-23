@@ -440,6 +440,15 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
         self.assertEqual(app._nav_index, 2)
         self.assertEqual(visited[-1], ("displays", True))
 
+        # Return-path navigation (Overview -> target page -> Back)
+        app._return_page = "home"
+        app.current_page = lambda: "displays"
+        returned = []
+        app.show_page = lambda key, **_kw: returned.append(key)
+        app.go_back()
+        self.assertEqual(app._return_page, "")
+        self.assertEqual(returned, ["home"])
+
         # Apps auto-refresh on focus return after terminal install
         import pages_apps
         refreshed = []
