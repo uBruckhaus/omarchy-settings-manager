@@ -31,9 +31,9 @@ RELEASE_PINS: dict[str, tuple[str, dict[str, tuple[str, str, int]]]] = {
     "maprisma/chords": ("v1.7.26", {
         "x86_64": ("Maprisma-Chords-1.7.26-x86_64.AppImage",
                    "d37a7f9100b1ef076d50b4c3f3ed331f724db783634d6a80a954632bb357b759", 53262840)}),
-    "maprisma/ai-monitor": ("v0.3.7", {
-        "x86_64": ("Maprisma-AI-Journal-0.3.7-x86_64.AppImage",
-                   "4ff0cd454093f002f68fd4b75d4e3d38aefeb7c46d3b4ccf985869517e51e228", 24271352)}),
+    "maprisma/ai-monitor": ("v0.3.8", {
+        "x86_64": ("Maprisma-AI-Journal-0.3.8-x86_64.AppImage",
+                   "a2992f13c29229d57c016fc02bbb0f2dc2d6012d600ca5384fb4530b80c776a8", 24271352)}),
     "maprisma/control": ("v0.3.7", {
         "x86_64": ("Maprisma-Control-0.3.7-x86_64.AppImage",
                    "caac552d5c84c3ff243ad33c7a35be6abf7193e49d5f163c3e8c4983cab383cb", 12397048)}),
