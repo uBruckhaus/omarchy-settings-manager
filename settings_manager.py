@@ -1701,6 +1701,20 @@ class SettingsManager(Adw.Application):
 
     def act_put(self, plugin: dict, section: str = ""):
         where = _(SECTION_NAMES[section]) if section else _("its usual place")
+        places = plugin.get("places") or []
+        if section and places:
+            from_sec, from_idx = places[0]
+            if from_sec == section:
+                self.toast(_("{0} is in the bar: {1}.").format(plugin["name"], where))
+                return
+            expected = self.shown([from_sec, section])
+            target_idx = len(self.data["layout"].get(section, []))
+            self.job(
+                _("Switching on {0}…").format(plugin["name"]),
+                lambda: core.move(plugin["id"], from_sec, from_idx, section, target_idx, expected),
+                _("{0} is in the bar: {1}.").format(plugin["name"], where),
+            )
+            return
         if "bar-widget" in plugin["kinds"]:
             done = _("{0} is in the bar: {1}.").format(plugin["name"], where)
         else:
