@@ -14,6 +14,7 @@ Refresh. Every dynamic text placed into a row, group or dialog passes through ``
 
 from __future__ import annotations
 
+import math
 import os
 import time
 
@@ -27,6 +28,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E4
 import apps_core  # noqa: E402
 import release_pins  # noqa: E402
 import system_core  # noqa: E402
+import theme as app_theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
 from ui_helpers import (  # noqa: E402
@@ -67,6 +69,292 @@ HOW_NAMES = {
     "source": N_("built from source"),
     "desktop": N_("launcher only"),
 }
+
+MAPRISMA_CATEGORIES: tuple[tuple[str, str, str], ...] = (
+    ("ai", N_("AI & Agents"), N_("Visual agent maps, model benchmarks, and local LLM & AI activity monitors.")),
+    ("desktop", N_("Desktop & Customization"), N_("Cross-desktop settings, launchers, themes, clipboard, and notifications.")),
+    ("media", N_("Media, Audio & Everyday"), N_("World radio, music chords, voice dictation, captions, and price tracking.")),
+    ("monitors", N_("Monitors & Hardware"), N_("Smart lights, Wi-Fi network maps, and Bluetooth device monitors.")),
+    ("other", N_("More from Maprisma"), N_("Additional Maprisma apps published on GitHub.")),
+)
+
+# key -> (category, preview_kind, tagline, summary, highlights)
+MAPRISMA_SHOWCASE: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
+    "maprisma": (
+        "ai", "graph",
+        N_("Visual map of your AI agents, MCP servers, local LLMs, and skills"),
+        N_("Design and wire up Claude, Codex, Gemini, Ollama, and MCP tools by dragging connections on an interactive canvas. Includes subagents, Smart Check diagnostics, and usage tracking."),
+        (N_("Interactive AI map"), N_("MCP & Skills"), N_("Local & Cloud")),
+    ),
+    "playground": (
+        "ai", "arena",
+        N_("Benchmark and compare AI models head-to-head"),
+        N_("Pit local and cloud AI models against each other in chess, speed & cost tests, and vision tasks — all from one clean native desktop window."),
+        (N_("Head-to-head tests"), N_("Speed & cost"), N_("Local & Cloud")),
+    ),
+    "ai-monitor": (
+        "ai", "chart",
+        N_("Track AI sessions, topics, and coding-agent activity"),
+        N_("Keep an automatic plain-language log of what your AI assistants worked on across projects without cluttering your terminal or leaking secrets."),
+        (N_("Session timeline"), N_("MCP integration"), N_("Privacy-first")),
+    ),
+    "llm": (
+        "ai", "chart",
+        N_("Live GPU VRAM, KV-cache, and local LLM monitor"),
+        N_("See which models are resident on your GPU in llama.cpp, Ollama, LM Studio, or vLLM, monitor VRAM spill, and free GPU memory in one click."),
+        (N_("GPU VRAM split"), N_("Multi-runtime"), N_("One-click free GPU")),
+    ),
+    "settings": (
+        "desktop", "settings",
+        N_("Full cross-desktop control center for Linux & macOS"),
+        N_("Manage displays, themes, shortcuts, apps, audio, storage, and hardware from one unified, customizable settings app across Omarchy, GNOME, KDE, COSMIC, and macOS."),
+        (N_("Cross-desktop"), N_("Display canvas"), N_("Custom sidebar")),
+    ),
+    "launcher": (
+        "desktop", "grid",
+        N_("Fast app launcher with global shortcuts & tray control"),
+        N_("Launch desktop apps, web apps, and AppImages instantly, organize folders, bind global keyboard shortcuts, and control running tray apps."),
+        (N_("Instant search"), N_("Global shortcuts"), N_("Tray & folders")),
+    ),
+    "theme": (
+        "desktop", "theme",
+        N_("Theme gallery, wallpaper manager & Wallhaven search"),
+        N_("Preview and switch themes with live swatches, organize per-theme wallpapers by drag-and-drop, and discover curated backgrounds from Wallhaven."),
+        (N_("Live previews"), N_("Wallhaven search"), N_("Per-theme walls")),
+    ),
+    "control": (
+        "desktop", "default",
+        N_("Quick-access desktop bar and tray control hub"),
+        N_("A compact desktop applet and system tray companion giving one-click access to your Maprisma ecosystem."),
+        (N_("Tray & bar hub"), N_("Lightweight"), N_("Quick actions")),
+    ),
+    "clipboard": (
+        "desktop", "default",
+        N_("Smart searchable clipboard history & pinned snippets"),
+        N_("Never lose copied text or images again — search recent items, pin favorites, and paste cleanly on Wayland and X11."),
+        (N_("Instant history"), N_("Pinned items"), N_("Wayland-ready")),
+    ),
+    "notifier": (
+        "desktop", "default",
+        N_("Clean notification center, history & Do Not Disturb"),
+        N_("Review missed desktop notifications, filter noisy apps, and toggle quiet hours from a distraction-free panel."),
+        (N_("History log"), N_("Do Not Disturb"), N_("Clean UI")),
+    ),
+    "radio": (
+        "media", "radio",
+        N_("Interactive world map of live radio stations & guides"),
+        N_("Spin the globe to tune into thousands of radio stations worldwide with curated regional programme guides and instant playback."),
+        (N_("World radio map"), N_("Signed guides"), N_("Favorites")),
+    ),
+    "chords": (
+        "media", "chords",
+        N_("Chord progressions, voicings & musical practice companion"),
+        N_("Explore chord shapes, scales, and progressions interactively with clean visual keyboard and fretboard diagrams."),
+        (N_("Visual voicings"), N_("Progressions"), N_("Practice tool")),
+    ),
+    "narrator": (
+        "media", "audio",
+        N_("On-demand screen OCR & neural text-to-speech reader"),
+        N_("Select any region on screen to extract text with local OCR and listen with natural local neural voices like Kokoro or Piper."),
+        (N_("Local OCR"), N_("Neural voices"), N_("Hands-free")),
+    ),
+    "video": (
+        "media", "audio",
+        N_("Live speech-to-text captions & real-time translation"),
+        N_("Turn system audio or your microphone into floating Wayland subtitles translated live into your preferred language."),
+        (N_("Live captions"), N_("Real-time translate"), N_("Local Whisper")),
+    ),
+    "dictation": (
+        "media", "audio",
+        N_("Fast local Whisper voice-to-text dictation anywhere"),
+        N_("Hold a key, speak naturally, and have text typed directly into any focused app using local Vulkan-accelerated whisper.cpp."),
+        (N_("100% local"), N_("Vulkan Whisper"), N_("Auto-type")),
+    ),
+    "price-watch": (
+        "media", "chart",
+        N_("Track product prices and get notified when deals drop"),
+        N_("Monitor products across shops, visualize price history trends, and receive instant desktop alerts when a target price is hit."),
+        (N_("Price history"), N_("Target alerts"), N_("Local storage")),
+    ),
+    "lights": (
+        "monitors", "default",
+        N_("Philips Hue room, scene & brightness control"),
+        N_("Control rooms, brightness, color temperature, and scenes on your local Philips Hue bridge over pinned TLS."),
+        (N_("Local CLIP v2"), N_("Scenes & rooms"), N_("Instant toggle")),
+    ),
+    "wlan": (
+        "monitors", "chart",
+        N_("Live Wi-Fi device scanner, network map & mesh view"),
+        N_("Discover every device on your Wi-Fi, spot newcomers, organize groups, and inspect FRITZ!Box mesh topology."),
+        (N_("Device map"), N_("New-device alerts"), N_("FRITZ!Box mesh")),
+    ),
+    "bluetooth": (
+        "monitors", "default",
+        N_("Wireless battery levels, pairing & Logitech HID++"),
+        N_("Monitor battery levels for mice, keyboards, and headphones, pair devices, and tune Logitech Unifying/Bolt DPI and SmartShift."),
+        (N_("Battery monitor"), N_("Quick pairing"), N_("Logitech HID++")),
+    ),
+}
+
+
+def _rounded_rect(cr, x: float, y: float, w: float, h: float, r: float) -> None:
+    r = max(0.0, min(r, w / 2.0, h / 2.0))
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
+    cr.arc(x + w - r, y + h - r, r, 0, math.pi / 2)
+    cr.arc(x + r, y + h - r, r, math.pi / 2, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+
+
+def _build_maprisma_preview(kind: str, app_window) -> Gtk.DrawingArea:
+    """Crisp, theme-aware miniature UI preview card drawn with Cairo (offline, HiDPI-clean)."""
+    area = Gtk.DrawingArea(content_width=136, content_height=78)
+    area.set_valign(Gtk.Align.START)
+
+    def _draw(_area, cr, w, h):
+        palette = getattr(app_window, "theme_colors", None) or app_theme.effective_colors(app_theme.read_colors())
+        fg = app_theme._hex_to_rgb(palette.get("foreground", "")) or (0.80, 0.84, 0.96)
+        acc = app_theme._hex_to_rgb(palette.get("accent", "")) or (0.35, 0.62, 0.95)
+        grn = app_theme._hex_to_rgb(palette.get("green", "")) or (0.45, 0.80, 0.55)
+        yel = app_theme._hex_to_rgb(palette.get("yellow", "")) or (0.95, 0.80, 0.45)
+
+        # Mini window frame
+        _rounded_rect(cr, 1, 1, w - 2, h - 2, 8)
+        cr.set_source_rgba(*fg, 0.06)
+        cr.fill_preserve()
+        cr.set_line_width(1.0)
+        cr.set_source_rgba(*fg, 0.18)
+        cr.stroke()
+
+        # Tiny window header dots
+        for i, col in enumerate((acc, grn, yel)):
+            cr.set_source_rgba(*col, 0.75)
+            cr.arc(10 + i * 7, 9, 2.2, 0, 2 * math.pi)
+            cr.fill()
+        cr.set_source_rgba(*fg, 0.14)
+        cr.rectangle(1, 16, w - 2, 1)
+        cr.fill()
+
+        if kind == "graph":
+            nodes = ((28, 36, acc), (70, 28, grn), (108, 38, acc), (48, 60, yel), (92, 60, grn))
+            edges = ((0, 1), (1, 2), (0, 3), (1, 3), (1, 4), (2, 4))
+            cr.set_line_width(1.4)
+            cr.set_source_rgba(*acc, 0.45)
+            for a, b in edges:
+                cr.move_to(nodes[a][0], nodes[a][1])
+                cr.line_to(nodes[b][0], nodes[b][1])
+                cr.stroke()
+            for nx, ny, col in nodes:
+                cr.set_source_rgba(*col, 0.28)
+                cr.arc(nx, ny, 8, 0, 2 * math.pi)
+                cr.fill()
+                cr.set_source_rgba(*col, 0.95)
+                cr.arc(nx, ny, 4, 0, 2 * math.pi)
+                cr.fill()
+        elif kind == "settings":
+            _rounded_rect(cr, 7, 22, 32, 48, 4)
+            cr.set_source_rgba(*fg, 0.10)
+            cr.fill()
+            for i in range(4):
+                cr.set_source_rgba(*(acc if i == 1 else fg), 0.75 if i == 1 else 0.25)
+                _rounded_rect(cr, 11, 27 + i * 10, 24, 5, 2)
+                cr.fill()
+            for i in range(3):
+                _rounded_rect(cr, 45, 23 + i * 16, 82, 12, 4)
+                cr.set_source_rgba(*fg, 0.09)
+                cr.fill()
+                _rounded_rect(cr, 108, 26 + i * 16, 14, 6, 3)
+                cr.set_source_rgba(*(acc if i != 2 else fg), 0.85 if i != 2 else 0.25)
+                cr.fill()
+        elif kind == "grid":
+            _rounded_rect(cr, 12, 22, w - 24, 9, 4)
+            cr.set_source_rgba(*fg, 0.12)
+            cr.fill()
+            for row in range(2):
+                for col in range(4):
+                    x = 12 + col * 29
+                    y = 36 + row * 19
+                    _rounded_rect(cr, x, y, 24, 15, 4)
+                    cr.set_source_rgba(*(acc if (row == 0 and col == 1) else fg), 0.35 if (row == 0 and col == 1) else 0.11)
+                    cr.fill()
+        elif kind == "theme":
+            swatches = (acc, grn, yel, fg)
+            for i, col in enumerate(swatches):
+                x = 10 + i * 30
+                _rounded_rect(cr, x, 24, 24, 44, 5)
+                cr.set_source_rgba(*col, 0.28)
+                cr.fill_preserve()
+                cr.set_line_width(1.4 if i == 0 else 0.8)
+                cr.set_source_rgba(*col, 0.9 if i == 0 else 0.45)
+                cr.stroke()
+        elif kind == "arena":
+            for i, (val, col) in enumerate(((0.85, acc), (0.68, grn), (0.52, yel))):
+                y = 26 + i * 16
+                _rounded_rect(cr, 12, y, w - 24, 9, 4)
+                cr.set_source_rgba(*fg, 0.10)
+                cr.fill()
+                _rounded_rect(cr, 12, y, (w - 24) * val, 9, 4)
+                cr.set_source_rgba(*col, 0.80)
+                cr.fill()
+        elif kind == "chords":
+            for i in range(7):
+                x = 12 + i * 16
+                _rounded_rect(cr, x, 24, 14, 44, 3)
+                hi = i in (0, 2, 4)
+                cr.set_source_rgba(*(acc if hi else fg), 0.35 if hi else 0.12)
+                cr.fill()
+            for i in (0, 1, 3, 4, 5):
+                x = 22 + i * 16
+                _rounded_rect(cr, x, 24, 9, 25, 2)
+                cr.set_source_rgba(*fg, 0.45)
+                cr.fill()
+        elif kind == "radio":
+            cr.set_source_rgba(*acc, 0.22)
+            cr.arc(42, 47, 20, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(*acc, 0.85)
+            cr.set_line_width(1.3)
+            cr.arc(42, 47, 20, 0, 2 * math.pi)
+            cr.stroke()
+            cr.arc(42, 47, 10, 0, 2 * math.pi)
+            cr.stroke()
+            heights = (12, 22, 30, 18, 26, 14)
+            for i, bh in enumerate(heights):
+                _rounded_rect(cr, 74 + i * 9, 47 - bh / 2, 5, bh, 2)
+                cr.set_source_rgba(*(grn if i % 2 else acc), 0.82)
+                cr.fill()
+        elif kind == "audio":
+            heights = (10, 22, 34, 24, 38, 28, 16, 30, 20, 12)
+            for i, bh in enumerate(heights):
+                _rounded_rect(cr, 14 + i * 11, 47 - bh / 2, 6, bh, 3)
+                cr.set_source_rgba(*(acc if i % 3 else grn), 0.80)
+                cr.fill()
+        elif kind == "chart":
+            pts = ((12, 60), (32, 50), (50, 54), (70, 36), (90, 40), (110, 26), (124, 30))
+            cr.move_to(pts[0][0], 68)
+            for px, py in pts:
+                cr.line_to(px, py)
+            cr.line_to(pts[-1][0], 68)
+            cr.close_path()
+            cr.set_source_rgba(*acc, 0.18)
+            cr.fill()
+            cr.set_line_width(2.0)
+            cr.set_source_rgba(*acc, 0.92)
+            cr.move_to(*pts[0])
+            for px, py in pts[1:]:
+                cr.line_to(px, py)
+            cr.stroke()
+        else:
+            _rounded_rect(cr, 12, 25, w - 24, 18, 5)
+            cr.set_source_rgba(*acc, 0.22)
+            cr.fill()
+            _rounded_rect(cr, 12, 49, (w - 24) * 0.65, 14, 5)
+            cr.set_source_rgba(*fg, 0.12)
+            cr.fill()
+
+    area.set_draw_func(_draw)
+    return area
 
 
 class AppsPages(PageGroup):
@@ -296,6 +584,138 @@ class AppsPages(PageGroup):
     def _maprisma_update(self, app: dict) -> str:
         return apps_core.maprisma_update(app, self.releases)
 
+    def _showcase_of(self, app: dict) -> tuple[str, str, str, str, tuple[str, ...]]:
+        key = app.get("key") or ""
+        if key in MAPRISMA_SHOWCASE:
+            return MAPRISMA_SHOWCASE[key]
+        desc = app.get("description") or _("Cross-desktop Maprisma application on GitHub.")
+        return ("other", "default", desc, desc, (N_("Open Source"), N_("Cross-desktop")))
+
+    def _build_maprisma_explainer(self) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup(title=_("Omarchy plugins vs. Maprisma apps"))
+        row = Adw.ExpanderRow(
+            title=escape(_("What is the difference?")),
+            subtitle=escape(_("Omarchy plugins live in the top bar; Maprisma apps are full standalone desktop apps.")),
+        )
+        row.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic", pixel_size=20))
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(body, f"set_margin_{side}")(12)
+        body.append(label(
+            _("• Omarchy plugins (Plugins page): lightweight Quickshell bar widgets and popups built specifically for the Omarchy/Hyprland top bar."),
+            ("sm-dim",), wrap=True,
+        ))
+        body.append(label(
+            _("• Maprisma apps (this page): standalone native apps (AppImage or release bundle) with full windows, deeper features, and optional tray applets — built for Omarchy, GNOME, KDE, COSMIC, and macOS."),
+            ("sm-dim",), wrap=True,
+        ))
+        links = Gtk.Box(spacing=8)
+        site_btn = Gtk.Button(label=_("Explore maprisma.com"), css_classes=["flat"])
+        site_btn.connect("clicked", lambda *_: self.app.open_uri("https://maprisma.com"))
+        links.append(site_btn)
+        if not self.app.system_page_hidden("plugins"):
+            plg_btn = Gtk.Button(label=_("Open Plugins"), css_classes=["flat"])
+            plg_btn.connect("clicked", lambda *_: self.app.show_page("plugins"))
+            links.append(plg_btn)
+        body.append(links)
+        wrap_row = Gtk.ListBoxRow(activatable=False, selectable=False)
+        wrap_row.set_child(body)
+        row.add_row(wrap_row)
+        group.add(row)
+        return group
+
+    def _build_expandable_card(self, app: dict, *, installed: bool, data: dict | None = None) -> Adw.ExpanderRow:
+        _cat, preview_kind, tagline_en, summary_en, highlights = self._showcase_of(app)
+        tagline = _(tagline_en)
+        summary = _(summary_en)
+
+        if installed:
+            meta = [p for p in (app.get("version"), _(HOW_NAMES.get(app.get("how"), "launcher only"))) if p]
+            if app.get("older"):
+                meta.append(ngettext("{0} older copy", "{0} older copies", len(app["older"])).format(len(app["older"])))
+            subtitle = " · ".join([*meta, tagline]) if tagline else " · ".join(meta)
+        else:
+            release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
+            image = (release or {}).get("appimage")
+            if image:
+                badge_info = _("{0} · AppImage, {1}").format(release["version"] or release["tag"], format_bytes(image["size"]))
+            elif app.get("release") and self.checking_releases:
+                badge_info = _("Asking GitHub…")
+            elif app.get("release"):
+                badge_info = _("No release AppImage found for this computer")
+            elif app.get("discovered") or app.get("github_ready"):
+                badge_info = _("Available on GitHub")
+            else:
+                badge_info = _("Built from source")
+            subtitle = f"{tagline} · {badge_info}" if tagline else badge_info
+
+        row = Adw.ExpanderRow(title=escape(app["name"]), subtitle=escape(subtitle))
+        row.set_title_lines(1)
+        row.set_subtitle_lines(2)
+        row.add_prefix(self.icon(app.get("icon") or ""))
+
+        if installed:
+            update = self._maprisma_update(app)
+            if update:
+                row.add_suffix(_pill("→ " + update, "sm-pill", _("Update available: {0}").format(update)))
+            if app.get("running"):
+                row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
+            row.add_suffix(self._menu(lambda: self.maprisma_menu(app, data or {})))
+        else:
+            release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
+            image = (release or {}).get("appimage")
+            if image:
+                button = Gtk.Button(label=_("Install"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+                button.connect("clicked", lambda *_a: self.confirm_install(app))
+                row.add_suffix(button)
+            url = _github(app.get("repo", ""))
+            if url:
+                row.add_suffix(self._menu(lambda u=url: [(_("Open on GitHub"), lambda: self.app.open_uri(u), ())]))
+
+        # Expanded detail card with miniature preview, full description, highlight chips & actions
+        detail = Gtk.Box(spacing=14)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(detail, f"set_margin_{side}")(12)
+        detail.append(_build_maprisma_preview(preview_kind, self.app))
+
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, hexpand=True)
+        info.append(label(summary, ("sm-dim",), wrap=True))
+
+        chips = Adw.WrapBox(child_spacing=6, line_spacing=6)
+        for hi in highlights:
+            chips.append(label(_(hi), ("sm-pill-dim",)))
+        info.append(chips)
+
+        actions = Adw.WrapBox(child_spacing=6, line_spacing=6)
+        if installed:
+            if apps_core.open_argv(app):
+                open_btn = Gtk.Button(label=_("Open"), css_classes=["suggested-action"])
+                open_btn.connect("clicked", lambda *_a: self.launch(
+                    apps_core.open_argv(app), _("Starting {0}…").format(app["name"])))
+                actions.append(open_btn)
+            det_btn = Gtk.Button(label=_("Details…"), css_classes=["flat"])
+            det_btn.connect("clicked", lambda *_a: self.maprisma_details(app))
+            actions.append(det_btn)
+        else:
+            release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
+            if (release or {}).get("appimage"):
+                inst_btn = Gtk.Button(label=_("Install AppImage"), css_classes=["suggested-action"])
+                inst_btn.connect("clicked", lambda *_a: self.confirm_install(app))
+                actions.append(inst_btn)
+        url = _github(app.get("repo", ""))
+        if url:
+            gh_btn = Gtk.Button(label=_("Open on GitHub"), css_classes=["flat"])
+            gh_btn.connect("clicked", lambda *_a, u=url: self.app.open_uri(u))
+            actions.append(gh_btn)
+        info.append(actions)
+        detail.append(info)
+
+        detail_row = Gtk.ListBoxRow(activatable=False, selectable=False)
+        detail_row.set_child(detail)
+        row.add_row(detail_row)
+        return row
+
     def render_maprisma(self) -> None:
         box = self.lists["apps"]
         data = self.data.get("apps")
@@ -303,13 +723,19 @@ class AppsPages(PageGroup):
             return
         clear(box)
         words = self._query("apps")
-        installed = [a for a in data.get("installed", [])
-                     if self._matches(words, a["name"], a.get("repo"), a.get("how"), a.get("id"))]
+
+        def _match_app(app: dict) -> bool:
+            _cat, _pk, tag_en, sum_en, his = self._showcase_of(app)
+            return self._matches(
+                words, app["name"], app.get("repo"), app.get("how"), app.get("id"),
+                app.get("description"), tag_en, _(tag_en), sum_en, _(sum_en), *his,
+            )
+
+        installed = [a for a in data.get("installed", []) if _match_app(a)]
         extra = apps_core.filter_discovered_apps(
             self.discovered_apps, data.get("installed", []), data.get("available", [])
         )
-        available = [a for a in [*data.get("available", []), *extra]
-                     if self._matches(words, a["name"], a.get("repo"), a.get("description"))]
+        available = [a for a in [*data.get("available", []), *extra] if _match_app(a)]
         if self.checking_releases:
             self._set_status("apps", self._checking_text())
         elif self.releases_at:
@@ -324,6 +750,10 @@ class AppsPages(PageGroup):
             elif self.org_fetch_failed:
                 text += " " + _("GitHub couldn't be reached (offline or rate limit).")
             self._set_status("apps", text)
+
+        if not words:
+            box.append(self._build_maprisma_explainer())
+
         if not installed and not available:
             box.append(_status_page(_("No app matches") if words else _("No Maprisma apps found")))
             return
@@ -335,62 +765,30 @@ class AppsPages(PageGroup):
                 group.add(self.maprisma_row(app, data))
             box.append(group)
         if available:
-            group = Adw.PreferencesGroup(
-                title=escape(_("Not installed yet")),
-                description=escape(_("Apps with a reviewed AppImage can be installed here; the others are "
-                                     "available on GitHub.")))
+            by_cat: dict[str, list[dict]] = {cid: [] for cid, _t, _d in MAPRISMA_CATEGORIES}
             for app in available:
-                group.add(self.available_row(app))
-            box.append(group)
+                cat = self._showcase_of(app)[0]
+                by_cat.setdefault(cat, []).append(app)
+            for cid, ctitle, cdesc in MAPRISMA_CATEGORIES:
+                items = by_cat.get(cid) or []
+                if not items:
+                    continue
+                group = Adw.PreferencesGroup(
+                    title=escape(_(ctitle)),
+                    description=escape(_(cdesc)),
+                )
+                for app in items:
+                    group.add(self.available_row(app))
+                box.append(group)
         box.append(label(_("Updates and removals of Maprisma apps installed from a release archive go through "
                            "Maprisma Settings, which swaps a running app safely and keeps a record of its files."),
                          ("sm-dim",), wrap=True))
 
-    def maprisma_row(self, app: dict, data: dict) -> Adw.ActionRow:
-        parts = [p for p in (app.get("version"), _(HOW_NAMES.get(app.get("how"), "launcher only"))) if p]
-        if app.get("older"):
-            parts.append(ngettext("{0} older copy", "{0} older copies", len(app["older"])).format(len(app["older"])))
-        row = Adw.ActionRow(title=escape(app["name"]), subtitle=escape(" · ".join(parts)), activatable=True)
-        row.set_title_lines(1)
-        row.set_subtitle_lines(1)
-        row.add_prefix(self.icon(app.get("icon") or ""))
-        update = self._maprisma_update(app)
-        if update:
-            row.add_suffix(_pill("→ " + update, "sm-pill", _("Update available: {0}").format(update)))
-        if app.get("running"):
-            row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
-        row.add_suffix(self._menu(lambda: self.maprisma_menu(app, data)))
-        row.connect("activated", lambda *_a: self.maprisma_details(app))
-        return row
+    def maprisma_row(self, app: dict, data: dict) -> Adw.ExpanderRow:
+        return self._build_expandable_card(app, installed=True, data=data)
 
-    def available_row(self, app: dict) -> Adw.ActionRow:
-        # Only the release pinned with this plugin version is offered (never GitHub's current "latest").
-        release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
-        image = (release or {}).get("appimage")
-        if image:
-            subtitle = _("{0} · AppImage, {1}").format(release["version"] or release["tag"],
-                                                       format_bytes(image["size"]))
-        elif app.get("release") and self.checking_releases:
-            subtitle = _("Asking GitHub…")
-        elif app.get("release"):
-            subtitle = _("No release AppImage found for this computer")
-        elif app.get("discovered") or app.get("github_ready"):
-            desc = app.get("description") or ""
-            subtitle = _("Available on GitHub · {0}").format(desc) if desc else _("Available on GitHub")
-        else:
-            subtitle = _("Built from source")
-        row = Adw.ActionRow(title=escape(app["name"]), subtitle=escape(subtitle))
-        row.set_title_lines(1)
-        row.set_subtitle_lines(1)
-        row.add_prefix(self.icon(app.get("icon") or ""))
-        if image:
-            button = Gtk.Button(label=_("Install"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
-            button.connect("clicked", lambda *_a: self.confirm_install(app))
-            row.add_suffix(button)
-        url = _github(app.get("repo", ""))
-        if url:
-            row.add_suffix(self._menu(lambda u=url: [(_("Open on GitHub"), lambda: self.app.open_uri(u), ())]))
-        return row
+    def available_row(self, app: dict) -> Adw.ExpanderRow:
+        return self._build_expandable_card(app, installed=False)
 
     def maprisma_menu(self, app: dict, data: dict) -> list:
         items = []

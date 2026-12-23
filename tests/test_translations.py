@@ -454,6 +454,15 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
         apps_page.on_window_active()
         self.assertEqual(refreshed, ["apps", "system_apps"])
 
+        # Every catalog app has a valid Maprisma showcase entry and category
+        import apps_core
+        cat_ids = {cid for cid, _t, _d in pages_apps.MAPRISMA_CATEGORIES}
+        for entry in apps_core.CATALOG:
+            self.assertIn(entry["key"], pages_apps.MAPRISMA_SHOWCASE, entry["key"])
+            cat, preview_kind, tag, summary, highlights = pages_apps.MAPRISMA_SHOWCASE[entry["key"]]
+            self.assertIn(cat, cat_ids)
+            self.assertTrue(preview_kind and tag and summary and highlights)
+
 
 if __name__ == "__main__":
     unittest.main()
