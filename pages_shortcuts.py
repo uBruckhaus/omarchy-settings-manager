@@ -524,8 +524,12 @@ class ShortcutDialog(Adw.Window):
                 if cat in sc.EDITABLE_CATEGORIES:
                     self._cat_dropdown.set_selected(sc.EDITABLE_CATEGORIES.index(cat))
             else:
-                self._target_mode = "command"
-                self._cat_dropdown.set_selected(0)
+                self._target_mode = "app" if self._initial_app is not None else "command"
+                self._cat_dropdown.set_selected(
+                    sc.EDITABLE_CATEGORIES.index("apps")
+                    if self._initial_app is not None and "apps" in sc.EDITABLE_CATEGORIES
+                    else 0
+                )
             for mid, btn in self._mode_buttons.items():
                 btn.set_active(mid == self._target_mode)
             self._sync_target_visibility()
