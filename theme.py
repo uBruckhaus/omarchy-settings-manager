@@ -136,7 +136,7 @@ def is_light(background: str) -> bool:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5
 
 
-def css(colors: dict, radius: int = 8) -> str:
+def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
     eff = effective_colors(colors)
     bg, fg, accent = eff["background"], eff["foreground"], eff["accent"]
     red, green, yellow, muted = eff["red"], eff["green"], eff["yellow"], eff["muted"]
@@ -212,4 +212,13 @@ def css(colors: dict, radius: int = 8) -> str:
             f"list.boxed-list > row:first-child {{ border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}\n"
             f"list.boxed-list > row:last-child {{ border-bottom-left-radius: {radius}px; border-bottom-right-radius: {radius}px; }}\n"
             f"window#settingsmanager-window button:not(.circular), window#settingsmanager-window entry "
-            f"{{ border-radius: {min(radius, 12)}px; }}\n")
+            f"{{ border-radius: {min(radius, 12)}px; }}\n"
+            + (
+                ".sm-sidebar row, .sm-group-head, .sm-bar-chip, .sm-icon-chip, .sm-icon-tile { "
+                "transition: background-color 140ms cubic-bezier(0.25, 1, 0.5, 1), "
+                "border-color 140ms cubic-bezier(0.25, 1, 0.5, 1), "
+                "color 140ms cubic-bezier(0.25, 1, 0.5, 1), "
+                "transform 110ms cubic-bezier(0.25, 1, 0.5, 1); }\n"
+                ".sm-bar-chip:active, .sm-icon-chip:active { transform: scale(0.97); }\n"
+                if animate else ""
+            ))

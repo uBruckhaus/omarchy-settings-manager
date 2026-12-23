@@ -391,6 +391,55 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
         self.assertEqual(snap["power_profile"], "balanced")
         self.assertGreaterEqual(snap["disk_total"], 0)
 
+    def test_phase3_css_transitions_profile_and_nav_history(self):
+        # Motion-safe CSS micro-transitions toggle cleanly
+        css_on = theme.css(theme.DEFAULTS, 8, animate=True)
+        css_off = theme.css(theme.DEFAULTS, 8, animate=False)
+        self.assertIn("transition: background-color 140ms", css_on)
+        self.assertNotIn("transition:", css_off)
+
+        # Profile export & import validation
+        groups = sm.sidebar_core.default_groups(sm.PAGE_KEYS)
+        exported = sm.export_profile_dict({
+            "corners": "rounded",
+            "check_updates": False,
+            "screenshot_key": True,
+            "show_builtin": True,
+            "show_maprisma": True,
+            "show_plugins": True,
+            "hidden_pages": ["optimize", "bogus"],
+            "sidebar_pinned": ["home"],
+            "welcome_seen": True,
+            "quickstart_dismissed": True,
+            "quickstart_done": ["theme"],
+            "sidebar_groups": groups,
+        })
+        self.assertEqual(exported["app"], "omarchy-settings-manager")
+        self.assertEqual(exported["hidden_pages"], ["optimize"])
+        self.assertTrue(exported["show_builtin"])
+        self.assertEqual(exported["sidebar_pinned"], ["home"])
+        imported = sm.import_profile_dict(exported)
+        self.assertIsNotNone(imported)
+        self.assertEqual(imported["corners"], "rounded")
+        self.assertEqual(imported["sidebar_pinned"], ["home"])
+        self.assertTrue(imported["show_builtin"])
+        self.assertEqual(imported["quickstart_done"], ["theme"])
+        self.assertIsNone(sm.import_profile_dict({"app": "other"}))
+        self.assertIsNone(sm.import_profile_dict("not-a-dict"))
+
+        # Navigation history back/forward
+        app = sm.SettingsManager.__new__(sm.SettingsManager)
+        app._nav_history = ["home", "theme", "displays"]
+        app._nav_index = 2
+        visited = []
+        app.show_page = lambda key, _from_history=False: visited.append((key, _from_history))
+        app.nav_back()
+        self.assertEqual(app._nav_index, 1)
+        self.assertEqual(visited[-1], ("theme", True))
+        app.nav_forward()
+        self.assertEqual(app._nav_index, 2)
+        self.assertEqual(visited[-1], ("displays", True))
+
 
 if __name__ == "__main__":
     unittest.main()

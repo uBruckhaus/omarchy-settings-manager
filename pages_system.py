@@ -339,6 +339,29 @@ class SystemPages:
             "selected": str(monitors[0].get("name") or "") if monitors else "",
         }
 
+        def _proposed_pos(name: str, dx: float, dy: float) -> str | None:
+            if (abs(dx) < 12 and abs(dy) < 12) or len(state["base_rects"]) < 2:
+                return None
+            sx, sy, sw, sh = state["base_rects"].get(name, (0.0, 0.0, 0.0, 0.0))
+            cx = sx + sw / 2.0 + dx
+            cy = sy + sh / 2.0 + dy
+            others = [r for k, r in state["base_rects"].items() if k != name]
+            if not others:
+                return None
+            ox_c = sum(r[0] + r[2] / 2.0 for r in others) / len(others)
+            oy_c = sum(r[1] + r[3] / 2.0 for r in others) / len(others)
+            vx, vy = cx - ox_c, cy - oy_c
+            if abs(vx) >= abs(vy):
+                return "auto-right" if vx >= 0 else "auto-left"
+            return "auto-down" if vy >= 0 else "auto-up"
+
+        _POS_BADGES = {
+            "auto-left": "← " + _("Left"),
+            "auto-right": "→ " + _("Right"),
+            "auto-up": "↑ " + _("Above"),
+            "auto-down": "↓ " + _("Below"),
+        }
+
         def draw(_area, cr, width, height):
             if width <= 20 or height <= 20:
                 return
@@ -409,7 +432,54 @@ class SystemPages:
                 cr.move_to(sx + max(4.0, (sw - ext.width) / 2.0), sy + sh / 2.0 + 2.0)
                 cr.show_text(name)
 
+            # Live drag snap-preview badge & dashed outline
+            if state["drag_name"]:
+                prop = _proposed_pos(state["drag_name"], state["dx"], state["dy"])
+                if prop and state["drag_name"] in state["rects"]:
+                    sx, sy, sw, sh = state["rects"][state["drag_name"]]
+                    cr.save()
+                    cr.set_dash([5.0, 4.0])
+                    cr.set_line_width(1.8)
+                    cr.set_source_rgba(*accent_rgb, 0.95)
+                    cr.rectangle(sx - 2.0, sy - 2.0, sw + 4.0, sh + 4.0)
+                    cr.stroke()
+                    cr.restore()
+                    badge = _POS_BADGES.get(prop, prop)
+                    cr.select_font_face("Sans", 0, 1)
+                    cr.set_font_size(11.0)
+                    ext = cr.text_extents(badge)
+                    bw = ext.width + 14.0
+                    bh = 20.0
+                    bx = max(6.0, min(width - bw - 6.0, sx + (sw - bw) / 2.0))
+                    by = max(6.0, sy - bh - 6.0 if sy > bh + 10.0 else sy + sh + 6.0)
+                    cr.set_source_rgba(*accent_rgb, 0.92)
+                    cr.rectangle(bx, by, bw, bh)
+                    cr.fill()
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.98)
+                    cr.move_to(bx + 7.0, by + 14.0)
+                    cr.show_text(badge)
+
         area.set_draw_func(draw)
+
+        def _apply_placement(name: str, pos: str) -> None:
+            if not name or self._display_applying:
+                return
+            self._display_applying = True
+
+            def _worker():
+                ok, msg, revert = hypr_core.apply_monitor_position_revertible(name, pos)
+                return {"ok": ok, "msg": msg, "revert": revert}
+
+            def _done(res):
+                if not isinstance(res, dict) or not res.get("ok"):
+                    self._display_applying = False
+                    err = res.get("msg") if isinstance(res, dict) else ""
+                    self.app.toast(err or _("Could not apply display settings."))
+                    self._finish_deferred_close()
+                    return
+                self._confirm_display_settings(res["revert"])
+
+            run_async(self.app, _worker, _done, busy_text=_("Applying display settings…"))
 
         drag = Gtk.GestureDrag(button=Gdk.BUTTON_PRIMARY)
 
@@ -439,49 +509,36 @@ class SystemPages:
             if not name or self._display_applying:
                 area.queue_draw()
                 return
-            if (abs(dx) < 12 and abs(dy) < 12) or len(state["base_rects"]) < 2:
-                area.queue_draw()
-                return
-            # Compute relative placement from original base_rects + final delta (applied once)
-            sx, sy, sw, sh = state["base_rects"].get(name, (0, 0, 0, 0))
-            cx = sx + sw / 2.0 + dx
-            cy = sy + sh / 2.0 + dy
-            others = [r for k, r in state["base_rects"].items() if k != name]
-            if not others:
-                area.queue_draw()
-                return
-            ox = sum(r[0] + r[2] / 2.0 for r in others) / len(others)
-            oy = sum(r[1] + r[3] / 2.0 for r in others) / len(others)
-            vx, vy = cx - ox, cy - oy
-            if abs(vx) >= abs(vy):
-                pos = "auto-right" if vx >= 0 else "auto-left"
-            else:
-                pos = "auto-down" if vy >= 0 else "auto-up"
+            pos = _proposed_pos(name, dx, dy)
             area.queue_draw()
-            self._display_applying = True
-
-            def _worker():
-                ok, msg, revert = hypr_core.apply_monitor_position_revertible(name, pos)
-                return {"ok": ok, "msg": msg, "revert": revert}
-
-            def _done(res):
-                if not isinstance(res, dict) or not res.get("ok"):
-                    self._display_applying = False
-                    err = res.get("msg") if isinstance(res, dict) else ""
-                    self.app.toast(err or _("Could not apply display settings."))
-                    self._finish_deferred_close()
-                    return
-                self._confirm_display_settings(res["revert"])
-
-            run_async(self.app, _worker, _done, busy_text=_("Applying display settings…"))
+            if not pos:
+                return
+            _apply_placement(name, pos)
 
         drag.connect("drag-begin", _begin)
         drag.connect("drag-update", _update)
         drag.connect("drag-end", _end)
         area.add_controller(drag)
 
+        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        wrap.append(area)
+        if len(monitors) >= 2:
+            bar = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+            bar.set_margin_bottom(8)
+            bar.set_margin_start(12)
+            bar.set_margin_end(12)
+            for pos_key, pos_label in (
+                ("auto-left", _("Left")),
+                ("auto-right", _("Right")),
+                ("auto-up", _("Above")),
+                ("auto-down", _("Below")),
+            ):
+                btn = Gtk.Button(label=pos_label, css_classes=["flat"])
+                btn.connect("clicked", lambda *_a, pk=pos_key: _apply_placement(state["selected"], pk))
+                bar.append(btn)
+            wrap.append(bar)
         row = Gtk.ListBoxRow(activatable=False, selectable=False)
-        row.set_child(area)
+        row.set_child(wrap)
         group.add(row)
         return group
 

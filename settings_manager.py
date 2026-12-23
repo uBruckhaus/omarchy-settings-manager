@@ -453,6 +453,58 @@ LISTING_URL = "https://plugins.omarchy.org/plugin.html?id={}"
 FETCH_WORKERS = 4
 
 
+_PROFILE_MAX_BYTES = 256 * 1024
+
+
+def export_profile_dict(settings: dict) -> dict:
+    """Build a portable, validated Settings Manager profile snapshot (no secrets/paths)."""
+    groups = settings.get("sidebar_groups")
+    out = {
+        "schema": 1,
+        "app": "omarchy-settings-manager",
+        "corners": settings.get("corners", "theme"),
+        "check_updates": bool(settings.get("check_updates", True)),
+        "screenshot_key": bool(settings.get("screenshot_key", True)),
+        "show_builtin": bool(settings.get("show_builtin", False)),
+        "show_maprisma": bool(settings.get("show_maprisma", True)),
+        "show_plugins": bool(settings.get("show_plugins", True)),
+        "hidden_pages": sidebar_core.clean_hidden_pages(settings.get("hidden_pages"), PAGE_KEYS),
+        "sidebar_pinned": sidebar_core.clean_pinned_pages(settings.get("sidebar_pinned"), PAGE_KEYS),
+        "welcome_seen": bool(settings.get("welcome_seen", False)),
+        "quickstart_dismissed": bool(settings.get("quickstart_dismissed", False)),
+        "quickstart_done": [x for x in (settings.get("quickstart_done") or []) if isinstance(x, str)],
+        "language": i18n.language_setting(),
+    }
+    if isinstance(groups, list) and groups and hasattr(groups[0], "to_json"):
+        out["sidebar_groups"] = sidebar_core.to_json(groups)
+    return out
+
+
+def import_profile_dict(raw: object) -> dict | None:
+    """Validate an imported Settings Manager profile dictionary; return cleaned settings or None."""
+    if not isinstance(raw, dict) or raw.get("app") != "omarchy-settings-manager":
+        return None
+    cleaned: dict = {}
+    if isinstance(raw.get("corners"), str) and raw["corners"] in corners.CHOICES:
+        cleaned["corners"] = raw["corners"]
+    for bkey in ("check_updates", "screenshot_key", "show_builtin", "show_maprisma",
+                 "show_plugins", "welcome_seen", "quickstart_dismissed"):
+        if isinstance(raw.get(bkey), bool):
+            cleaned[bkey] = raw[bkey]
+    if "hidden_pages" in raw:
+        cleaned["hidden_pages"] = sidebar_core.clean_hidden_pages(raw["hidden_pages"], PAGE_KEYS)
+    if "sidebar_pinned" in raw:
+        cleaned["sidebar_pinned"] = sidebar_core.clean_pinned_pages(raw["sidebar_pinned"], PAGE_KEYS)
+    if isinstance(raw.get("quickstart_done"), list):
+        cleaned["quickstart_done"] = [x for x in raw["quickstart_done"] if isinstance(x, str)][:20]
+    if isinstance(raw.get("sidebar_groups"), list):
+        cleaned["sidebar_groups"] = sidebar_core.merge_groups(raw["sidebar_groups"], PAGE_KEYS)
+    lang = raw.get("language")
+    if isinstance(lang, str) and (lang == "auto" or lang in i18n.CODES):
+        cleaned["language"] = lang
+    return cleaned if cleaned else None
+
+
 def normalize_window_size(raw: object) -> tuple[int, int] | None:
     """Validate a persisted [width, height] pair for the main window."""
     if not isinstance(raw, (list, tuple)) or len(raw) != 2:
@@ -529,6 +581,8 @@ def load_settings() -> dict:
             "hidden_pages": sidebar_core.clean_hidden_pages(data.get("hidden_pages"), PAGE_KEYS),
             "sidebar_pinned": sidebar_core.clean_pinned_pages(data.get("sidebar_pinned"), PAGE_KEYS),
             "welcome_seen": data.get("welcome_seen") is True,
+            "quickstart_dismissed": data.get("quickstart_dismissed") is True,
+            "quickstart_done": [x for x in (data.get("quickstart_done") or []) if isinstance(x, str)][:20],
             "shortcut_dialog_size": shortcuts_core.normalize_dialog_size(data.get("shortcut_dialog_size")),
             "window_size": normalize_window_size(data.get("window_size"))}
 
@@ -755,13 +809,17 @@ class SettingsManager(Adw.Application):
             group.build_all(self.stack)
         self.build_settings_page()
 
-        Gtk.Settings.get_default().set_property("gtk-enable-primary-paste", False)
+        gtk_settings = Gtk.Settings.get_default()
+        gtk_settings.set_property("gtk-enable-primary-paste", False)
+        gtk_settings.connect("notify::gtk-enable-animations", self._on_animations_changed)
         guard_text_fields(window, self)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.on_key)
         window.add_controller(keys)
         self._recent_pages: list[str] = []
+        self._nav_history: list[str] = []
+        self._nav_index: int = -1
         self.show_page("system_apps" if self.page_hidden("home") else "home")
 
     # --- sidebar -------------------------------------------------------------------------------
@@ -1117,6 +1175,16 @@ class SettingsManager(Adw.Application):
         if ctrl and keyval in (Gdk.KEY_k, Gdk.KEY_K):
             self.open_quick_search()
             return True
+        if ctrl and keyval == Gdk.KEY_question:
+            self.open_shortcuts_dialog()
+            return True
+        alt = state & Gdk.ModifierType.ALT_MASK
+        if alt and not typing and keyval == Gdk.KEY_Left:
+            self.nav_back()
+            return True
+        if alt and not typing and keyval == Gdk.KEY_Right:
+            self.nav_forward()
+            return True
         if keyval == Gdk.KEY_F12 and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
             if self.settings["screenshot_key"]:
                 screenshot.take(self)
@@ -1171,7 +1239,7 @@ class SettingsManager(Adw.Application):
     def current_page(self) -> str:
         return self.stack.get_visible_child_name() or "system_apps"
 
-    def show_page(self, key: str):
+    def show_page(self, key: str, _from_history: bool = False):
         if key != "detail" and key not in PAGE_MAP:
             return
         if self.system_page_hidden(key):
@@ -1190,6 +1258,14 @@ class SettingsManager(Adw.Application):
                     recent.remove(key)
                 recent.insert(0, key)
                 del recent[5:]
+            if not _from_history and isinstance(getattr(self, "_nav_history", None), list):
+                idx = getattr(self, "_nav_index", -1)
+                if idx < 0 or self._nav_history[idx] != key:
+                    del self._nav_history[idx + 1:]
+                    self._nav_history.append(key)
+                    if len(self._nav_history) > 40:
+                        self._nav_history.pop(0)
+                    self._nav_index = len(self._nav_history) - 1
         if getattr(self, "split_view", None) is not None and self.split_view.get_collapsed():
             self.split_view.set_show_sidebar(False)
         if key not in self.loaded_pages:
@@ -1197,6 +1273,48 @@ class SettingsManager(Adw.Application):
             if group is not None:
                 self.loaded_pages.add(key)
                 group.refresh(key)
+
+    def nav_back(self) -> None:
+        hist = getattr(self, "_nav_history", None)
+        idx = getattr(self, "_nav_index", -1)
+        if isinstance(hist, list) and idx > 0:
+            self._nav_index = idx - 1
+            self.show_page(hist[self._nav_index], _from_history=True)
+
+    def nav_forward(self) -> None:
+        hist = getattr(self, "_nav_history", None)
+        idx = getattr(self, "_nav_index", -1)
+        if isinstance(hist, list) and 0 <= idx < len(hist) - 1:
+            self._nav_index = idx + 1
+            self.show_page(hist[self._nav_index], _from_history=True)
+
+    def open_shortcuts_dialog(self) -> None:
+        if self.window is None or self.window.get_visible_dialog() is not None:
+            return
+        items = (
+            ("<Control>k", _("Quick search")),
+            ("<Alt>Left", _("Previous page")),
+            ("<Alt>Right", _("Next page")),
+            ("<Control>1", _("Jump to sidebar page 1–9")),
+            ("<Control>b", _("Open Bar page")),
+            ("<Control>comma", _("Open Settings")),
+            ("<Control>f", _("Filter current page")),
+            ("F5", _("Reload current page")),
+            ("F12", _("Take screenshot")),
+            ("<Control>question", _("Keyboard shortcuts")),
+        )
+        if hasattr(Adw, "ShortcutsDialog"):
+            dlg = Adw.ShortcutsDialog()
+            sec = Adw.ShortcutsSection(title=_("Navigation & actions"))
+            for accel, title in items:
+                sec.add(Adw.ShortcutsItem(title=title, accelerator=accel))
+            dlg.add(sec)
+            dlg.present(self.window)
+            return
+        body = "\n".join(f"{accel}  —  {title}" for accel, title in items)
+        dlg = Adw.AlertDialog(heading=_("Keyboard shortcuts"), body=body)
+        dlg.add_response("close", _("Close"))
+        dlg.present(self.window)
 
     def page_group(self, key: str):
         """The page group (SystemPages, DesktopPages, pages_base.PageGroup, …) that owns a page."""
@@ -1232,6 +1350,19 @@ class SettingsManager(Adw.Application):
 
         threading.Thread(target=lambda: GLib.idle_add(done, work()), daemon=True).start()
 
+    def _animations_enabled(self) -> bool:
+        settings = Gtk.Settings.get_default()
+        return bool(settings.get_property("gtk-enable-animations")) if settings is not None else True
+
+    def _on_animations_changed(self, *_args) -> None:
+        anim = self._animations_enabled()
+        if getattr(self, "stack", None) is not None:
+            self.stack.set_transition_type(
+                Gtk.StackTransitionType.CROSSFADE if anim else Gtk.StackTransitionType.NONE
+            )
+            self.stack.set_transition_duration(160 if anim else 0)
+        self.apply_theme()
+
     def apply_theme(self):
         colors = theme.read_colors()
         self.theme_colors = theme.effective_colors(colors)
@@ -1239,7 +1370,7 @@ class SettingsManager(Adw.Application):
             Adw.ColorScheme.FORCE_LIGHT if theme.is_light(colors["background"]) else Adw.ColorScheme.FORCE_DARK)
         provider = Gtk.CssProvider()
         radius = corners.radius(self.settings["corners"], self.window_rounding)
-        provider.load_from_string(theme.css(colors, radius))
+        provider.load_from_string(theme.css(colors, radius, animate=self._animations_enabled()))
         display = Gdk.Display.get_default()
         if self.provider is not None:
             Gtk.StyleContext.remove_provider_for_display(display, self.provider)
@@ -2234,17 +2365,108 @@ class SettingsManager(Adw.Application):
         sidebar.add(preset_row)
         box.append(sidebar)
 
+        backup = Adw.PreferencesGroup(
+            title=_("Backup & managed files"),
+            description=_("Export or restore your sidebar layout, presets, and Settings Manager preferences."),
+        )
+        profile_row = Adw.ActionRow(
+            title=_("Profile backup"),
+            subtitle=_("Save or load a portable JSON profile for reinstalls or another Omarchy machine."),
+        )
+        profile_btns = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        exp_btn = Gtk.Button(label=_("Export…"))
+        exp_btn.connect("clicked", lambda *_: self._export_profile_dialog())
+        imp_btn = Gtk.Button(label=_("Import…"))
+        imp_btn.connect("clicked", lambda *_: self._import_profile_dialog())
+        profile_btns.append(exp_btn)
+        profile_btns.append(imp_btn)
+        profile_row.add_suffix(profile_btns)
+        backup.add(profile_row)
+
+        managed_paths = [
+            Path.home() / ".config/hypr/settings-manager.lua",
+            Path.home() / ".config/hypr/settings-manager-shortcuts.lua",
+            SETTINGS_FILE,
+        ]
+        active_files = [p.name for p in managed_paths if p.is_file()]
+        managed_row = Adw.ActionRow(
+            title=_("Managed configuration files"),
+            subtitle=escape(", ".join(active_files) if active_files else _("No overrides written yet")),
+        )
+        backup.add(managed_row)
+        box.append(backup)
+
         about = Adw.PreferencesGroup(title=_("About"))
         about.add(Adw.ActionRow(title=_("Settings Manager {0}").format(VERSION),
                                 subtitle=_("Manage Omarchy plugins and Hyprland desktop settings in one window.")))
-        keys = Adw.ActionRow(title=_("Keys"), subtitle=_("Ctrl+K quick search · Ctrl+1…9 pages · Ctrl+B bar · Ctrl+, settings · Ctrl+F filter · "
-                                                          "F5 reload · Backspace back · Esc back or close · F12 screenshot"))
+        keys = Adw.ActionRow(title=_("Keys"),
+                             subtitle=_("Ctrl+K quick search · Alt+Left/Right history · Ctrl+1…9 pages · Ctrl+B bar · "
+                                        "Ctrl+, settings · Ctrl+F filter · F5 reload · F12 screenshot · Ctrl+? shortcuts"),
+                             activatable=True)
+        keys.connect("activated", lambda *_: self.open_shortcuts_dialog())
         about.add(keys)
         folder = Adw.ActionRow(title=_("Folder"), subtitle=escape(str(HERE)), activatable=True)
         folder.connect("activated", lambda *_: self.open_folder(str(HERE)))
         about.add(folder)
         box.append(about)
         self.stack.add_named(scrolled(box), "settings")
+
+    def _export_profile_dialog(self) -> None:
+        dlg = Gtk.FileDialog(title=_("Export profile"), initial_name="omarchy-settings-profile.json")
+
+        def _done(d, res):
+            try:
+                gfile = d.save_finish(res)
+            except GLib.Error:
+                return
+            if gfile is None:
+                return
+            try:
+                data = export_profile_dict(self.settings)
+                payload = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                gfile.replace_contents(payload, None, False, Gio.FileCreateFlags.PRIVATE, None)
+                self.toast(_("Profile exported."))
+            except (OSError, GLib.Error) as exc:
+                self.toast(_("Could not export profile: {0}").format(exc))
+
+        dlg.save(self.window, None, _done)
+
+    def _import_profile_dialog(self) -> None:
+        dlg = Gtk.FileDialog(title=_("Import profile"))
+
+        def _done(d, res):
+            try:
+                gfile = d.open_finish(res)
+            except GLib.Error:
+                return
+            path = gfile.get_path() if gfile is not None else None
+            if not path:
+                return
+            raw = core.read_json_file(Path(path), _PROFILE_MAX_BYTES)
+            imported = import_profile_dict(raw)
+            if imported is None:
+                self.toast(_("Invalid Settings Manager profile file."))
+                return
+            for key, val in imported.items():
+                if key == "language":
+                    i18n.save_language(val)
+                elif key == "sidebar_groups":
+                    self.settings["sidebar_groups"] = val
+                    self.set_setting("sidebar_groups", sidebar_core.to_json(val))
+                else:
+                    self.set_setting(key, val)
+            self.apply_theme()
+            self.rebuild_sidebar()
+            old = self.stack.get_child_by_name("settings")
+            if old is not None:
+                self.stack.remove(old)
+            self.build_settings_page()
+            self.show_page("settings")
+            if getattr(self, "home_pages", None) is not None and "home" in self.loaded_pages:
+                self.home_pages.refresh("home")
+            self.toast(_("Profile imported."))
+
+        dlg.open(self.window, None, _done)
 
     def set_show_maprisma(self, show: bool):
         self.set_setting("show_maprisma", show)

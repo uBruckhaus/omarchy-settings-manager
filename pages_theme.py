@@ -996,6 +996,7 @@ class ThemePages(PageGroup):
             return
         if not self.data.get("can_apply"):
             return
+        prev_slug = self.current_slug
         self.applying = slug
         self._cancel_auto()
         self._busy_changed()
@@ -1004,7 +1005,13 @@ class ThemePages(PageGroup):
         def done(result):
             self.applying = ""
             if isinstance(result, dict) and result.get("ok"):
-                self.app.toast(_("{0} is the theme now").format(name))
+                if prev_slug and prev_slug != slug and getattr(self.app, "toasts", None) is not None:
+                    toast = Adw.Toast(title=escape(_("{0} is the theme now").format(name)), timeout=8)
+                    toast.set_button_label(_("Undo"))
+                    toast.connect("button-clicked", lambda *_a, ps=prev_slug: self._undo_theme(ps))
+                    self.app.toasts.add_toast(toast)
+                else:
+                    self.app.toast(_("{0} is the theme now").format(name))
             else:
                 error = (result.get("error") if isinstance(result, dict) else "") or _("unknown error")
                 self.app.toast(_("Could not apply {0}: {1}").format(name, error))
@@ -1013,6 +1020,27 @@ class ThemePages(PageGroup):
 
         # Always with a checked wallpaper: the one shown, else the theme's start wallpaper (theme_core).
         run_async(self.app, lambda: theme_core.apply_theme(slug, wp), done, busy_text=_("Applying {0}…").format(name))
+
+    def _undo_theme(self, prev_slug: str) -> None:
+        if not prev_slug or self.applying:
+            return
+        prev = self.themes.get(prev_slug)
+        prev_name = prev["name"] if isinstance(prev, dict) else prev_slug
+        self.applying = prev_slug
+        self._busy_changed()
+
+        def done(result):
+            self.applying = ""
+            if isinstance(result, dict) and result.get("ok"):
+                self.app.toast(_("{0} is the theme now").format(prev_name))
+            else:
+                error = (result.get("error") if isinstance(result, dict) else "") or _("unknown error")
+                self.app.toast(_("Could not apply {0}: {1}").format(prev_name, error))
+            self._busy_changed()
+            self._refresh_current()
+
+        run_async(self.app, lambda: theme_core.apply_theme(prev_slug, None), done,
+                  busy_text=_("Applying {0}…").format(prev_name))
 
     def _busy_changed(self):
         for card in self.cards.values():

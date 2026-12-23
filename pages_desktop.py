@@ -1196,6 +1196,58 @@ class DesktopPages:
             description=_("Configure Hyprland window, workspace, and overlay animations."),
         )
 
+        def _apply_anim_preset(preset: str) -> None:
+            if preset == "off":
+                self._anim_master.set_active(False)
+            elif preset == "snappy":
+                self._anim_master.set_active(True)
+                self._anim_win_en.set_active(True)
+                self._anim_win_style.set_selected(1)
+                self._anim_win_popin.set_value(85)
+                self._anim_win_speed.set_value(3)
+                self._anim_ws_en.set_active(True)
+                self._anim_ws_style.set_selected(0)
+                self._anim_ws_speed.set_value(3)
+                self._anim_layers_en.set_active(True)
+            elif preset == "balanced":
+                self._anim_master.set_active(True)
+                self._anim_win_en.set_active(True)
+                self._anim_win_style.set_selected(1)
+                self._anim_win_popin.set_value(80)
+                self._anim_win_speed.set_value(5)
+                self._anim_ws_en.set_active(True)
+                self._anim_ws_style.set_selected(0)
+                self._anim_ws_speed.set_value(5)
+                self._anim_layers_en.set_active(True)
+            elif preset == "smooth":
+                self._anim_master.set_active(True)
+                self._anim_win_en.set_active(True)
+                self._anim_win_style.set_selected(0)
+                self._anim_win_popin.set_value(80)
+                self._anim_win_speed.set_value(8)
+                self._anim_ws_en.set_active(True)
+                self._anim_ws_style.set_selected(3)
+                self._anim_ws_speed.set_value(8)
+                self._anim_layers_en.set_active(True)
+            self._update_anim_sensitivity()
+
+        preset_row = Adw.ActionRow(
+            title=_("Animation preset"),
+            subtitle=_("Fill recommended speeds, then click Apply."),
+        )
+        preset_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        for pkey, plabel in (
+            ("snappy", _("Snappy")),
+            ("balanced", _("Balanced")),
+            ("smooth", _("Smooth")),
+            ("off", _("Off")),
+        ):
+            pbtn = Gtk.Button(label=plabel, css_classes=["flat"])
+            pbtn.connect("clicked", lambda *_a, k=pkey: _apply_anim_preset(k))
+            preset_box.append(pbtn)
+        preset_row.add_suffix(preset_box)
+        anim_group.add(preset_row)
+
         self._anim_master = Adw.SwitchRow(title=_("Enable animations"), active=True)
         self._anim_master.connect("notify::active", lambda *_: self._update_anim_sensitivity())
         anim_group.add(self._anim_master)
