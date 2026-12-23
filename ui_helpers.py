@@ -112,6 +112,8 @@ def _paste(text: Gtk.Text, app) -> None:
         GLib.idle_add(insert, pasted)
 
     def insert(pasted):
+        if text.get_root() is None:
+            return False
         if pasted is None:
             app.toast(_("Clipboard text is too long to paste (max {0} KiB)").format(core.MAX_PASTE // 1024))
         elif pasted:

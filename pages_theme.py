@@ -609,6 +609,9 @@ class ThemePages(PageGroup):
         Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
         self.css = provider
 
+    def on_theme_changed(self) -> None:
+        self._install_css()
+
     # -- loading --------------------------------------------------------------------------------
 
     def load(self, key: str, gen: int) -> None:

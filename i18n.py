@@ -87,7 +87,7 @@ def _named(text):
 
 
 def _(text):
-    return _named(STRINGS.get(current(), {}).get(text, text))
+    return _named(_table(current()).get(text, text))
 
 
 def N_(text):
@@ -103,7 +103,7 @@ def ngettext(one, other, n):
     """Plural: tables store a list of forms under PLURAL_PREFIX + the English
     `one` text ([one, other], or [one, few, many] for Polish)."""
     lang = current()
-    return _named(pick_plural(lang, STRINGS.get(lang, {}).get(PLURAL_PREFIX + one), n, one, other))
+    return _named(pick_plural(lang, _table(lang).get(PLURAL_PREFIX + one), n, one, other))
 
 
 def pick_plural(lang: str, forms, n: int, one: str, other: str) -> str:
@@ -124,26 +124,43 @@ TRANSLATIONS = Path(__file__).resolve().parent / "translations"
 MAX_TABLE = 2 * 1024 * 1024
 
 
+_TABLES: dict[str, dict] = {}
+
+
+def _load_table(code: str) -> dict:
+    if code == "en" or code not in CODES:
+        return {}
+    table = {}
+    # The main table, then one file per page module in translations/<code>/ (sorted), so that
+    # page modules built side by side never edit the same file.
+    parts = sorted((TRANSLATIONS / code).glob("*.json")) if (TRANSLATIONS / code).is_dir() else []
+    for path in [TRANSLATIONS / f"{code}.json", *parts]:
+        try:
+            with open(path, "rb") as handle:
+                data = json.loads(handle.read(MAX_TABLE + 1)[:MAX_TABLE])
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(data, dict):
+            table.update({k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, (str, list))})
+    return table
+
+
+def _table(code: str) -> dict:
+    if code == "en" or code not in CODES:
+        return {}
+    table = _TABLES.get(code)
+    if table is None:
+        table = _load_table(code)
+        _TABLES[code] = table
+    return table
+
+
 def _load_tables() -> dict:
     tables = {}
     for code, _name in LANGUAGES:
         if code == "en":
             continue
-        table = {}
-        # The main table, then one file per page module in translations/<code>/ (sorted), so that
-        # page modules built side by side never edit the same file.
-        parts = sorted((TRANSLATIONS / code).glob("*.json")) if (TRANSLATIONS / code).is_dir() else []
-        for path in [TRANSLATIONS / f"{code}.json", *parts]:
-            try:
-                with open(path, "rb") as handle:
-                    data = json.loads(handle.read(MAX_TABLE + 1)[:MAX_TABLE])
-            except (OSError, ValueError, RecursionError):
-                continue
-            if isinstance(data, dict):
-                table.update({k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, (str, list))})
+        table = _load_table(code)
         if table:
             tables[code] = table
     return tables
-
-
-STRINGS = _load_tables()

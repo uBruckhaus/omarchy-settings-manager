@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 import sys
 import threading
 import time
@@ -80,7 +81,7 @@ def _load_version() -> str:
             return ver.strip()
     except (OSError, ValueError):
         pass
-    return "1.7.6"
+    return "1.8.0"
 
 
 VERSION = _load_version()
@@ -550,9 +551,9 @@ class SettingsManager(Adw.Application):
         window.connect("notify::default-height", lambda *_: self._schedule_save_window_size())
         window.connect("close-request", self._on_window_close)
         self.window = window
-        result = core.run(["hyprctl", "getoption", "decoration:rounding", "-j"], timeout=2)
-        self.window_rounding = corners.parse_rounding(result.out) if result.ok else None
+        self.window_rounding = None
         self.apply_theme()
+        self._load_window_rounding_async()
         self.watch_files()
 
         # Not homogeneous: the page that is shown sets the width it needs, so one wide page can't make
@@ -628,9 +629,10 @@ class SettingsManager(Adw.Application):
         self.stack.add_named(self.bar_view.build(), "bar")
         self.system_pages = SystemPages(self)
         self.desktop_pages = DesktopPages(self)
+        self.theme_pages = ThemePages(self)
         self.presets_pages = PresetsPages(self)
         self.shortcuts_pages = ShortcutsPages(self)
-        self.page_groups = [self.system_pages, self.desktop_pages, ThemePages(self), self.presets_pages,
+        self.page_groups = [self.system_pages, self.desktop_pages, self.theme_pages, self.presets_pages,
                             self.shortcuts_pages, AppsPages(self), ServicesPages(self), TunePages(self)]
         for group in self.page_groups:
             group.build_all(self.stack)
@@ -1093,8 +1095,22 @@ class SettingsManager(Adw.Application):
 
     # --- theme ---------------------------------------------------------------------------------
 
+    def _load_window_rounding_async(self):
+        def work():
+            result = core.run(["hyprctl", "getoption", "decoration:rounding", "-j"], timeout=2)
+            return corners.parse_rounding(result.out) if result.ok else None
+
+        def done(rounding):
+            if rounding != self.window_rounding:
+                self.window_rounding = rounding
+                self.apply_theme()
+            return False
+
+        threading.Thread(target=lambda: GLib.idle_add(done, work()), daemon=True).start()
+
     def apply_theme(self):
         colors = theme.read_colors()
+        self.theme_colors = theme.effective_colors(colors)
         Adw.StyleManager.get_default().set_color_scheme(
             Adw.ColorScheme.FORCE_LIGHT if theme.is_light(colors["background"]) else Adw.ColorScheme.FORCE_DARK)
         provider = Gtk.CssProvider()
@@ -1107,29 +1123,32 @@ class SettingsManager(Adw.Application):
         self.provider = provider
         if getattr(self, "bar_view", None) is not None:
             self.bar_view.on_theme_changed()
+        if getattr(self, "theme_pages", None) is not None:
+            self.theme_pages.on_theme_changed()
+        if getattr(self, "system_pages", None) is not None:
+            self.system_pages.on_theme_changed()
         if getattr(self, "presets_pages", None) is not None:
             self.presets_pages.on_theme_changed()
         if getattr(self, "shortcuts_pages", None) is not None:
             self.shortcuts_pages.on_theme_changed()
+
+    def _watch_dir(self, path: Path, callback):
+        try:
+            monitor = Gio.File.new_for_path(str(path)).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+            monitor.connect("changed", callback)
+            self.monitors.append(monitor)
+        except GLib.Error:
+            pass
 
     def watch_files(self):
         self.monitors = []
         self._presets_reload_pending = False
         self._theme_reload_pending = False
         self._tm_monitor = None
-        theme_parent = Gio.File.new_for_path(str(theme.THEME_DIR.parent))
-        monitor = theme_parent.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
-        monitor.connect("changed", self._on_theme_dir_changed)
-        self.monitors.append(monitor)
+        self._watch_dir(theme.THEME_DIR.parent, self._on_theme_dir_changed)
         # shell.json changes (another tool, the bar's own menu) and theme-manager/ creation:
-        config = Gio.File.new_for_path(str(core.SHELL_JSON.parent))
-        monitor = config.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
-        monitor.connect("changed", self._config_changed)
-        self.monitors.append(monitor)
-        plugins = Gio.File.new_for_path(str(core.PLUGINS_DIR))
-        monitor = plugins.monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
-        monitor.connect("changed", self._config_changed)
-        self.monitors.append(monitor)
+        self._watch_dir(core.SHELL_JSON.parent, self._config_changed)
+        self._watch_dir(core.PLUGINS_DIR, self._config_changed)
         self._watch_presets_dir()
 
     def _watch_presets_dir(self):
@@ -1193,9 +1212,12 @@ class SettingsManager(Adw.Application):
     # --- data ----------------------------------------------------------------------------------
 
     def reload(self, first: bool = False):
+        gen = getattr(self, "_reload_gen", 0) + 1
+        self._reload_gen = gen
+
         def work():
             data = core.collect()
-            GLib.idle_add(self.loaded, data, first)
+            GLib.idle_add(self.loaded, data, first, gen)
         threading.Thread(target=work, daemon=True).start()
 
     def open_wanted_plugin(self):
@@ -1203,7 +1225,9 @@ class SettingsManager(Adw.Application):
         if pid and self.plugin(pid):
             self.open_detail(pid)
 
-    def loaded(self, data: dict, first: bool):
+    def loaded(self, data: dict, first: bool, gen: int | None = None):
+        if gen is not None and gen != getattr(self, "_reload_gen", gen):
+            return False
         self.data = data
         was_hidden = self.page_hidden("plugins")
         self._plugins_found = any(
@@ -1380,23 +1404,30 @@ class SettingsManager(Adw.Application):
         self.job(_("Updating {0}…").format(plugin["name"]), lambda: core.update(plugin["folderName"]), "", after)
 
     def act_update_all(self):
-        targets = [p for p in self.listed() if p["installed"] and self.behind.get(p["id"])]
+        targets = [p for p in self.listed()
+                   if p["installed"] and not p.get("dirty") and self.behind.get(p["id"])]
         if not targets:
             return
+        updated_ids: list[str] = []
 
         def work():
             failed = []
             for p in targets:
                 result = core.update(p["folderName"])
                 if result.ok:
-                    self.behind[p["id"]] = 0
-                    self.incoming.pop(p["id"], None)
+                    updated_ids.append(p["id"])
                 else:
                     failed.append(f"{p['name']}:\n{result.text()}")
             return core.Result(1, "", "\n\n".join(failed)) if failed else core.Result(0)
-        self.job(_("Updating {0} plugins…").format(len(targets)), work, "",
-                 lambda r: self.offer_shell_restart(_("All plugins are updated. Their bar widgets change after a shell restart."))
-                 if r.ok else None)
+
+        def after(result):
+            for pid in updated_ids:
+                self.behind[pid] = 0
+                self.incoming.pop(pid, None)
+            if result.ok:
+                self.offer_shell_restart(_("All plugins are updated. Their bar widgets change after a shell restart."))
+
+        self.job(_("Updating {0} plugins…").format(len(targets)), work, "", after)
 
     def act_remove(self, plugin: dict):
         if plugin["id"] == core.OWN_ID:
@@ -1590,8 +1621,9 @@ class SettingsManager(Adw.Application):
         self.no_shell.set_visible(not self.data["shell"])
         git = [p for p in self.data["plugins"] if p["installed"] and p.get("git")]
         pending = [p for p in git if self.behind.get(p["id"])]
+        updatable = [p for p in pending if not p.get("dirty")]
         self._pending_updates = len(pending)
-        self.update_all.set_visible(len(pending) > 0)
+        self.update_all.set_visible(len(updatable) > 0)
         if self.updates_pill is not None:
             self.updates_pill.set_text(str(len(pending)))
             self.updates_pill.set_visible(len(pending) > 0)
@@ -1919,19 +1951,33 @@ class SettingsManager(Adw.Application):
             row = Adw.SpinRow(title=title, adjustment=adjustment, digits=digits)
             pending = {"source": 0}
 
-            def changed(*_args):
-                # Saved a moment after the last change, so typing or holding + makes one save.
+            def cancel_pending(*_args):
                 if pending["source"]:
                     GLib.source_remove(pending["source"])
+                    pending["source"] = 0
+
+            def changed(*_args):
+                # Saved a moment after the last change, so typing or holding + makes one save.
+                cancel_pending()
                 pending["source"] = GLib.timeout_add(900, commit)
 
-            def commit():
+            def commit(flush: bool = False):
                 pending["source"] = 0
+                if not flush and row.get_root() is None:
+                    return False
                 new = int(row.get_value()) if digits == 0 else round(row.get_value(), digits)
                 if new != value:
                     save(new)
                 return False
+
+            def flush_on_unmap(*_args):
+                if pending["source"]:
+                    cancel_pending()
+                    commit(flush=True)
+
             row.connect("notify::value", changed)
+            row.connect("unmap", flush_on_unmap)
+            row.connect("destroy", cancel_pending)
             return row
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         row = Adw.EntryRow(title=title if isinstance(value, str) else escape(_("{0} (JSON)").format(key)),
@@ -2089,10 +2135,16 @@ class SettingsManager(Adw.Application):
             self.show_page("system_apps")
 
     def set_setting(self, key: str, value):
+        had_prev = key in self.settings
+        prev = self.settings.get(key)
         self.settings[key] = value
         try:
             save_setting(key, value)
         except OSError as exc:
+            if had_prev:
+                self.settings[key] = prev
+            else:
+                self.settings.pop(key, None)
             self.toast(_("Not saved: {0}").format(exc))
 
     def remove_settings(self, *keys: str):

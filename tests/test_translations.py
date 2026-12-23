@@ -291,6 +291,61 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
             self.assertNotIn(title, titles)
             titles.add(title)
 
+    def test_i18n_lazy_loading_and_phase1_guards(self):
+        from unittest import mock
+
+        # Lazy table cache loads only the requested language
+        i18n._TABLES.clear()
+        self.assertEqual(i18n._table("en"), {})
+        self.assertEqual(i18n._TABLES, {})
+        de = i18n._table("de")
+        self.assertIn("de", i18n._TABLES)
+        self.assertNotIn("fr", i18n._TABLES)
+        self.assertGreater(len(de), 100)
+
+        # open_folder must not raise NameError (missing os import regression)
+        app = sm.SettingsManager.__new__(sm.SettingsManager)
+        app.window = None
+        app.open_folder("")
+        app.open_folder("/nonexistent-omarchy-test-dir-12345")
+
+        # reload() generation guard discards stale completions
+        app._reload_gen = 5
+        app.data = {"sentinel": True}
+        self.assertIs(app.loaded({"sentinel": False}, first=False, gen=4), False)
+        self.assertEqual(app.data, {"sentinel": True})
+
+        # set_setting() restores previous in-memory value on OSError
+        app.settings = {"corners": "theme"}
+        toasts = []
+        app.toast = toasts.append
+        with mock.patch.object(sm, "save_setting", side_effect=OSError("disk full")):
+            app.set_setting("corners", "square")
+        self.assertEqual(app.settings["corners"], "theme")
+        self.assertEqual(len(toasts), 1)
+
+        # act_update_all() excludes dirty repos and updates behind/incoming on main thread
+        app.behind = {"a": 2, "b": 1}
+        app.incoming = {"a": ["c1"], "b": ["c2"]}
+        app.listed = lambda: [
+            {"id": "a", "name": "Dirty", "folderName": "dirty", "installed": True, "dirty": True},
+            {"id": "b", "name": "Clean", "folderName": "clean", "installed": True, "dirty": False},
+        ]
+        jobs = []
+        app.job = lambda title, work, done, after=None: jobs.append((title, work, done, after))
+        app.offer_shell_restart = lambda _msg: None
+        app.act_update_all()
+        self.assertEqual(len(jobs), 1)
+        with mock.patch.object(sm.core, "update", return_value=sm.core.Result(0)) as upd:
+            res = jobs[0][1]()
+            upd.assert_called_once_with("clean")
+            # Worker thread must not mutate behind/incoming directly
+            self.assertEqual(app.behind["b"], 1)
+            jobs[0][3](res)
+            self.assertEqual(app.behind["b"], 0)
+            self.assertNotIn("b", app.incoming)
+            self.assertEqual(app.behind["a"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,7 @@ BarWidget {
 
   moduleName: "ubruckhaus.settings-manager"
 
-  readonly property string launcherPath: Qt.resolvedUrl("settings-manager").toString().replace(/^file:\/\//, "")
+  readonly property string launcherPath: decodeURIComponent(Qt.resolvedUrl("settings-manager").toString().replace(/^file:\/\//, ""))
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight

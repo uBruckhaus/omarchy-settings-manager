@@ -889,3 +889,24 @@ class ShortcutsShareTheLockTest(_HyprTempMixin, unittest.TestCase):
         self.assertIn(hypr_core.HOOK_MARKER, main)
         self.assertIn(sc.HOOK_MARKER, main)
         self.assertIn('style = "gnomed"', (self.hypr_dir / hypr_core.SETTINGS_LUA_NAME).read_text())
+
+    def test_revert_watchdog_schedule_cancel_and_cli(self):
+        import io
+        # Invalid revert dict returns None without spawning
+        self.assertIsNone(hypr_core.schedule_revert_watchdog({"output": "bad name!"}, 5))
+
+        revert = {"output": "DP-1", "before": None, "applied": {"enabled": True, "position": "auto-right"}}
+        proc = hypr_core.schedule_revert_watchdog(revert, 60)
+        self.assertIsNotNone(proc)
+        self.assertIsNone(proc.poll())
+        hypr_core.cancel_revert_watchdog(proc)
+        self.assertIsNotNone(proc.poll())
+
+        # CLI path executes revert_monitor when delay=0
+        payload = io.BytesIO(json.dumps(revert).encode("utf-8"))
+        fake_stdin = mock.Mock(buffer=payload)
+        with mock.patch.object(hypr_core.sys, "stdin", fake_stdin), \
+                mock.patch.object(hypr_core, "revert_monitor", return_value=(True, "")) as rev:
+            rc = hypr_core._run_revert_watchdog_cli(["--revert-after", "0"])
+        self.assertEqual(rc, 0)
+        rev.assert_called_once_with(revert)

@@ -19,6 +19,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 import hypr_core  # noqa: E402
 import system_core  # noqa: E402
+import theme  # noqa: E402
 from i18n import _  # noqa: E402
 from ui_helpers import (  # noqa: E402
     clear,
@@ -138,9 +139,15 @@ class SystemPages:
 
         # About state
         self._about_rows: list[tuple[str, str]] = []
+        self._displays_canvas: Gtk.DrawingArea | None = None
         self._display_applying: bool = False
         self._pending_display_revert = None
+        self._display_watchdog = None
         self._close_after_display_revert: bool = False
+
+    def on_theme_changed(self) -> None:
+        if self._displays_canvas is not None and self._displays_canvas.get_root() is not None:
+            self._displays_canvas.queue_draw()
 
     def handle_close_during_display_change(self) -> bool:
         """If a display apply or revert confirmation is active, revert before closing the window."""
@@ -309,6 +316,7 @@ class SystemPages:
         area.set_margin_end(12)
         area.set_margin_top(8)
         area.set_margin_bottom(8)
+        self._displays_canvas = area
 
         # Compute logical rectangles for each monitor
         def _logical_rect(mon: dict) -> tuple[float, float, float, float]:
@@ -334,8 +342,12 @@ class SystemPages:
         def draw(_area, cr, width, height):
             if width <= 20 or height <= 20:
                 return
-            # Subtle background
-            cr.set_source_rgba(0.5, 0.5, 0.55, 0.10)
+            palette = getattr(self.app, "theme_colors", None) or theme.effective_colors(theme.read_colors())
+            fg_rgb = theme._hex_to_rgb(palette.get("foreground", "")) or (0.80, 0.84, 0.96)
+            accent_rgb = theme._hex_to_rgb(palette.get("accent", "")) or (0.24, 0.58, 0.92)
+            muted_rgb = theme._hex_to_rgb(palette.get("muted", "")) or (0.53, 0.53, 0.58)
+            # Subtle theme-aware canvas background
+            cr.set_source_rgba(*fg_rgb, 0.06)
             cr.rectangle(0, 0, width, height)
             cr.fill()
 
@@ -373,24 +385,24 @@ class SystemPages:
                 enabled = bool(m.get("enabled", True))
                 selected = (state["selected"] == name)
                 if not enabled:
-                    cr.set_source_rgba(0.5, 0.5, 0.55, 0.18)
+                    cr.set_source_rgba(*muted_rgb, 0.20)
                 elif selected:
-                    cr.set_source_rgba(0.24, 0.58, 0.92, 0.34)
+                    cr.set_source_rgba(*accent_rgb, 0.30)
                 else:
-                    cr.set_source_rgba(0.24, 0.58, 0.92, 0.18)
+                    cr.set_source_rgba(*accent_rgb, 0.14)
                 cr.rectangle(sx, sy, sw, sh)
                 cr.fill()
 
                 cr.set_line_width(2.0 if selected else 1.2)
                 if selected:
-                    cr.set_source_rgba(0.24, 0.58, 0.92, 0.95)
+                    cr.set_source_rgba(*accent_rgb, 0.95)
                 else:
-                    cr.set_source_rgba(0.6, 0.65, 0.72, 0.55)
+                    cr.set_source_rgba(*muted_rgb, 0.55)
                 cr.rectangle(sx + 0.5, sy + 0.5, sw - 1.0, sh - 1.0)
                 cr.stroke()
 
                 # Label
-                cr.set_source_rgba(0.92, 0.94, 0.97, 0.95 if enabled else 0.5)
+                cr.set_source_rgba(*fg_rgb, 0.95 if enabled else 0.50)
                 cr.select_font_face("Sans", 0, 1)
                 cr.set_font_size(11.5)
                 ext = cr.text_extents(name)
@@ -640,6 +652,8 @@ class SystemPages:
         remaining = [_DISPLAY_REVERT_SECONDS]
         resolved = [False]
         timer_id = [0]
+        hypr_core.cancel_revert_watchdog(self._display_watchdog)
+        self._display_watchdog = hypr_core.schedule_revert_watchdog(revert, _DISPLAY_REVERT_SECONDS + 3)
 
         dialog = Adw.AlertDialog(
             heading=_("Keep these display settings?"),
@@ -650,6 +664,10 @@ class SystemPages:
         dialog.set_response_appearance("keep", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_default_response("revert")
         dialog.set_close_response("revert")
+
+        def _stop_watchdog() -> None:
+            proc, self._display_watchdog = self._display_watchdog, None
+            hypr_core.cancel_revert_watchdog(proc)
 
         def _stop_timer() -> None:
             if timer_id[0]:
@@ -663,6 +681,7 @@ class SystemPages:
             self._pending_display_revert = None
 
             def _done(res):
+                _stop_watchdog()
                 self._display_applying = False
                 ok, msg = _unpack_result(res)
                 if ok:
@@ -690,6 +709,7 @@ class SystemPages:
             self._pending_display_revert = None
             _stop_timer()
             if response == "keep" and not self._close_after_display_revert:
+                _stop_watchdog()
                 self._display_applying = False
                 self.app.toast(_("Display settings kept."))
                 self.refresh("displays")

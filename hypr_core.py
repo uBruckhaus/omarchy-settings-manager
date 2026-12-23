@@ -20,6 +20,8 @@ import math
 import os
 import re
 import stat
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1598,6 +1600,78 @@ def save_animations(cfg: dict) -> tuple[bool, str]:
     if validated is None:
         return False, err
     return _save_section("animations", validated)
+
+
+# --- Crash-safe display revert watchdog ---------------------------------------------------------
+
+_WATCHDOG_MAX_PAYLOAD = 32 * 1024
+
+
+def schedule_revert_watchdog(revert: dict, delay_seconds: int = 18) -> subprocess.Popen | None:
+    """Spawn a detached helper process that reverts a display change after ``delay_seconds``
+    unless cancelled via :func:`cancel_revert_watchdog`. Protects against GTK crashes/SIGKILL."""
+    if not isinstance(revert, dict) or not valid_output(revert.get("output")):
+        return None
+    delay = max(1, min(120, int(delay_seconds)))
+    payload = json.dumps(revert, ensure_ascii=True).encode("utf-8")
+    if len(payload) > _WATCHDOG_MAX_PAYLOAD:
+        return None
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--revert-after", str(delay)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        if proc.stdin is not None:
+            proc.stdin.write(payload)
+            proc.stdin.close()
+        return proc
+    except OSError:
+        return None
+
+
+def cancel_revert_watchdog(proc: subprocess.Popen | None) -> None:
+    """Cancel a running display revert watchdog spawned by :func:`schedule_revert_watchdog`."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=1)
+    except OSError:
+        pass
+
+
+def _run_revert_watchdog_cli(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[0] != "--revert-after":
+        return 2
+    try:
+        delay = max(0, min(120, int(argv[1])))
+    except ValueError:
+        return 2
+    raw = sys.stdin.buffer.read(_WATCHDOG_MAX_PAYLOAD + 1)
+    if not raw or len(raw) > _WATCHDOG_MAX_PAYLOAD:
+        return 2
+    try:
+        revert = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return 2
+    if not isinstance(revert, dict) or not valid_output(revert.get("output")):
+        return 2
+    if delay > 0:
+        time.sleep(delay)
+    ok, _msg = revert_monitor(revert)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_run_revert_watchdog_cli(sys.argv[1:]))
 
 
 def reset_animations() -> tuple[bool, str]:
