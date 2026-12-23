@@ -193,6 +193,48 @@ MAPRISMA_SHOWCASE: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
 }
 
 
+# Maprisma catalog key -> (omarchy_plugin_id, plugin_display_name, git_repo_url, app_stack)
+MAPRISMA_PLUGIN_ALTERNATIVES: dict[str, tuple[str, str, str, str]] = {
+    "maprisma": ("ubruckhaus.ai-agents-map", "AI Agents Map",
+                 "https://github.com/uBruckhaus/omarchy-ai-agents-map.git", "Flutter"),
+    "settings": ("ubruckhaus.settings-manager", "Settings Manager",
+                 "https://github.com/uBruckhaus/omarchy-settings-manager.git", "Flutter"),
+    "launcher": ("ubruckhaus.simple-launcher-for-fools", "App Manager",
+                 "https://github.com/uBruckhaus/omarchy-simple-launcher-for-fools.git", "Flutter"),
+    "theme": ("ubruckhaus.theme-manager", "Theme Manager",
+              "https://github.com/uBruckhaus/omarchy-theme-manager.git", "Flutter"),
+    "playground": ("ubruckhaus.ai-playground", "AI Playground",
+                   "https://github.com/uBruckhaus/omarchy-ai-playground.git", "Flutter"),
+    "chords": ("ubruckhaus.chords", "Chords",
+               "https://github.com/uBruckhaus/omarchy-chords.git", "Flutter"),
+    "radio": ("ubruckhaus.earth-radio-map", "Earth Radio Map",
+              "https://github.com/uBruckhaus/omarchy-earth-radio-map.git", "Flutter"),
+    "ai-monitor": ("ubruckhaus.ai-monitor", "AI Journal",
+                   "https://github.com/uBruckhaus/omarchy-ai-monitor.git", "Flutter"),
+    "lights": ("ubruckhaus.hue-lights", "Hue Lights",
+               "https://github.com/uBruckhaus/omarchy-hue-lights.git", "Rust"),
+    "narrator": ("ubruckhaus.simple-reader", "Screen Narrator",
+                 "https://github.com/uBruckhaus/omarchy-simple-reader.git", "Flutter"),
+    "video": ("ubruckhaus.video-trans", "Video Trans",
+              "https://github.com/uBruckhaus/omarchy-video-trans.git", "Flutter"),
+    "wlan": ("ubruckhaus.wlan-monitor", "WLAN Monitor",
+             "https://github.com/uBruckhaus/omarchy-wlan-monitor.git", "Rust"),
+    "llm": ("ubruckhaus.llm-usage", "LLM Monitor",
+            "https://github.com/uBruckhaus/omarchy-llm-usage.git", "Rust"),
+    "bluetooth": ("ubruckhaus.bluetooth-monitor", "Bluetooth Monitor",
+                  "https://github.com/uBruckhaus/omarchy-bluetooth-monitor.git", "Rust"),
+}
+
+_MAPRISMA_APP_STACK: dict[str, str] = {
+    "control": "Rust",
+    "clipboard": "Rust",
+    "notifier": "Rust",
+    "dictation": "Rust",
+}
+
+MARKETPLACE_URL = "https://plugins.omarchy.org/plugin.html?id={}"
+
+
 def _rounded_rect(cr, x: float, y: float, w: float, h: float, r: float) -> None:
     r = max(0.0, min(r, w / 2.0, h / 2.0))
     cr.new_sub_path()
@@ -587,11 +629,42 @@ class AppsPages(PageGroup):
         desc = app.get("description") or _("Cross-desktop Maprisma application on GitHub.")
         return ("other", "default", desc, desc, (N_("Open Source"), N_("Cross-desktop")))
 
+    def _plugin_alternative_for(self, app: dict) -> dict | None:
+        """Return Omarchy plugin alternative metadata + installed status for a Maprisma catalog app."""
+        key = str(app.get("key") or "").casefold()
+        entry = MAPRISMA_PLUGIN_ALTERNATIVES.get(key)
+        if entry is None:
+            return None
+        pid, pname, repo_url, stack = entry
+        installed_plugin = self._bar_plugin_for(app) or self.app.plugin(pid)
+        is_installed = bool(installed_plugin and installed_plugin.get("installed"))
+        actual_id = installed_plugin["id"] if is_installed else pid
+        return {
+            "id": actual_id,
+            "name": installed_plugin.get("name", pname) if is_installed else pname,
+            "repo_url": repo_url,
+            "marketplace_url": MARKETPLACE_URL.format(actual_id),
+            "installed": is_installed,
+            "stack": stack,
+        }
+
+    def _confirm_install_plugin(self, alt: dict) -> None:
+        cmd = ["omarchy", "plugin", "add", alt["repo_url"], "--enable"]
+        body = _("Opens a terminal and runs:\n{0}\n\nInstalls the lightweight Omarchy bar plugin ({1}) directly from GitHub and enables it in the top bar.").format(
+            " ".join(cmd), alt["name"]
+        )
+        self.confirm(
+            _("Install plugin {0}?").format(alt["name"]),
+            body,
+            _("Install plugin"),
+            lambda: self.terminal(cmd, _("A terminal installs plugin {0}.").format(alt["name"])),
+        )
+
     def _build_maprisma_explainer(self) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title=_("Omarchy plugins vs. Maprisma apps"))
         row = Adw.ExpanderRow(
-            title=escape(_("What is the difference?")),
-            subtitle=escape(_("Omarchy plugins live in the top bar; Maprisma apps are full standalone desktop apps.")),
+            title=escape(_("What is the difference? (Python/QML plugins vs. Flutter/Rust apps)")),
+            subtitle=escape(_("Most Maprisma apps have a lightweight Omarchy plugin alternative — recommended on Omarchy.")),
         )
         row.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic", pixel_size=20))
 
@@ -599,11 +672,11 @@ class AppsPages(PageGroup):
         for side in ("top", "bottom", "start", "end"):
             getattr(body, f"set_margin_{side}")(12)
         body.append(label(
-            _("• Omarchy plugins (Plugins page): lightweight Quickshell bar widgets and popups built specifically for the Omarchy/Hyprland top bar."),
+            _("• Omarchy plugins (QML + Python / GTK — recommended on Omarchy): lightweight bar widgets and popups built specifically for Omarchy/Hyprland, running directly inside the top bar with minimal footprint and instant theme integration."),
             ("sm-dim",), wrap=True,
         ))
         body.append(label(
-            _("• Maprisma apps (this page): standalone native apps (AppImage or release bundle) with full windows, deeper features, and optional tray applets — built for Omarchy, GNOME, KDE, COSMIC, and macOS."),
+            _("• Maprisma apps (Flutter / Rust — standalone cross-desktop suite): full-window native apps (AppImage or release bundle) built for Omarchy, GNOME, KDE, COSMIC, and macOS — ideal if you want standalone desktop apps or use multiple Linux/macOS machines."),
             ("sm-dim",), wrap=True,
         ))
         links = Gtk.Box(spacing=8)
@@ -651,6 +724,7 @@ class AppsPages(PageGroup):
         row.set_subtitle_lines(2)
         row.add_prefix(self.icon(app.get("icon") or ""))
 
+        alt = self._plugin_alternative_for(app)
         if installed:
             update = self._maprisma_update(app)
             if update:
@@ -661,13 +735,33 @@ class AppsPages(PageGroup):
         else:
             release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
             image = (release or {}).get("appimage")
+            if alt is not None and not alt["installed"]:
+                plg_btn = Gtk.Button(
+                    label=_("Install plugin"),
+                    valign=Gtk.Align.CENTER,
+                    css_classes=["suggested-action"],
+                    tooltip_text=_("Recommended on Omarchy: install the {0} bar plugin").format(alt["name"]),
+                )
+                plg_btn.connect("clicked", lambda *_a, a=alt: self._confirm_install_plugin(a))
+                row.add_suffix(plg_btn)
+            elif alt is not None and alt["installed"]:
+                row.add_suffix(_pill(_("Plugin installed"), "sm-pill-dim",
+                                     _("Omarchy plugin {0} is installed").format(alt["name"])))
             if image:
-                button = Gtk.Button(label=_("Install"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+                btn_css = [] if (alt is not None and not alt["installed"]) else ["suggested-action"]
+                button = Gtk.Button(
+                    label=_("Install app") if alt is not None else _("Install"),
+                    valign=Gtk.Align.CENTER,
+                    css_classes=btn_css,
+                )
                 button.connect("clicked", lambda *_a: self.confirm_install(app))
                 row.add_suffix(button)
             url = _github(app.get("repo", ""))
             if url:
-                row.add_suffix(self._menu(lambda u=url: [(_("Open on GitHub"), lambda: self.app.open_uri(u), ())]))
+                menu_items = [(_("Open on GitHub"), lambda u=url: self.app.open_uri(u), ())]
+                if alt is not None:
+                    menu_items.insert(0, (_("Marketplace page"), lambda m=alt["marketplace_url"]: self.app.open_uri(m), ()))
+                row.add_suffix(self._menu(lambda items=menu_items: items))
 
         # Expanded detail card with miniature preview, full description, highlight chips & actions
         detail = Gtk.Box(spacing=14)
@@ -679,6 +773,11 @@ class AppsPages(PageGroup):
         info.append(label(summary, ("sm-dim",), wrap=True))
 
         chips = Adw.WrapBox(child_spacing=6, line_spacing=6)
+        stack_name = (alt["stack"] if alt is not None else _MAPRISMA_APP_STACK.get(str(app.get("key") or "").casefold(), ""))
+        if stack_name:
+            chips.append(label(stack_name, ("sm-pill-dim",)))
+        if alt is not None:
+            chips.append(label(_("Omarchy plugin: {0}").format(alt["name"]), ("sm-pill-dim",)))
         for hi in highlights:
             chips.append(label(_(hi), ("sm-pill-dim",)))
         info.append(chips)
@@ -715,11 +814,22 @@ class AppsPages(PageGroup):
                 un_btn.connect("clicked", lambda *_a, fn=ufn: fn())
                 actions.append(un_btn)
         else:
+            if alt is not None and not alt["installed"]:
+                inst_plg_btn = Gtk.Button(label=_("Install plugin"), css_classes=["suggested-action"])
+                inst_plg_btn.connect("clicked", lambda *_a, a=alt: self._confirm_install_plugin(a))
+                actions.append(inst_plg_btn)
             release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
             if (release or {}).get("appimage"):
-                inst_btn = Gtk.Button(label=_("Install AppImage"), css_classes=["suggested-action"])
+                inst_btn = Gtk.Button(
+                    label=_("Install AppImage"),
+                    css_classes=[] if (alt is not None and not alt["installed"]) else ["suggested-action"],
+                )
                 inst_btn.connect("clicked", lambda *_a: self.confirm_install(app))
                 actions.append(inst_btn)
+        if alt is not None:
+            mp_btn = Gtk.Button(label=_("Marketplace"), css_classes=["flat"])
+            mp_btn.connect("clicked", lambda *_a, u=alt["marketplace_url"]: self.app.open_uri(u))
+            actions.append(mp_btn)
         url = _github(app.get("repo", ""))
         if url:
             gh_btn = Gtk.Button(label=_("Open on GitHub"), css_classes=["flat"])
