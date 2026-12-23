@@ -27,31 +27,55 @@ class ReleasePinsTest(unittest.TestCase):
                     self.assertGreater(size, 0)
                     self.assertIn(tag.lstrip("v"), name)
 
-    def test_settings_pin_is_the_reviewed_0166_build(self):
-        # Maprisma Settings 0.16.6 (verified against the built and uploaded release asset)
+    def test_settings_pin_is_the_reviewed_build(self):
+        # Maprisma Settings 0.19.0 (verified against the built and uploaded release asset)
         tag, files = rp.RELEASE_PINS["maprisma/settings"]
-        self.assertEqual(tag, "v0.16.6")
-        self.assertEqual(files["x86_64"], ("Maprisma-Settings-0.16.6-x86_64.AppImage",
-                                           "9c170d3b5d1a8494e9fa3a65fde77fd23645f215a04e8f6ee0a3ab3f27a991a9",
-                                           27548152))
+        self.assertEqual(tag, "v0.19.0")
+        self.assertEqual(files["x86_64"], ("Maprisma-Settings-0.19.0-x86_64.AppImage",
+                                           "79cb4fe584d6d8d1e48a5220ee633adee7ee19e117930bd6cdae5fb83c7943b6",
+                                           27175416))
         release = rp.pinned_release("maprisma/settings", arch="x86_64")
         self.assertEqual(release["appimage"]["url"], "https://github.com/maprisma/settings/releases/download/"
-                                                     "v0.16.6/Maprisma-Settings-0.16.6-x86_64.AppImage")
-        self.assertEqual(release["version"], "0.16.6")
+                                                     "v0.19.0/Maprisma-Settings-0.19.0-x86_64.AppImage")
+        self.assertEqual(release["version"], "0.19.0")
 
     def test_every_pin_is_the_reviewed_build(self):
         # Exact values per app, so an accidental edit of one pin fails here and not only on install.
         reviewed = {
-            "maprisma/maprisma": ("v2.2.13", "Maprisma-2.2.13-x86_64.AppImage",
-                                  "ab07b21cf6cca44e33bebc3206e11321c195fc8eecfee67342b84778a3f33648", 59382264),
-            "maprisma/settings": ("v0.16.6", "Maprisma-Settings-0.16.6-x86_64.AppImage",
-                                  "9c170d3b5d1a8494e9fa3a65fde77fd23645f215a04e8f6ee0a3ab3f27a991a9", 27548152),
-            "maprisma/launcher": ("v0.5.8", "Maprisma-Launcher-0.5.8-x86_64.AppImage",
-                                  "9f8331744b164d4b65ca958721e2ed9091fd2eaf8aa329b04f783d3abfd0c361", 15759864),
-            "maprisma/theme": ("v0.8.8", "Maprisma-Theme-0.8.8-x86_64.AppImage",
-                               "f300d48545439d1ac248e44c6b6c7ab6795b745df807c4c8d270aa5017ea947e", 27421176),
-            "maprisma/playground": ("v0.4.8", "Maprisma-Playground-0.4.8-x86_64.AppImage",
-                                    "c83848d3c5939f0044a5b351bb5e6a03a166196745d0db3cd8f64bd81287a9a9", 26397176),
+            "maprisma/maprisma": ("v2.3.3", "Maprisma-2.3.3-x86_64.AppImage",
+                                  "dfc081de76db73e9fcfbeae7301ba1f9c519c9ba8485b134cd1dab50c1da5133", 60303864),
+            "maprisma/settings": ("v0.19.0", "Maprisma-Settings-0.19.0-x86_64.AppImage",
+                                  "79cb4fe584d6d8d1e48a5220ee633adee7ee19e117930bd6cdae5fb83c7943b6", 27175416),
+            "maprisma/launcher": ("v0.5.15", "Maprisma-Launcher-0.5.15-x86_64.AppImage",
+                                  "bbc570bee14ca4a022fc70eb2ef1763c3f59f1611cdddc616f26ed2b26420812", 16071160),
+            "maprisma/theme": ("v0.8.14", "Maprisma-Theme-0.8.14-x86_64.AppImage",
+                               "9e464ec566ec3e24cec47d265b5ff743490bbb5759dd5e085a26bd0037dfe0e2", 26667512),
+            "maprisma/playground": ("v0.4.17", "Maprisma-Playground-0.4.17-x86_64.AppImage",
+                                    "a7e2b810f7cf6159d58d181adc8fc59309652e77ceabb3291f8e376b1d987e12", 25786872),
+            "maprisma/chords": ("v1.7.26", "Maprisma-Chords-1.7.26-x86_64.AppImage",
+                                "d37a7f9100b1ef076d50b4c3f3ed331f724db783634d6a80a954632bb357b759", 53262840),
+            "maprisma/ai-monitor": ("v0.3.7", "Maprisma-AI-Journal-0.3.7-x86_64.AppImage",
+                                    "4ff0cd454093f002f68fd4b75d4e3d38aefeb7c46d3b4ccf985869517e51e228", 24271352),
+            "maprisma/control": ("v0.3.7", "Maprisma-Control-0.3.7-x86_64.AppImage",
+                                 "caac552d5c84c3ff243ad33c7a35be6abf7193e49d5f163c3e8c4983cab383cb", 12397048),
+            "maprisma/hue-lights": ("v0.5.7", "Maprisma-Lights-0.5.7-x86_64.AppImage",
+                                    "9962e84c7282cdb6a87556b35a369ccf1f9961ddb1f7e914b520803236469ec9", 12818936),
+            "maprisma/narrator": ("v1.4.17", "Maprisma-Narrator-1.4.17-x86_64.AppImage",
+                                  "77ae0dc92a4363988b8ecd578c46c05df57d98e550f097bf0d6eca08a50eceae", 22686200),
+            "maprisma/video-translator": ("v1.3.23", "Maprisma-Video-Translator-1.3.23-x86_64.AppImage",
+                                          "92a99c9469e1ee1f8e7dac575380b7b5babbf85cc6836499161361df89fb4b38", 28264952),
+            "maprisma/dictation": ("v0.3.8", "Maprisma-Dictation-0.3.8-x86_64.AppImage",
+                                   "ac5b38805dba2e37e1d4134545b46d37b61ad0604a1e2069cb9d31a5d0ec91a4", 22657528),
+            "maprisma/clipboard": ("v0.3.7", "Maprisma-Clipboard-0.3.7-x86_64.AppImage",
+                                   "c26bef234a4b2e2d8b30c995155118ea7f8ff8a12da4d53c4530b75d679f03e2", 12552696),
+            "maprisma/notifier": ("v0.2.7", "Maprisma-Notifier-0.2.7-x86_64.AppImage",
+                                  "ff38ad39d393da47a854c9c1aca7bd0f447e0f0f15c3268510efb0f606fdd368", 12835320),
+            "maprisma/wlan-monitor": ("v0.5.1", "Maprisma-WLAN-Monitor-0.5.1-x86_64.AppImage",
+                                      "49048d1417c4201a0765efc16d366d2843d01e0546dc503004bc5495d45aeb9d", 11581944),
+            "maprisma/llm-monitor": ("v0.4.3", "Maprisma-LLM-Monitor-0.4.3-x86_64.AppImage",
+                                     "8e7d1a604afaae45ee9f32211b73e3506873aa33c54313bae71ae37f38e557a4", 11192824),
+            "maprisma/bluetooth-monitor": ("v0.4.1", "Maprisma-Bluetooth-Monitor-0.4.1-x86_64.AppImage",
+                                           "96b6f406bffeae08158119aa907d1b86ea1d46c268980e5d41fe6e880d9349ff", 11491832),
         }
         self.assertEqual(set(rp.RELEASE_PINS), set(reviewed))
         for repo, (tag, name, sha, size) in reviewed.items():

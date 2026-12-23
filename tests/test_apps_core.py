@@ -905,16 +905,19 @@ class MaprismaAppsTests(Sandbox):
         new_keys = ("chords", "radio", "ai-monitor", "control")
         self.tools.discard("pacman")
 
-        # Private repo price-watch must not appear in catalog; public github_ready apps have no install pin.
+        # Private repo price-watch must not appear in catalog; pinned apps have release=True, radio is tarball-only.
         data = ac.read_maprisma_apps()
         avail = {a["key"]: a for a in data["available"]}
         self.assertNotIn("price-watch", avail)
-        for key in new_keys:
+        for key in ("chords", "ai-monitor", "control"):
             self.assertIn(key, avail)
-            self.assertFalse(avail[key]["release"])
-            self.assertTrue(avail[key]["github_ready"])
-            self.assertIsNone(release_pins.pinned_release(avail[key]["repo"]))
-            self.assertIsNone(ac.install_command(avail[key]["repo"]))
+            self.assertTrue(avail[key]["release"])
+            self.assertIsNotNone(release_pins.pinned_release(avail[key]["repo"], arch="x86_64"))
+        self.assertIn("radio", avail)
+        self.assertFalse(avail["radio"]["release"])
+        self.assertTrue(avail["radio"]["github_ready"])
+        self.assertIsNone(release_pins.pinned_release(avail["radio"]["repo"]))
+        self.assertIsNone(ac.install_command(avail["radio"]["repo"]))
         self.assertEqual(self.fake.calls, [])
 
         # Install each of the 4 via a different realistic mechanism:
