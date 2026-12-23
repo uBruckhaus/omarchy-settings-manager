@@ -553,7 +553,7 @@ class ShortcutDialog(Adw.Window):
         self._syncing = False
 
         self._update_status()
-        if not self.has_target_editor:
+        if not self.has_target_editor or self._initial_app is not None:
             GLib.idle_add(self._activate_capture)
         else:
             GLib.idle_add(self._focus_initial_editor)

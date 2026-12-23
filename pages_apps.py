@@ -27,6 +27,7 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E4
 
 import apps_core  # noqa: E402
 import icons_core  # noqa: E402
+import plugins_core  # noqa: E402
 import release_pins  # noqa: E402
 import system_core  # noqa: E402
 import theme as app_theme  # noqa: E402
@@ -806,6 +807,38 @@ class AppsPages(PageGroup):
     def available_row(self, app: dict) -> Adw.ExpanderRow:
         return self._build_expandable_card(app, installed=False)
 
+    def _bar_plugin_for(self, app: dict) -> dict | None:
+        """Find the installed Omarchy bar-widget plugin corresponding to a Maprisma app, if any."""
+        mapping = {
+            "maprisma": ("ubruckhaus.ai-agents-map",),
+            "settings": ("ubruckhaus.settings-manager",),
+            "launcher": ("ubruckhaus.simple-launcher-for-fools",),
+            "theme": ("ubruckhaus.theme-manager",),
+            "playground": ("ubruckhaus.ai-playground",),
+            "chords": ("ubruckhaus.chords",),
+            "radio": ("ubruckhaus.earth-radio-map",),
+            "ai-monitor": ("ubruckhaus.ai-monitor",),
+            "lights": ("ubruckhaus.lights", "ubruckhaus.hue-lights"),
+            "narrator": ("ubruckhaus.simple-reader",),
+            "video": ("ubruckhaus.video-trans",),
+            "wlan": ("ubruckhaus.wlan-monitor",),
+            "llm": ("ubruckhaus.llm-usage",),
+            "bluetooth": ("ubruckhaus.bluetooth-monitor",),
+            "desktop:com.maprisma.mail.desktop": ("ubruckhaus.maprisma-mail",),
+        }
+        key = str(app.get("key") or "").casefold()
+        candidates = mapping.get(key, ())
+        if not candidates:
+            return None
+        for plugin in (self.app.data.get("plugins") or []):
+            if not isinstance(plugin, dict) or not plugin.get("installed"):
+                continue
+            if plugin.get("id") in candidates and (
+                "bar-widget" in (plugin.get("kinds") or ()) or plugin.get("isBarWidget")
+            ):
+                return plugin
+        return None
+
     def _bar_icon_for(self, app: dict) -> dict | None:
         """Find a changeable Maprisma bar/tray icon item matching `app`, if any."""
         try:
@@ -860,6 +893,19 @@ class AppsPages(PageGroup):
         if self._can_bind_shortcut(app):
             items.append(self._shortcut_menu_item(app, actions))
         tray_sub = []
+        bar_plugin = self._bar_plugin_for(app)
+        if bar_plugin is not None:
+            for sec_key, sec_label in (
+                ("left", _("Put in bar: Left")),
+                ("centerBegin", _("Put in bar: Before the centre")),
+                ("center", _("Put in bar: Centre")),
+                ("centerEnd", _("Put in bar: After the centre")),
+                ("right", _("Put in bar: Right")),
+            ):
+                tray_sub.append((sec_label, lambda pl=bar_plugin, s=sec_key: self.app.act_put(pl, s), ()))
+            if bar_plugin.get("places"):
+                tray_sub.append((_("Take out of the bar"), lambda pl=bar_plugin: self.app.act_take_out(pl), ("error",)))
+            tray_sub.append(None)
         tray_bin = apps_core.tray_binary_for(app)
         if tray_bin:
             tray_sub.append((_("Show in tray bar"), lambda tb=tray_bin: self.launch(
