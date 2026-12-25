@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a sidebar of page groups left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.9.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.10.1 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -229,7 +229,9 @@ automatically when at least one other user plugin is installed besides Settings 
   installer or remover in a visible terminal, which asks for the admin password there; Remove asks
   first), Superwhisper's mode, language, tone, microphone and switches through its CLI (only while its
   service runs), Voxtype's settings read only with its configuration and model setup in a terminal.
-- **Power**: power profiles (`powerprofilesctl`), the Omarchy shell's screensaver and lock timers
+- **Power**: read-only laptop battery charge, health, and charge cycle count from
+  `/sys/class/power_supply/*/uevent` (system batteries only, omitting device batteries), power
+  profiles (`powerprofilesctl`), the Omarchy shell's screensaver and lock timers
   (`idle.screensaver` / `idle.lock` in `~/.config/omarchy/shell.json`, 0 = off) and Stay awake
   (`omarchy toggle idle`).
 - **Optimize**: read-only view of Omarchy's pinned pacman mirrors (`/etc/pacman.d/mirrorlist` and
@@ -323,7 +325,8 @@ are checked again inside the script. Nothing runs as root in the background.
   private `0600` JSON state in `~/.config/omarchy/settings-manager/`), append one marked `pcall(dofile, ...)`
   line to `~/.config/hypr/hyprland.lua` (refusing symlinks or non-owned files), reload Hyprland, and
   roll back automatically if `hyprctl configerrors` reports any new error. Displays, Input,
-  Animations, Cursor and Shortcuts save one at a time: each save holds one lock (a lock in the
+  Animations, Window layout & effects (30 allowlisted Hyprland options in `effects.py`), Cursor and
+  Shortcuts save one at a time: each save holds one lock (a lock in the
   process plus an `flock` on `~/.config/omarchy/settings-manager/hypr-state.lock`) from re-reading the
   state through writing, reloading and any rollback, so a save started meanwhile waits for it, and a
   rollback puts back only the files that save found (every earlier successful save stays). The

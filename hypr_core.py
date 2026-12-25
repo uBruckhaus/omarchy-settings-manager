@@ -1703,7 +1703,7 @@ def reset_animations() -> tuple[bool, str]:
 
 
 def _live_effect(key):
-    value = _hyprctl_option(key.replace(":", "."))
+    value = _hyprctl_option(key)
     if effects.OPTIONS[key].kind == "toggle" and value in (0, 1):
         return bool(value)
     if key.startswith("general:gaps_") and isinstance(value, str):

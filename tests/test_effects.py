@@ -38,8 +38,9 @@ class EffectsTests(unittest.TestCase):
         self.assertEqual(state, {"input": {"repeat_rate": 31}, "effects": {"general:gaps_out": 12}})
 
     def test_css_and_custom_gaps_uniform_vs_asymmetric(self):
-        with patch.object(hypr, "_hyprctl_json", return_value=(True, {"css": "5 5 5 5", "set": True}, "")):
+        with patch.object(hypr, "_hyprctl_json", return_value=(True, {"css": "5 5 5 5", "set": True}, "")) as mock_json:
             self.assertEqual(hypr._live_effect("general:gaps_in"), 5)
+            mock_json.assert_called_once_with(["getoption", "general:gaps_in"], timeout=5.0)
         with patch.object(hypr, "_hyprctl_json", return_value=(True, {"custom": "8 8 8 8", "set": True}, "")):
             self.assertEqual(hypr._live_effect("general:gaps_out"), 8)
         with patch.object(hypr, "_hyprctl_json", return_value=(True, {"css": "5 10 5 10", "set": True}, "")):
