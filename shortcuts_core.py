@@ -2797,10 +2797,15 @@ def _command_executable(tokens: list[str]) -> str:
                 if tokens[i] == "--":
                     i += 1
                     break
-                if tokens[i] in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"):
+                if tokens[i] in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"):
                     i += 2
                     continue
-                if tokens[i].startswith("-") or "=" in tokens[i]:
+                if tokens[i] in ("-i", "--ignore-environment", "-0", "--null", "-v", "--debug"):
+                    i += 1
+                    continue
+                if tokens[i].startswith("-"):
+                    return ""  # Complex env option (e.g. -S/--split-string): do not guess executable
+                if "=" in tokens[i]:
                     i += 1
                     continue
                 break

@@ -966,6 +966,13 @@ class ShortcutsForAppTests(unittest.TestCase):
                 "combo": {"mods": ["SUPER"], "key": "U"},
             },
             {
+                "id": "env_split",
+                "entry_type": "custom",
+                "action_kind": "command",
+                "action_value": "env -S 'printf %s' maprisma-settings",
+                "combo": {"mods": ["SUPER"], "key": "P"},
+            },
+            {
                 "id": "uwsm1",
                 "entry_type": "custom",
                 "action_kind": "command",
