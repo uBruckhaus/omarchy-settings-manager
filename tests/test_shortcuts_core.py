@@ -952,9 +952,18 @@ class ShortcutsForAppTests(unittest.TestCase):
             {
                 "id": "echo1",
                 "entry_type": "custom",
+                "category": "apps",
+                "description": "Maprisma Settings",
                 "action_kind": "command",
                 "action_value": "echo maprisma-settings",
                 "combo": {"mods": ["SUPER"], "key": "E"},
+            },
+            {
+                "id": "env_unset",
+                "entry_type": "custom",
+                "action_kind": "command",
+                "action_value": "env -u maprisma-settings echo hi",
+                "combo": {"mods": ["SUPER"], "key": "U"},
             },
             {
                 "id": "uwsm1",

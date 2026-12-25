@@ -1436,14 +1436,14 @@ class ShortcutsPages(PageGroup):
         def done(result):
             if not self.current(key, gen):
                 return
+            if self._mutating or getattr(self, "_snapshot_seq", 0) != seq:
+                return
             if not isinstance(result, sc.ShortcutSnapshot):
                 if self._cards_box is not None:
                     clear(self._cards_box)
                     grp = Adw.PreferencesGroup()
                     grp.add(Adw.ActionRow(title=_("Could not read Hyprland shortcuts.")))
                     self._cards_box.append(grp)
-                return
-            if self._mutating or getattr(self, "_snapshot_seq", 0) != seq:
                 return
             self._snapshot_seq = seq + 1
             self.snapshot = result

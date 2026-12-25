@@ -2793,8 +2793,17 @@ def _command_executable(tokens: list[str]) -> str:
         base = os.path.basename(tok)
         if base == "env":
             i += 1
-            while i < n and (tokens[i].startswith("-") or "=" in tokens[i]):
-                i += 1
+            while i < n:
+                if tokens[i] == "--":
+                    i += 1
+                    break
+                if tokens[i] in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"):
+                    i += 2
+                    continue
+                if tokens[i].startswith("-") or "=" in tokens[i]:
+                    i += 1
+                    continue
+                break
             continue
         if base in ("uwsm-app", "uwsm"):
             i += 1
@@ -2898,10 +2907,6 @@ def shortcuts_for_app(
             elif is_maprisma and maprisma_exe:
                 if first and os.path.basename(first) == maprisma_exe:
                     hit = True
-
-        if not hit and is_maprisma and str(item.get("category") or "") == "apps" and name:
-            if str(item.get("description") or "").strip().casefold() == name:
-                hit = True
 
         if hit:
             matched.append(item)
