@@ -1428,6 +1428,7 @@ class ShortcutsPages(PageGroup):
             grp = Adw.PreferencesGroup()
             grp.add(Adw.ActionRow(title=_("Loading shortcuts…")))
             self._cards_box.append(grp)
+        seq = getattr(self, "_snapshot_seq", 0)
 
         def worker():
             return sc.load_snapshot()
@@ -1442,6 +1443,9 @@ class ShortcutsPages(PageGroup):
                     grp.add(Adw.ActionRow(title=_("Could not read Hyprland shortcuts.")))
                     self._cards_box.append(grp)
                 return
+            if self._mutating or getattr(self, "_snapshot_seq", 0) != seq:
+                return
+            self._snapshot_seq = seq + 1
             self.snapshot = result
             self._update_header_buttons()
             self._update_pill_counts()
@@ -1825,13 +1829,16 @@ class ShortcutsPages(PageGroup):
         if getattr(self, "_snapshot_loading", False):
             return
         self._snapshot_loading = True
+        seq = getattr(self, "_snapshot_seq", 0)
 
         def done(snap):
             self._snapshot_loading = False
             waiters = list(self._snapshot_waiters)
             self._snapshot_waiters.clear()
-            if isinstance(snap, sc.ShortcutSnapshot):
+            if isinstance(snap, sc.ShortcutSnapshot) and not self._mutating and getattr(self, "_snapshot_seq", 0) == seq:
+                self._snapshot_seq = seq + 1
                 self.snapshot = snap
+            if self.snapshot is not None:
                 for cb in waiters:
                     cb()
 
@@ -1844,10 +1851,15 @@ class ShortcutsPages(PageGroup):
         if self.snapshot is not None:
             self._open_dialog(None, initial_app=app, initial_action_id=action_id)
             return
+        seq = getattr(self, "_snapshot_seq", 0)
 
         def done(snap):
+            if self._mutating:
+                return
             if isinstance(snap, sc.ShortcutSnapshot):
-                self.snapshot = snap
+                if getattr(self, "_snapshot_seq", 0) == seq:
+                    self._snapshot_seq = seq + 1
+                    self.snapshot = snap
                 self._open_dialog(None, initial_app=app, initial_action_id=action_id)
             else:
                 self.app.toast(_("Could not load shortcuts."))
@@ -1861,10 +1873,15 @@ class ShortcutsPages(PageGroup):
         if self.snapshot is not None:
             self._open_dialog(item)
             return
+        seq = getattr(self, "_snapshot_seq", 0)
 
         def done(snap):
+            if self._mutating:
+                return
             if isinstance(snap, sc.ShortcutSnapshot):
-                self.snapshot = snap
+                if getattr(self, "_snapshot_seq", 0) == seq:
+                    self._snapshot_seq = seq + 1
+                    self.snapshot = snap
                 self._open_dialog(item)
             else:
                 self.app.toast(_("Could not load shortcuts."))
@@ -1888,10 +1905,15 @@ class ShortcutsPages(PageGroup):
         if self.snapshot is not None:
             apply_now()
             return
+        seq = getattr(self, "_snapshot_seq", 0)
 
         def done(snap):
+            if self._mutating:
+                return
             if isinstance(snap, sc.ShortcutSnapshot):
-                self.snapshot = snap
+                if getattr(self, "_snapshot_seq", 0) == seq:
+                    self._snapshot_seq = seq + 1
+                    self.snapshot = snap
                 apply_now()
             else:
                 self.app.toast(_("Could not load shortcuts."))
@@ -1923,6 +1945,7 @@ class ShortcutsPages(PageGroup):
             return
         before = copy.deepcopy(self.snapshot.state)
         self._mutating = True
+        self._snapshot_seq = getattr(self, "_snapshot_seq", 0) + 1
         self._update_header_buttons()
 
         def worker():
@@ -1940,6 +1963,7 @@ class ShortcutsPages(PageGroup):
                 return
             if undo_label:
                 self.undo.record(before, undo_label)
+            self._snapshot_seq = getattr(self, "_snapshot_seq", 0) + 1
             self.snapshot = res["snapshot"]
             self._update_header_buttons()
             self._update_pill_counts()

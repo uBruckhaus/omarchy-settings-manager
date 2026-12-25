@@ -4,7 +4,7 @@ Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop setting
 laid out like a settings app (a sidebar of page groups left, the page right; modelled on
 Maprisma Settings).
 
-Version 1.11.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.11.1 · plugin id `ubruckhaus.settings-manager` · MIT
 
 **Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
@@ -84,11 +84,14 @@ automatically when at least one other user plugin is installed besides Settings 
   launchers go to the trash (`gio trash`). Every action asks first. An app icon given as a file is
   read only when it is a regular file up to 512 KiB, a PNG/JPEG/WebP of at most 2048 px per side
   (checked in its header before decoding) or an SVG that passes the Icon Picker's check, and is
-  decoded at 64 px. Each app's ⋮ menu also has
-  **App actions** (the launcher's own Desktop Actions, such as a browser's Private Window, started like
-  the app) and **Add shortcut** (opens the Shortcuts dialog with that app, or one of its actions,
-  already chosen; nothing is saved until you assign a key there). The same two entries are on the
-  Maprisma Apps page.
+  decoded at 64 px. Each app row shows clickable shortcut chips for any bound Hyprland shortcuts
+  (clicking opens the shortcut editor). Each app's ⋮ menu also has **App actions** (the launcher's
+  own Desktop Actions, such as a browser's Private Window, started like the app) and shortcut
+  actions: **Add shortcut** (or **Add another shortcut** when bound; opens the Shortcuts dialog with
+  that app or action chosen and saves only when you assign a key), **Edit shortcut…**, and **Remove
+  shortcut** / **Reset shortcut** / **Disable shortcut** (which removes a custom binding, resets an
+  overridden binding, or disables an original binding via the same Shortcuts backend). The same
+  entries are on the Maprisma Apps page.
 - **Maprisma Apps**: the Maprisma apps on this computer (release archive in `~/.local/lib` or `~/.local/opt`, only from your own folders no other account can write to; AppImage in
   `~/Applications`, pacman package, or built from source), with version, a *running* mark and an update
   mark when the release **pinned in this version** is newer than the installed one (an app without a pin

@@ -946,3 +946,23 @@ class ShortcutsForAppTests(unittest.TestCase):
         lights = {"key": "lights", "name": "Maprisma Lights", "program": "/home/uwe/.local/bin/maprisma-hue-lights"}
         self.assertEqual([h["id"] for h in sc.shortcuts_for_app(items, radio, is_maprisma=True)], ["l1"])
         self.assertEqual([h["id"] for h in sc.shortcuts_for_app(items, lights, is_maprisma=True)], ["l2"])
+
+    def test_command_does_not_match_executable_name_in_arguments(self):
+        items = [
+            {
+                "id": "echo1",
+                "entry_type": "custom",
+                "action_kind": "command",
+                "action_value": "echo maprisma-settings",
+                "combo": {"mods": ["SUPER"], "key": "E"},
+            },
+            {
+                "id": "uwsm1",
+                "entry_type": "custom",
+                "action_kind": "command",
+                "action_value": "uwsm-app -t service -- /home/uwe/.local/bin/maprisma-settings",
+                "combo": {"mods": ["SUPER"], "key": "S"},
+            },
+        ]
+        settings_app = {"key": "settings", "name": "Maprisma Settings"}
+        self.assertEqual([h["id"] for h in sc.shortcuts_for_app(items, settings_app, is_maprisma=True)], ["uwsm1"])

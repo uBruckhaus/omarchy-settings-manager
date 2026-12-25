@@ -2784,6 +2784,41 @@ def _strip_desktop_ext(text: str) -> str:
     return text[:-8] if text.endswith(".desktop") else text
 
 
+def _command_executable(tokens: list[str]) -> str:
+    """Return the executable token from a parsed command, skipping known launch wrappers."""
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        base = os.path.basename(tok)
+        if base == "env":
+            i += 1
+            while i < n and (tokens[i].startswith("-") or "=" in tokens[i]):
+                i += 1
+            continue
+        if base in ("uwsm-app", "uwsm"):
+            i += 1
+            if base == "uwsm" and i < n and tokens[i] == "app":
+                i += 1
+            while i < n:
+                if tokens[i] == "--":
+                    i += 1
+                    break
+                if tokens[i] in ("-t", "-s", "-a", "-d", "-T"):
+                    i += 2
+                    continue
+                if tokens[i].startswith("-"):
+                    i += 1
+                    continue
+                break
+            continue
+        if "=" in tok and not tok.startswith("/") and not tok.startswith("./"):
+            i += 1
+            continue
+        return tok
+    return tokens[0] if tokens else ""
+
+
 def shortcuts_for_app(
     items: list[dict] | tuple[dict, ...],
     app: dict,
@@ -2851,17 +2886,17 @@ def shortcuts_for_app(
                 tokens = shlex.split(val)
             except ValueError:
                 tokens = [t.strip("'\"") for t in val.split()]
-            first = tokens[0] if tokens else ""
+            first = _command_executable(tokens)
             if is_maprisma and app_key == "settings" and "--page" in tokens:
                 hit = False
             elif exec_str and val == exec_str:
                 hit = True
-            elif file_path and (val == file_path or file_path in tokens):
+            elif file_path and (val == file_path or first == file_path):
                 hit = True
             elif program and (val == program or first == program):
                 hit = True
             elif is_maprisma and maprisma_exe:
-                if any(os.path.basename(t) == maprisma_exe for t in tokens):
+                if first and os.path.basename(first) == maprisma_exe:
                     hit = True
 
         if not hit and is_maprisma and str(item.get("category") or "") == "apps" and name:
