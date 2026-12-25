@@ -27,6 +27,7 @@ import threading
 import time
 from pathlib import Path
 
+import effects
 import plugins_core as core
 
 HYPR_DIR = Path.home() / ".config/hypr"
@@ -392,7 +393,7 @@ def _hyprctl_option(name: str, timeout: float = 5.0):
     ok, data, _err = _hyprctl_json(["getoption", name], timeout=timeout)
     if not ok or not isinstance(data, dict):
         return None
-    for key in ("bool", "int", "float", "str"):
+    for key in ("bool", "int", "float", "str", "css", "custom"):
         if key in data:
             val = data[key]
             return "" if val == "[[EMPTY]]" else val
@@ -413,31 +414,36 @@ def _reload_and_check(errors_before: str = "") -> tuple[bool, str]:
     return True, "Applied and reloaded Hyprland"
 
 
-def _safe_unlink_regular(path: Path) -> None:
+def _safe_unlink_regular(path: Path) -> bool:
     """Unlink ``path`` via ``dir_fd`` only after verifying it is a user-owned regular file (no symlink)."""
     dir_fd = -1
     try:
         dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         dir_st = os.fstat(dir_fd)
         if dir_st.st_uid != os.getuid():
-            return
+            return False
         try:
             file_fd = os.open(
                 path.name,
                 os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                 dir_fd=dir_fd,
             )
+        except FileNotFoundError:
+            return True
         except OSError:
-            return
+            return False
         try:
             file_st = os.fstat(file_fd)
             if not stat.S_ISREG(file_st.st_mode) or file_st.st_uid != os.getuid():
-                return
+                return False
         finally:
             os.close(file_fd)
         os.unlink(path.name, dir_fd=dir_fd)
+        return True
+    except FileNotFoundError:
+        return True
     except OSError:
-        pass
+        return False
     finally:
         if dir_fd >= 0:
             try:
@@ -446,15 +452,15 @@ def _safe_unlink_regular(path: Path) -> None:
                 pass
 
 
-def _restore_text(path: Path, old_text: str | None) -> None:
+def _restore_text(path: Path, old_text: str | None) -> bool:
     """Put back a file found before a save: its old text, or no file where there was none."""
     try:
         if old_text is None:
-            _safe_unlink_regular(path)
-        else:
-            _atomic_write_text(path, old_text, mode=0o600)
+            return _safe_unlink_regular(path)
+        _atomic_write_text(path, old_text, mode=0o600)
+        return True
     except OSError:
-        pass
+        return False
 
 
 # --- Managed state & Lua rendering ---------------------------------------------------------------
@@ -467,6 +473,8 @@ def _normalize_state(raw: object) -> dict:
         "input": copy.deepcopy(raw["input"]) if isinstance(raw.get("input"), dict) else {},
         "animations": copy.deepcopy(raw["animations"]) if isinstance(raw.get("animations"), dict) else {},
     }
+    if saved := effects.clean(raw.get("effects")):
+        out["effects"] = saved
     cursor = _clean_cursor(raw.get("cursor"))
     if cursor:  # Appearance → Cursor; absent until one is saved
         out["cursor"] = cursor
@@ -641,6 +649,8 @@ def render_lua(state: dict) -> str:
             lines.extend(input_lines)
             lines.append("    },")
             lines.append("})")
+
+    lines.extend(effects.render(clean.get("effects")))
 
     # 3. Animations
     anim = clean["animations"]
@@ -955,11 +965,17 @@ def _write_managed_state_locked(state: dict, *, reload: bool = True) -> tuple[bo
 
     hook_added = False
 
-    def rollback() -> None:
+    def rollback() -> list[str]:
+        rb_errors: list[str] = []
         if hook_added:
-            remove_hook()
-        _restore_text(lua_path, old_lua)
-        _restore_text(STATE_FILE, old_state)
+            rm_ok, rm_msg = remove_hook()
+            if not rm_ok:
+                rb_errors.append(rm_msg or "failed to remove hook")
+        if not _restore_text(lua_path, old_lua):
+            rb_errors.append(f"failed to restore {lua_path.name}")
+        if not _restore_text(STATE_FILE, old_state):
+            rb_errors.append(f"failed to restore {STATE_FILE.name}")
+        return rb_errors
 
     try:
         _atomic_write_text(lua_path, lua_text, mode=0o600)
@@ -968,15 +984,22 @@ def _write_managed_state_locked(state: dict, *, reload: bool = True) -> tuple[bo
             raise OSError(hook_msg)
         core.write_private_json(STATE_FILE, clean)
     except OSError as exc:
-        rollback()
-        return False, str(exc)
+        rb_errors = rollback()
+        err_msg = str(exc)
+        if rb_errors:
+            err_msg = f"{err_msg} (rollback warning: {'; '.join(rb_errors)})"
+        return False, err_msg
 
     if not reload:
         return True, ""
     ok, msg = _reload_and_check(errors_before)
     if not ok:
-        rollback()
-        core.run(["hyprctl", "reload"], timeout=5.0)
+        rb_errors = rollback()
+        rec = core.run(["hyprctl", "reload"], timeout=5.0)
+        if not rec.ok:
+            rb_errors.append(rec.text() or "recovery hyprctl reload failed")
+        if rb_errors:
+            msg = f"{msg} (rollback warning: {'; '.join(rb_errors)})"
     return ok, msg
 
 
@@ -1677,3 +1700,48 @@ if __name__ == "__main__":
 def reset_animations() -> tuple[bool, str]:
     """Clear managed animation overrides, rewrite Lua, and reload Hyprland."""
     return _save_section("animations", {})
+
+
+def _live_effect(key):
+    value = _hyprctl_option(key.replace(":", "."))
+    if effects.OPTIONS[key].kind == "toggle" and value in (0, 1):
+        return bool(value)
+    if key.startswith("general:gaps_") and isinstance(value, str):
+        sides = set(re.split(r"[ ,]+", value.strip()))
+        if len(sides) == 1 and re.fullmatch(r"[0-9]{1,3}", next(iter(sides))):
+            return int(next(iter(sides)))
+    return value
+
+
+def read_effects(group, *, cancelled=None):
+    saved = read_managed_state().get("effects", {})
+    rows = []
+    layout = None
+    for key, spec in effects.OPTIONS.items():
+        if spec.group == group:
+            if cancelled and cancelled():
+                return []
+            prefix = key.split(":")[0]
+            if prefix in effects.LAYOUTS and prefix != layout and key not in saved:
+                continue
+            value = saved[key] if key in saved else _live_effect(key)
+            if spec.accepts(value):
+                if key == "general:layout":
+                    layout = value
+                rows.append((key, value, key in saved))
+    return rows
+
+
+def save_effect(key, value):
+    spec = effects.OPTIONS.get(key)
+    if not spec or (value is not None and (not spec.accepts(value) or not spec.accepts(_live_effect(key)))):
+        return False, "Invalid Hyprland option"
+
+    def change(state):
+        saved = state.setdefault("effects", {})
+        if value is None:
+            saved.pop(key, None)
+        else:
+            saved[key] = value
+
+    return update_managed_state(change)

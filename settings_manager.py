@@ -305,6 +305,14 @@ SETTING_SEARCH_ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("theme", N_("Wallpapers & favorites"), N_("Theme"), ("background", "wallpaper", "picture", "star")),
     ("appearance", N_("System & terminal fonts"), N_("Fonts"), ("nerd font", "monospace", "font size", "text size", "dpi")),
     ("appearance", N_("Window & workspace animations"), N_("Animations"), ("speed", "popin", "slide", "motion", "reduced")),
+    ("appearance", N_("Window spacing"), N_("Appearance"), ("gaps", "rounding", "radius", "borders")),
+    ("appearance", N_("Window snapping"), N_("Appearance"), ("snap", "edges", "floating")),
+    ("appearance", N_("Tiling layout"), N_("Appearance"), ("dwindle", "master", "scrolling", "split")),
+    ("appearance", N_("Focus and opacity"), N_("Appearance"), ("transparency", "dim", "inactive")),
+    ("appearance", N_("Background blur"), N_("Appearance"), ("blur", "frosted", "glass")),
+    ("appearance", N_("Shadows and glow"), N_("Appearance"), ("shadow", "glow")),
+    ("appearance", N_("Grouped windows"), N_("Appearance"), ("groupbar", "tabs", "gradients")),
+    ("power", N_("Battery health"), N_("Power"), ("capacity", "cycles", "charge")),
     ("appearance", N_("Cursor theme & size"), N_("Cursor"), ("hyprcursor", "mouse pointer", "cursor")),
     ("power", N_("Power profile"), N_("Power"), ("performance", "balanced", "power saver", "battery", "laptop")),
     ("power", N_("Screen lock, screensaver & idle"), N_("Power"), ("sleep", "suspend", "lock", "timeout", "stay awake", "caffeinate")),
@@ -327,6 +335,16 @@ SETTING_SEARCH_ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("time", N_("Time zone, NTP & system locale"), N_("Time & Language"), ("clock", "date", "24h", "timezone", "locale")),
     ("settings", N_("Interface language & window corners"), N_("Settings"), ("deutsch", "english", "radius", "square", "rounded", "sidebar")),
 )
+
+_EFFECT_SEARCH_GROUPS: frozenset[str] = frozenset((
+    "Window spacing",
+    "Window snapping",
+    "Tiling layout",
+    "Focus and opacity",
+    "Background blur",
+    "Shadows and glow",
+    "Grouped windows",
+))
 
 _PAGE_TOPIC_MAP: dict[str, str] = {
     page: topic for topic, pages in sidebar_core.TOPICS for page in pages
@@ -394,6 +412,7 @@ def search_all(
             "subtitle": f"{crumb} · {section_loc}",
             "icon": icon,
             "essentials": (page_key == "shortcuts" and label_en == "Essential Omarchy shortcuts"),
+            "effect_group": label_en if (page_key == "appearance" and label_en in _EFFECT_SEARCH_GROUPS) else "",
         }))
 
     scored.sort(key=lambda item: (item[0], item[1]))
@@ -1102,10 +1121,13 @@ class SettingsManager(Adw.Application):
             if not key:
                 return
             essentials = bool(getattr(row, "open_essentials", False))
+            effect_group = getattr(row, "effect_group", "")
             dialog.close()
             if essentials and getattr(self, "shortcuts_pages", None) is not None:
                 self.shortcuts_pages.set_filter_mode("essentials")
             self.show_page(key)
+            if effect_group and getattr(self, "desktop_pages", None) is not None:
+                self.desktop_pages.reveal_effect_group(effect_group)
 
         def _populate() -> None:
             clear(listbox)
@@ -1123,6 +1145,7 @@ class SettingsManager(Adw.Application):
                 row.add_prefix(Gtk.Image(icon_name=hit["icon"], pixel_size=16))
                 row.page_key = hit["key"]
                 row.open_essentials = bool(hit.get("essentials"))
+                row.effect_group = hit.get("effect_group", "")
                 listbox.append(row)
                 if first_row is None:
                     first_row = row

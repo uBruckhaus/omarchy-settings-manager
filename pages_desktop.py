@@ -14,9 +14,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
 import appearance_core  # noqa: E402
+import effects
 import hypr_core  # noqa: E402
 import network_core  # noqa: E402
 import system_core  # noqa: E402
@@ -201,6 +202,8 @@ class DesktopPages:
         self._ap_w: dict = {}              # the widgets of the current render
         self._ap_errors: dict[str, str] = {}   # group key → last error, shown inline
         self._ap_running = False
+        self._effect_sections: dict[str, Adw.ExpanderRow] = {}
+        self._appearance_scroll: Gtk.ScrolledWindow | None = None
 
         # Input state
         self._inp_kb1_codes: list[str] = []
@@ -1317,13 +1320,141 @@ class DesktopPages:
         apply_row.append(apply_btn)
         box.append(apply_row)
 
+        box.append(self._effects_group())
         self._theme_container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         box.append(self._theme_container)
         self._render_theme_group()
 
         self._update_anim_sensitivity()
         guard_text_fields(box, self.app)
-        return scrolled(box)
+        self._appearance_scroll = scrolled(box)
+        return self._appearance_scroll
+
+    def reveal_effect_group(self, group_name: str) -> None:
+        """Expand the named Window layout and effects group and scroll it into view."""
+        section = self._effect_sections.get(group_name)
+        if section is None:
+            return
+        section.set_expanded(True)
+
+        def _scroll_into_view() -> bool:
+            sw = self._appearance_scroll
+            if sw is not None:
+                content = sw.get_child()
+                if content is not None:
+                    ok, bounds = section.compute_bounds(content)
+                    if ok:
+                        vadj = sw.get_vadjustment()
+                        if vadj is not None:
+                            target = max(0.0, float(bounds.get_y()) - 24.0)
+                            upper = max(0.0, vadj.get_upper() - vadj.get_page_size())
+                            vadj.set_value(min(target, upper))
+            section.grab_focus()
+            return False
+
+        GLib.timeout_add(60, _scroll_into_view)
+
+    def _effects_group(self):
+        group = Adw.PreferencesGroup(
+            title=_("Window layout and effects"),
+            description=_("Reset removes your override and uses the desktop setting again."),
+        )
+        for name in dict.fromkeys(spec.group for spec in effects.OPTIONS.values()):
+            group.add(self._effect_section(name))
+        return group
+
+    def _effect_section(self, name):
+        section = Adw.ExpanderRow(title=_(name))
+        self._effect_sections[name] = section
+        children = []
+        generation = 0
+
+        def replace(rows):
+            for child in children:
+                section.remove(child)
+            children[:] = rows
+            for child in children:
+                section.add_row(child)
+
+        def refresh(*_args):
+            nonlocal generation
+            generation += 1
+            ticket = generation
+            if not section.get_expanded():
+                return
+            replace([Adw.ActionRow(title="…")])
+
+            def loaded(data):
+                if ticket != generation:
+                    return
+                rows = [editor(*item) for item in data] if isinstance(data, list) else []
+                replace(rows or [Adw.ActionRow(title=_("Unavailable"))])
+                guard_text_fields(section, self.app)
+
+            run_async(
+                self.app,
+                lambda: hypr_core.read_effects(name, cancelled=lambda: ticket != generation),
+                loaded,
+            )
+
+        def editor(key, value, saved):
+            spec = effects.OPTIONS[key]
+            title = _(spec.title)
+
+            def save(next_value):
+                if next_value == value:
+                    return
+                section.set_sensitive(False)
+
+                def done(result):
+                    section.set_sensitive(True)
+                    ok, msg = _unpack_action(result)
+                    if not ok:
+                        self.app.toast(msg or _("Unavailable"))
+                    refresh()
+
+                run_async(self.app, lambda: hypr_core.save_effect(key, next_value), done)
+
+            if spec.kind == "layout":
+                labels = [_("Split recursively"), _("One main window"), _("Scrollable columns")]
+                row = _combo_row(title, [f"{label} ({mode})" for label, mode in zip(labels, effects.LAYOUTS)])
+                row.set_selected(effects.LAYOUTS.index(value))
+                row.connect("notify::selected", lambda r, _: save(effects.LAYOUTS[r.get_selected()]))
+            elif spec.kind == "toggle":
+                row = Adw.SwitchRow(title=title, active=value)
+                row.connect("notify::active", lambda r, _: save(r.get_active()))
+            else:
+                scale = 100 if spec.kind == "percent" else 1
+                row = Adw.ActionRow(title=title)
+                spin = Gtk.SpinButton.new_with_range(spec.low * scale, spec.high * scale, 1)
+                spin.set_valign(Gtk.Align.CENTER)
+                spin.set_value(round(value * scale))
+                row.add_suffix(spin)
+                apply = Gtk.Button(icon_name="emblem-ok-symbolic", tooltip_text=_("Apply"),
+                                   valign=Gtk.Align.CENTER, sensitive=False)
+                apply.update_property([Gtk.AccessibleProperty.LABEL], [f"{_('Apply')} · {title}"])
+
+                def commit(*_args):
+                    spin.update()
+                    raw_int = spin.get_value_as_int()
+                    if raw_int != round(value * scale):
+                        save(raw_int / 100 if scale == 100 else raw_int)
+
+                spin.connect("value-changed", lambda s: apply.set_sensitive(s.get_value_as_int() != round(value * scale)))
+                spin.connect("activate", commit)
+                apply.connect("clicked", commit)
+                row.add_suffix(apply)
+            if saved:
+                reset = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=_("Reset"),
+                                   valign=Gtk.Align.CENTER)
+                reset.update_property([Gtk.AccessibleProperty.LABEL], [f"{_('Reset')} · {title}"])
+                reset.connect("clicked", lambda *_: save(None))
+                row.add_suffix(reset)
+            return row
+
+        replace([Adw.ActionRow(title="…")])
+        section.connect("notify::expanded", refresh)
+        return section
 
     def _update_anim_sensitivity(self) -> None:
         if self._anim_master is None:

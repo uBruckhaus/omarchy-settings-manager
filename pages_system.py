@@ -1453,6 +1453,20 @@ class SystemPages:
                 box.append(_note_group("", _("Could not load power settings.")))
                 return
 
+            batteries = data.get("batteries", [])
+            for index, battery in enumerate(batteries, 1):
+                title = _("Battery") if len(batteries) == 1 else f"{_('Battery')} {index}"
+                group = Adw.PreferencesGroup(title=title)
+                for key, label in (("charge", _("Current charge")), ("health", _("Battery health")),
+                                   ("cycles", _("Charge cycles"))):
+                    if key in battery:
+                        row = Adw.ActionRow(title=label)
+                        if key == "health":
+                            row.set_subtitle(_("Full capacity compared with a new battery"))
+                        unit = "" if key == "cycles" else "%"
+                        row.add_suffix(Gtk.Label(label=f"{battery[key]}{unit}"))
+                        group.add(row)
+                box.append(group)
             box.append(self._build_power_mode_group(data))
             box.append(self._build_idle_timers_group(data))
 

@@ -701,6 +701,35 @@ def stay_awake_enabled() -> bool:
     return STAY_AWAKE_FILE.exists()
 
 
+def read_batteries(root=Path("/sys/class/power_supply")):
+    """System batteries only. Compare full and design capacity in matching units."""
+    try:
+        supplies = sorted(root.iterdir())
+    except OSError:
+        return []
+    result = []
+    for supply in supplies:
+        text = _read_text_file(supply / "uevent", 16384) or ""
+        fields = dict(re.findall(r"^POWER_SUPPLY_(\w+)=(.*)$", text, re.MULTILINE))
+        if fields.get("TYPE") != "Battery" or fields.get("SCOPE") == "Device" or fields.get("PRESENT") == "0":
+            continue
+        numbers = {k: int(v) for k, v in fields.items() if re.fullmatch(r"[0-9]{1,18}", v)}
+        values = {}
+        if numbers.get("CAPACITY", 101) <= 100:
+            values["charge"] = numbers["CAPACITY"]
+        if numbers.get("CYCLE_COUNT", 1000000) < 1000000:
+            values["cycles"] = numbers["CYCLE_COUNT"]
+        for unit in ("ENERGY", "CHARGE"):
+            full = numbers.get(unit + "_FULL")
+            design = numbers.get(unit + "_FULL_DESIGN")
+            if full is not None and design and design > 0:
+                values["health"] = min(100, (100 * full + design // 2) // design)
+                break
+        if values:
+            result.append(values)
+    return result
+
+
 def read_power() -> dict:
     """Read power profiles (`powerprofilesctl`), the shell's idle timers (`SHELL_JSON`) and Stay awake."""
     profiles: list[str] = []
@@ -737,8 +766,10 @@ def read_power() -> dict:
             idle["screensaver"] = _idle_seconds(section.get("screensaver", IDLE_DEFAULT_SCREENSAVER), IDLE_DEFAULT_SCREENSAVER)
             idle["lock"] = _idle_seconds(section.get("lock", IDLE_DEFAULT_LOCK), IDLE_DEFAULT_LOCK)
 
+    batteries = read_batteries()
     return {
-        "ok": profiles_available or idle_available,
+        "ok": profiles_available or idle_available or bool(batteries),
+        "batteries": batteries,
         "profiles_available": profiles_available,
         "active_profile": active_profile,
         "profiles": profiles,
