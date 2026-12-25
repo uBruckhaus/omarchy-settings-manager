@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.settings-manager",
   "name": "Settings Manager",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
   "description": "One settings window for Omarchy: Overview & Quick Start guide, setting-level Ctrl+K search, Apps & updates, Maprisma Apps & Plugins, Bar layout & Icon Picker, Shortcuts (with Essentials filter), Workspace Presets, Theme (with Undo), Appearance (Animation presets), Storage & System, Displays (drag canvas with snap preview & rollback), Network, Bluetooth, Sound, Notifications, Power, Input, Time & Language, AI, customizable sidebar, and profile backup.",
