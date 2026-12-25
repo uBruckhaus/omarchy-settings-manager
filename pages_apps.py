@@ -29,6 +29,7 @@ import apps_core  # noqa: E402
 import icons_core  # noqa: E402
 import plugins_core  # noqa: E402
 import release_pins  # noqa: E402
+import shortcuts_core  # noqa: E402
 import system_core  # noqa: E402
 import theme as app_theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
@@ -404,6 +405,10 @@ class AppsPages(PageGroup):
         self.search: dict[str, Gtk.SearchEntry] = {}
         self.status: dict[str, Gtk.Label] = {}
         self.lists: dict[str, Gtk.Box] = {}
+        self._sys_tab = "all"
+        self._sys_tab_buttons: dict[str, Gtk.ToggleButton] = {}
+        self._maprisma_tab = "all"
+        self._maprisma_tab_buttons: dict[str, Gtk.ToggleButton] = {}
         self.icons = apps_core.IconCache()  # icon file bytes per page -> Gdk.Texture (or None: unusable)
         self.updates: dict | None = None   # check_system_updates() answer
         self.updates_at = 0.0
@@ -433,6 +438,48 @@ class AppsPages(PageGroup):
         top.append(search)
         guard_text_fields(search, self.app)
         self.search[key] = search
+        if key == "apps":
+            tab_bar = Gtk.FlowBox(
+                selection_mode=Gtk.SelectionMode.NONE,
+                min_children_per_line=1,
+                max_children_per_line=5,
+                column_spacing=6,
+                row_spacing=6,
+                homogeneous=False,
+            )
+            for tab_id, tab_label in (
+                ("all", _("All")),
+                ("categories", _("Categories")),
+                ("updates", _("Update needed")),
+                ("new_install", _("New / Install")),
+                ("installed", _("Installed")),
+            ):
+                btn = Gtk.ToggleButton(label=tab_label, active=(tab_id == self._maprisma_tab), css_classes=["pill"])
+                btn.connect("toggled", lambda b, tid=tab_id: self._on_maprisma_tab(tid, b))
+                tab_bar.append(btn)
+                self._maprisma_tab_buttons[tab_id] = btn
+            top.append(tab_bar)
+        elif key == "system_apps":
+            tab_bar = Gtk.FlowBox(
+                selection_mode=Gtk.SelectionMode.NONE,
+                min_children_per_line=1,
+                max_children_per_line=5,
+                column_spacing=6,
+                row_spacing=6,
+                homogeneous=False,
+            )
+            for tab_id, tab_label in (
+                ("all", _("All")),
+                ("categories", _("Categories")),
+                ("updates", _("Update needed")),
+                ("running", _("Running")),
+                ("autostart", _("Starts at login")),
+            ):
+                btn = Gtk.ToggleButton(label=tab_label, active=(tab_id == self._sys_tab), css_classes=["pill"])
+                btn.connect("toggled", lambda b, tid=tab_id: self._on_sys_tab(tid, b))
+                tab_bar.append(btn)
+                self._sys_tab_buttons[tab_id] = btn
+            top.append(tab_bar)
         status = label("", ("sm-dim",), wrap=True)
         status.set_visible(False)
         top.append(status)
@@ -472,6 +519,9 @@ class AppsPages(PageGroup):
             self.data[key] = result
             self.icons.set_page(key, result.get("icons") or {})
             self.render(key)
+            shortcuts_pages = getattr(self.app, "shortcuts_pages", None)
+            if shortcuts_pages is not None and getattr(shortcuts_pages, "snapshot", None) is None:
+                shortcuts_pages.ensure_snapshot(self.on_shortcuts_changed)
             if key == "apps":
                 self.check_releases(discover_org=discover)
             else:
@@ -725,12 +775,16 @@ class AppsPages(PageGroup):
         row.add_prefix(self.icon(app.get("icon") or ""))
 
         alt = self._plugin_alternative_for(app)
+        app_shortcuts = self._shortcuts_for(app, is_maprisma=True) if installed else []
         if installed:
             update = self._maprisma_update(app)
             if update:
                 row.add_suffix(_pill("→ " + update, "sm-pill", _("Update available: {0}").format(update)))
             if app.get("running"):
                 row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
+            sc_chip = self._shortcut_chip(app_shortcuts)
+            if sc_chip is not None:
+                row.add_suffix(sc_chip)
             row.add_suffix(self._menu(lambda: self.maprisma_menu(app, data or {})))
         else:
             release = release_pins.pinned_release(app.get("repo", "")) if app.get("release") else None
@@ -789,7 +843,15 @@ class AppsPages(PageGroup):
                 open_btn.connect("clicked", lambda *_a: self.launch(
                     apps_core.open_argv(app), _("Starting {0}…").format(app["name"])))
                 actions.append(open_btn)
-            if self._can_bind_shortcut(app):
+            if app_shortcuts:
+                edit_sc_btn = Gtk.Button(label=_("Edit shortcut…"), css_classes=["flat"])
+                edit_sc_btn.connect("clicked", lambda *_a, it=app_shortcuts[0]: self._edit_shortcut(it))
+                actions.append(edit_sc_btn)
+                if self._can_bind_shortcut(app):
+                    add_sc_btn = Gtk.Button(label=_("Add another shortcut…"), css_classes=["flat"])
+                    add_sc_btn.connect("clicked", lambda *_a: self._add_shortcut(app))
+                    actions.append(add_sc_btn)
+            elif self._can_bind_shortcut(app):
                 sc_btn = Gtk.Button(label=_("Add shortcut…"), css_classes=["flat"])
                 sc_btn.connect("clicked", lambda *_a: self._add_shortcut(app))
                 actions.append(sc_btn)
@@ -843,6 +905,34 @@ class AppsPages(PageGroup):
         row.add_row(detail_row)
         return row
 
+    def _on_maprisma_tab(self, tab_id: str, btn: Gtk.ToggleButton) -> None:
+        if not btn.get_active():
+            if self._maprisma_tab == tab_id:
+                btn.set_active(True)
+            return
+        self._maprisma_tab = tab_id
+        for tid, other in self._maprisma_tab_buttons.items():
+            if tid != tab_id and other.get_active():
+                other.set_active(False)
+        self.render("apps")
+
+    def _update_maprisma_tab_counts(self, all_installed: list[dict], all_available: list[dict]) -> None:
+        if not self._maprisma_tab_buttons:
+            return
+        total = len(all_installed) + len(all_available)
+        updates = sum(1 for a in all_installed if self._maprisma_update(a))
+        labels = {
+            "all": f"{_('All')} ({total})",
+            "categories": _("Categories"),
+            "updates": f"{_('Update needed')} ({updates})" if updates else _("Update needed"),
+            "new_install": f"{_('New / Install')} ({len(all_available)})" if all_available else _("New / Install"),
+            "installed": f"{_('Installed')} ({len(all_installed)})" if all_installed else _("Installed"),
+        }
+        for tid, text in labels.items():
+            btn = self._maprisma_tab_buttons.get(tid)
+            if btn is not None:
+                btn.set_label(text)
+
     def render_maprisma(self) -> None:
         box = self.lists["apps"]
         data = self.data.get("apps")
@@ -858,16 +948,20 @@ class AppsPages(PageGroup):
                 app.get("description"), tag_en, _(tag_en), sum_en, _(sum_en), *his,
             )
 
-        installed = [a for a in data.get("installed", []) if _match_app(a)]
+        all_installed = list(data.get("installed", []))
         extra = apps_core.filter_discovered_apps(
-            self.discovered_apps, data.get("installed", []), data.get("available", [])
+            self.discovered_apps, all_installed, data.get("available", [])
         )
-        available = [a for a in [*data.get("available", []), *extra] if _match_app(a)]
+        all_available = [*data.get("available", []), *extra]
+        self._update_maprisma_tab_counts(all_installed, all_available)
+
+        installed = [a for a in all_installed if _match_app(a)]
+        available = [a for a in all_available if _match_app(a)]
         if self.checking_releases:
             self._set_status("apps", self._checking_text())
         elif self.releases_at:
-            pending = sum(1 for a in data.get("installed", []) if self._maprisma_update(a))
-            asked = [a for a in [*data.get("installed", []), *data.get("available", [])]
+            pending = sum(1 for a in all_installed if self._maprisma_update(a))
+            asked = [a for a in [*all_installed, *data.get("available", [])]
                      if a.get("release") and release_pins.pinned_tag(a.get("repo") or "") is None]
             unanswered = sum(1 for a in asked if self.releases.get(a["repo"]) is None)
             text = (ngettext("{0} app has an update.", "{0} apps have updates.", pending).format(pending)
@@ -877,6 +971,83 @@ class AppsPages(PageGroup):
             elif self.org_fetch_failed:
                 text += " " + _("GitHub couldn't be reached (offline or rate limit).")
             self._set_status("apps", text)
+
+        if self._maprisma_tab == "categories":
+            by_cat: dict[str, list[tuple[bool, dict]]] = {cid: [] for cid, _t, _d in MAPRISMA_CATEGORIES}
+            for app in installed:
+                by_cat.setdefault(self._showcase_of(app)[0], []).append((True, app))
+            for app in available:
+                by_cat.setdefault(self._showcase_of(app)[0], []).append((False, app))
+            shown = 0
+            for cid, ctitle, cdesc in MAPRISMA_CATEGORIES:
+                entries = by_cat.get(cid) or []
+                if not entries:
+                    continue
+                shown += len(entries)
+                inst_n = sum(1 for is_inst, _a in entries if is_inst)
+                sub = ngettext("{0} app", "{0} apps", len(entries)).format(len(entries))
+                if inst_n:
+                    sub += " · " + _("{0} installed").format(inst_n)
+                group = Adw.PreferencesGroup(
+                    title=escape(_(ctitle)),
+                    description=escape(f"{sub} · {_(cdesc)}"),
+                )
+                for is_inst, app in entries:
+                    group.add(self.maprisma_row(app, data) if is_inst else self.available_row(app))
+                box.append(group)
+            if not shown:
+                box.append(_status_page(_("No app matches") if words else _("No Maprisma apps found")))
+            return
+
+        if self._maprisma_tab == "updates":
+            updating = [a for a in installed if self._maprisma_update(a)]
+            if updating:
+                group = Adw.PreferencesGroup(
+                    title=escape(_("Update needed")),
+                    description=escape(ngettext("{0} app", "{0} apps", len(updating)).format(len(updating))),
+                )
+                for app in updating:
+                    group.add(self.maprisma_row(app, data))
+                box.append(group)
+            else:
+                empty_msg = _("No app matches") if words else (
+                    self._checking_text() if self.checking_releases else _("Everything is up to date")
+                )
+                box.append(_status_page(empty_msg))
+            return
+
+        if self._maprisma_tab == "new_install":
+            if not available:
+                box.append(_status_page(_("No app matches") if words else _("All Maprisma apps are installed")))
+                return
+            by_cat_new: dict[str, list[dict]] = {cid: [] for cid, _t, _d in MAPRISMA_CATEGORIES}
+            for app in available:
+                by_cat_new.setdefault(self._showcase_of(app)[0], []).append(app)
+            for cid, ctitle, cdesc in MAPRISMA_CATEGORIES:
+                items = by_cat_new.get(cid) or []
+                if not items:
+                    continue
+                group = Adw.PreferencesGroup(
+                    title=escape(_(ctitle)),
+                    description=escape(_(cdesc)),
+                )
+                for app in items:
+                    group.add(self.available_row(app))
+                box.append(group)
+            return
+
+        if self._maprisma_tab == "installed":
+            if not installed:
+                box.append(_status_page(_("No app matches") if words else _("No Maprisma apps installed")))
+                return
+            group = Adw.PreferencesGroup(
+                title=escape(_("Installed")),
+                description=escape(ngettext("{0} app", "{0} apps", len(installed)).format(len(installed))),
+            )
+            for app in installed:
+                group.add(self.maprisma_row(app, data))
+            box.append(group)
+            return
 
         if not words:
             box.append(self._build_maprisma_explainer())
@@ -1000,8 +1171,7 @@ class AppsPages(PageGroup):
                     _("Starting {0}…").format(aname)), ())
                 for a in actions
             ], ("submenu",)))
-        if self._can_bind_shortcut(app):
-            items.append(self._shortcut_menu_item(app, actions))
+        items.extend(self._shortcut_menu_items(app, actions, is_maprisma=True))
         tray_sub = []
         bar_plugin = self._bar_plugin_for(app)
         if bar_plugin is not None:
@@ -1093,11 +1263,24 @@ class AppsPages(PageGroup):
         data = self.data.get("system_apps") or {}
         return [a for source in apps_core.SOURCES for a in data.get("sections", {}).get(source, [])]
 
+    def _source_package_updates(self, source: str) -> int:
+        """Package updates belonging specifically to `source` ('pacman' or 'aur')."""
+        if not self.updates or source not in ("pacman", "aur"):
+            return 0
+        return len(self.updates.get(source) or {})
+
     def _package_updates(self) -> int:
         """Every package with an update, also those without a launcher (libraries, tools)."""
         if not self.updates:
             return 0
         return len({*(self.updates.get("pacman") or {}), *(self.updates.get("aur") or {})})
+
+    def _updates_check_failed(self) -> bool:
+        if not self.updates:
+            return False
+        return bool(self.updates.get("errors")) and all(
+            self.updates.get(k) is None for k in ("pacman", "aur", "flatpak")
+        )
 
     def _update_of(self, app: dict) -> tuple | None:
         """(installed, available) when an update is known for the app and the app isn't at that
@@ -1118,6 +1301,36 @@ class AppsPages(PageGroup):
             return (app.get("version") or "?", new or "?")
         return None
 
+    def _on_sys_tab(self, tab_id: str, btn: Gtk.ToggleButton) -> None:
+        if not btn.get_active():
+            if self._sys_tab == tab_id:
+                btn.set_active(True)
+            return
+        self._sys_tab = tab_id
+        for tid, other in self._sys_tab_buttons.items():
+            if tid != tab_id and other.get_active():
+                other.set_active(False)
+        self.render("system_apps")
+
+    def _update_sys_tab_counts(self) -> None:
+        if not self._sys_tab_buttons:
+            return
+        all_apps = self._all_system_apps()
+        updates = sum(1 for a in all_apps if self._update_of(a))
+        running = sum(1 for a in all_apps if a.get("running"))
+        autostart = sum(1 for a in all_apps if a.get("autostart"))
+        labels = {
+            "all": f"{_('All')} ({len(all_apps)})",
+            "categories": _("Categories"),
+            "updates": f"{_('Update needed')} ({updates})" if updates else _("Update needed"),
+            "running": f"{_('Running')} ({running})" if running else _("Running"),
+            "autostart": f"{_('Starts at login')} ({autostart})" if autostart else _("Starts at login"),
+        }
+        for tid, text in labels.items():
+            btn = self._sys_tab_buttons.get(tid)
+            if btn is not None:
+                btn.set_label(text)
+
     def render_system(self) -> None:
         box = self.lists["system_apps"]
         data = self.data.get("system_apps")
@@ -1125,8 +1338,69 @@ class AppsPages(PageGroup):
             return
         clear(box)
         self._set_update_status()
+        self._update_sys_tab_counts()
         words = self._query("system_apps")
         shown = 0
+        if self._sys_tab in ("categories", "updates", "running", "autostart"):
+            card_group = Adw.PreferencesGroup()
+            for source in apps_core.SOURCES:
+                members = [a for a in data.get("sections", {}).get(source, [])
+                           if self._matches(words, a["name"], a.get("package"), a.get("flatpak"), a.get("id"),
+                                            a.get("comment"), a.get("url"), a.get("file"), _(SECTION_TITLES[source]))]
+                if self._sys_tab == "updates":
+                    members = [a for a in members if self._update_of(a)]
+                elif self._sys_tab == "running":
+                    members = [a for a in members if a.get("running")]
+                elif self._sys_tab == "autostart":
+                    members = [a for a in members if a.get("autostart")]
+                pkg_updates = self._source_package_updates(source) if self._sys_tab in ("categories", "updates") else 0
+                if not members and not (self._sys_tab == "updates" and pkg_updates and not words):
+                    continue
+                shown += len(members) or (1 if pkg_updates else 0)
+                pending = [a for a in members if self._update_of(a)]
+                if members:
+                    desc = ngettext("{0} app", "{0} apps", len(members)).format(len(members))
+                    if pending:
+                        desc += " · " + ngettext("{0} update", "{0} updates", len(pending)).format(len(pending))
+                    elif pkg_updates:
+                        desc += " · " + ngettext("{0} package update", "{0} package updates", pkg_updates).format(pkg_updates)
+                else:
+                    desc = ngettext("{0} package update", "{0} package updates", pkg_updates).format(pkg_updates)
+                expander = Adw.ExpanderRow(
+                    title=escape(_(SECTION_TITLES[source])),
+                    subtitle=escape(desc),
+                    expanded=True,
+                )
+                if apps_core.update_command(source) and (pending or pkg_updates):
+                    button = Gtk.Button(label=_("Update all"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+                    button.connect("clicked", lambda *_a, s=source: self.confirm_update_all(s))
+                    expander.add_suffix(button)
+                for app in members:
+                    expander.add_row(self.system_row(app))
+                card_group.add(expander)
+            if shown:
+                box.append(card_group)
+            else:
+                if words:
+                    empty_msg = _("No app matches")
+                elif self._sys_tab == "running":
+                    empty_msg = _("No apps running")
+                elif self._sys_tab == "autostart":
+                    empty_msg = _("No startup apps")
+                elif self._sys_tab == "updates":
+                    if self.checking_updates:
+                        empty_msg = _("Checking for updates…")
+                    elif self._updates_check_failed():
+                        empty_msg = _("Could not check for updates")
+                    elif self.updates is not None:
+                        empty_msg = _("Everything is up to date")
+                    else:
+                        empty_msg = _("Updates have not been checked yet")
+                else:
+                    empty_msg = _("No installed apps found")
+                box.append(_status_page(empty_msg))
+            return
+
         for source in apps_core.SOURCES:
             members = [a for a in data.get("sections", {}).get(source, [])
                        if self._matches(words, a["name"], a.get("package"), a.get("flatpak"), a.get("id"),
@@ -1135,12 +1409,15 @@ class AppsPages(PageGroup):
                 continue
             shown += len(members)
             pending = [a for a in members if self._update_of(a)]
+            pkg_updates = self._source_package_updates(source)
             desc = ngettext("{0} app", "{0} apps", len(members)).format(len(members))
             if pending:
                 desc += " · " + ngettext("{0} update", "{0} updates", len(pending)).format(len(pending))
+            elif pkg_updates:
+                desc += " · " + ngettext("{0} package update", "{0} package updates", pkg_updates).format(pkg_updates)
             group = Adw.PreferencesGroup(title=escape(_(SECTION_TITLES[source])),
                                          description=escape(desc + " · " + _(SECTION_NOTES[source])))
-            if apps_core.update_command(source) and (pending or (source == "pacman" and self._package_updates())):
+            if apps_core.update_command(source) and (pending or pkg_updates):
                 button = Gtk.Button(label=_("Update all"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
                 button.connect("clicked", lambda *_a, s=source: self.confirm_update_all(s))
                 group.set_header_suffix(button)
@@ -1180,9 +1457,44 @@ class AppsPages(PageGroup):
             row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
         if app.get("autostart"):
             row.add_suffix(_pill(_("at login"), "sm-pill-dim", _("Starts at login")))
+        sc_chip = self._shortcut_chip(self._shortcuts_for(app))
+        if sc_chip is not None:
+            row.add_suffix(sc_chip)
         row.add_suffix(self._menu(lambda: self.system_menu(app)))
         row.connect("activated", lambda *_a: self.system_details(app))
         return row
+
+    def on_shortcuts_changed(self) -> None:
+        if self.data.get("apps") is not None:
+            self.render("apps")
+        if self.data.get("system_apps") is not None:
+            self.render("system_apps")
+
+    def _shortcuts_for(self, app: dict, *, is_maprisma: bool = False) -> list[dict]:
+        shortcuts_pages = getattr(self.app, "shortcuts_pages", None)
+        snap = getattr(shortcuts_pages, "snapshot", None) if shortcuts_pages is not None else None
+        if snap is None:
+            return []
+        return shortcuts_core.shortcuts_for_app(snap.items, app, is_maprisma=is_maprisma)
+
+    def _shortcut_chip(self, app_shortcuts: list[dict]) -> Gtk.Button | None:
+        if not app_shortcuts:
+            return None
+        shortcuts_pages = getattr(self.app, "shortcuts_pages", None)
+        snap = getattr(shortcuts_pages, "snapshot", None) if shortcuts_pages is not None else None
+        kmap = snap.keycode_map if snap is not None else None
+        first = app_shortcuts[0]
+        primary_lbl = shortcuts_core.combo_label(first["combo"], kmap)
+        text = f"{primary_lbl} +{len(app_shortcuts) - 1}" if len(app_shortcuts) > 1 else primary_lbl
+        all_labels = ", ".join(shortcuts_core.combo_label(it["combo"], kmap) for it in app_shortcuts)
+        btn = Gtk.Button(
+            label=text,
+            valign=Gtk.Align.CENTER,
+            css_classes=["flat", "sm-sc-cap"],
+            tooltip_text=_("Shortcut: {0} (click to edit)").format(all_labels),
+        )
+        btn.connect("clicked", lambda *_a, it=first: self._edit_shortcut(it))
+        return btn
 
     def _can_bind_shortcut(self, app: dict) -> bool:
         return bool(app.get("id") or app.get("path") or app.get("desktop") or app.get("file") or app.get("program"))
@@ -1192,7 +1504,17 @@ class AppsPages(PageGroup):
         if shortcuts_pages is not None:
             shortcuts_pages.open_add_for_app(app, action_id=action_id)
 
-    def _shortcut_menu_item(self, app: dict, actions: list[dict]):
+    def _edit_shortcut(self, item: dict) -> None:
+        shortcuts_pages = getattr(self.app, "shortcuts_pages", None)
+        if shortcuts_pages is not None:
+            shortcuts_pages.open_edit_item(item)
+
+    def _reset_or_remove_shortcut(self, item: dict) -> None:
+        shortcuts_pages = getattr(self.app, "shortcuts_pages", None)
+        if shortcuts_pages is not None:
+            shortcuts_pages.reset_or_remove_item(item)
+
+    def _shortcut_menu_item(self, app: dict, actions: list[dict], *, another: bool = False):
         if actions:
             sub = [
                 (_("Open {0}").format(app["name"]), lambda: self._add_shortcut(app), ()),
@@ -1202,8 +1524,27 @@ class AppsPages(PageGroup):
                     for a in actions
                 ],
             ]
-            return (_("Add shortcut"), sub, ("submenu",))
-        return (_("Add shortcut…"), lambda: self._add_shortcut(app), ())
+            return (_("Add another shortcut") if another else _("Add shortcut"), sub, ("submenu",))
+        return (_("Add another shortcut…") if another else _("Add shortcut…"), lambda: self._add_shortcut(app), ())
+
+    def _shortcut_menu_items(self, app: dict, actions: list[dict], *, is_maprisma: bool = False) -> list:
+        out = []
+        app_shortcuts = self._shortcuts_for(app, is_maprisma=is_maprisma)
+        if app_shortcuts:
+            first = app_shortcuts[0]
+            etype = str(first.get("entry_type") or "")
+            out.append((_("Edit shortcut…"), lambda it=first: self._edit_shortcut(it), ()))
+            reset_label = (
+                _("Reset shortcut")
+                if etype == "override"
+                else (_("Remove shortcut") if etype == "custom" else _("Disable shortcut"))
+            )
+            out.append((reset_label, lambda it=first: self._reset_or_remove_shortcut(it), ()))
+            if self._can_bind_shortcut(app):
+                out.append(self._shortcut_menu_item(app, actions, another=True))
+        elif self._can_bind_shortcut(app):
+            out.append(self._shortcut_menu_item(app, actions, another=False))
+        return out
 
     def system_menu(self, app: dict) -> list:
         items = []
@@ -1218,8 +1559,7 @@ class AppsPages(PageGroup):
                     _("Starting {0}…").format(aname)), ())
                 for a in actions
             ], ("submenu",)))
-        if self._can_bind_shortcut(app):
-            items.append(self._shortcut_menu_item(app, actions))
+        items.extend(self._shortcut_menu_items(app, actions, is_maprisma=False))
         items.append((_("Details…"), lambda: self.system_details(app), ()))
         if self._update_of(app):
             if app["source"] == "flatpak":

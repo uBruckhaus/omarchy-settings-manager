@@ -700,5 +700,24 @@
   "Press Ctrl+K to jump to any page, including hidden ones.": "Druk op Ctrl+K om naar elke pagina te springen, ook verborgen pagina's.",
   "Resize sidebar": "Zijbalk schalen",
   "Drag the sidebar edge to resize; double-click to reset to default width.": "Sleep de rand van de zijbalk om de breedte aan te passen; dubbelklik om te resetten.",
-  "Everyday hides advanced pages; Power User shows all available pages.": "Dagelijks verbergt geavanceerde pagina's; Power User toont alle beschikbare pagina's."
+  "Everyday hides advanced pages; Power User shows all available pages.": "Dagelijks verbergt geavanceerde pagina's; Power User toont alle beschikbare pagina's.",
+  "Categories": "Categorieën",
+  "Everything is up to date": "Alles is bijgewerkt",
+  "Update needed": "Update nodig",
+  "Updates have not been checked yet": "Updates zijn nog niet gecontroleerd",
+  "\u0004{0} package update": [
+    "{0} pakketupdate",
+    "{0} pakketupdates"
+  ],
+  "Add another shortcut": "Add another shortcut",
+  "Add another shortcut…": "Nog een sneltoets toevoegen…",
+  "All Maprisma apps are installed": "Alle Maprisma-apps zijn geïnstalleerd",
+  "Could not check for updates": "Kan niet controleren op updates",
+  "Edit shortcut…": "Edit shortcut…",
+  "New / Install": "New / Install",
+  "No Maprisma apps installed": "Geen Maprisma-apps geïnstalleerd",
+  "No apps running": "No apps running",
+  "No startup apps": "No startup apps",
+  "Shortcut: {0} (click to edit)": "Sneltoets: {0} (klik om te bewerken)",
+  "{0} installed": "{0} geïnstalleerd"
 }

@@ -700,5 +700,24 @@
   "Press Ctrl+K to jump to any page, including hidden ones.": "Drücke Strg+K, um zu jeder Seite zu springen, auch zu ausgeblendeten.",
   "Resize sidebar": "Seitenleiste skalieren",
   "Drag the sidebar edge to resize; double-click to reset to default width.": "Ziehe den Rand der Seitenleiste zum Anpassen; Doppelklick setzt die Standardbreite zurück.",
-  "Everyday hides advanced pages; Power User shows all available pages.": "Alltag blendet erweiterte Seiten aus; Power-User zeigt alle verfügbaren Seiten."
+  "Everyday hides advanced pages; Power User shows all available pages.": "Alltag blendet erweiterte Seiten aus; Power-User zeigt alle verfügbaren Seiten.",
+  "Categories": "Kategorien",
+  "Everything is up to date": "Alles ist auf dem neuesten Stand",
+  "Update needed": "Aktualisierung nötig",
+  "Updates have not been checked yet": "Aktualisierungen wurden noch nicht geprüft",
+  "\u0004{0} package update": [
+    "{0} Paketaktualisierung",
+    "{0} Paketaktualisierungen"
+  ],
+  "Add another shortcut": "Weiteres Tastenkürzel hinzufügen",
+  "Add another shortcut…": "Weiteres Tastenkürzel hinzufügen…",
+  "All Maprisma apps are installed": "Alle Maprisma-Apps sind installiert",
+  "Could not check for updates": "Nach Updates konnte nicht gesucht werden",
+  "Edit shortcut…": "Tastenkürzel bearbeiten…",
+  "New / Install": "Neu / Installieren",
+  "No Maprisma apps installed": "Keine Maprisma-Apps installiert",
+  "No apps running": "Keine Apps aktiv",
+  "No startup apps": "Keine Autostart-Apps",
+  "Shortcut: {0} (click to edit)": "Tastenkürzel: {0} (zum Bearbeiten klicken)",
+  "{0} installed": "{0} installiert"
 }

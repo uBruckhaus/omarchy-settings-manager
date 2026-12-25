@@ -2780,6 +2780,99 @@ def list_app_targets() -> list[dict]:
     )
 
 
+def _strip_desktop_ext(text: str) -> str:
+    return text[:-8] if text.endswith(".desktop") else text
+
+
+def shortcuts_for_app(
+    items: list[dict] | tuple[dict, ...],
+    app: dict,
+    *,
+    is_maprisma: bool = False,
+    include_disabled: bool = False,
+) -> list[dict]:
+    """Return active shortcuts (or disabled ones when `include_disabled=True`) matching `app`."""
+    desktop_path = str(app.get("path") or app.get("desktop") or app.get("desktop_path") or "").strip()
+    desktop_id = str(app.get("id") or app.get("desktop_id") or "").strip()
+    app_key = str(app.get("key") or "").strip()
+    app_icon = str(app.get("icon") or "").strip()
+    program = str(app.get("program") or "").strip()
+    exec_str = str(app.get("exec") or "").strip()
+    file_path = str(app.get("file") or "").strip()
+    name = str(app.get("name") or "").strip().casefold()
+
+    bare_id = _strip_desktop_ext(desktop_id) if desktop_id else (
+        _strip_desktop_ext(app_key) if app_key and ":" not in app_key else ""
+    )
+    bare_id_cf = bare_id.casefold()
+    maprisma_exe = ""
+    maprisma_desktop_ids: set[str] = set()
+    if is_maprisma:
+        if app_key == "settings":
+            maprisma_exe = "maprisma-settings"
+            maprisma_desktop_ids.add("com.maprisma.manager")
+        elif app_key and ":" not in app_key:
+            maprisma_exe = f"maprisma-{app_key}"
+            maprisma_desktop_ids.add(f"com.maprisma.{app_key}".casefold())
+        if app_icon:
+            maprisma_desktop_ids.add(_strip_desktop_ext(os.path.basename(app_icon)).casefold())
+
+    matched: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        etype = str(item.get("entry_type") or "")
+        if not include_disabled and etype == "disabled":
+            continue
+        kind = str(item.get("action_kind") or "")
+        val = str(item.get("action_value") or "").strip()
+        hit = False
+
+        if kind == "launch" and val:
+            base_val = os.path.basename(val)
+            idx = val.find(".desktop:")
+            target_path = val[: idx + 8] if idx >= 0 else val
+            target_base = os.path.basename(target_path)
+            target_bare_cf = _strip_desktop_ext(target_base).casefold()
+            if desktop_path and target_path == desktop_path:
+                hit = True
+            elif file_path and val == file_path:
+                hit = True
+            elif program and val == program:
+                hit = True
+            elif bare_id_cf and target_bare_cf == bare_id_cf:
+                hit = True
+            elif desktop_id and (base_val == desktop_id or base_val.startswith(desktop_id + ":")):
+                hit = True
+            elif is_maprisma and target_bare_cf in maprisma_desktop_ids:
+                hit = True
+        elif kind == "command" and val:
+            try:
+                tokens = shlex.split(val)
+            except ValueError:
+                tokens = [t.strip("'\"") for t in val.split()]
+            first = tokens[0] if tokens else ""
+            if is_maprisma and app_key == "settings" and "--page" in tokens:
+                hit = False
+            elif exec_str and val == exec_str:
+                hit = True
+            elif file_path and (val == file_path or file_path in tokens):
+                hit = True
+            elif program and (val == program or first == program):
+                hit = True
+            elif is_maprisma and maprisma_exe:
+                if any(os.path.basename(t) == maprisma_exe for t in tokens):
+                    hit = True
+
+        if not hit and is_maprisma and str(item.get("category") or "") == "apps" and name:
+            if str(item.get("description") or "").strip().casefold() == name:
+                hit = True
+
+        if hit:
+            matched.append(item)
+    return matched
+
+
 # --- Undo buffer ---------------------------------------------------------------------------------
 
 class UndoBuffer:

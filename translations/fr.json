@@ -700,5 +700,24 @@
   "Press Ctrl+K to jump to any page, including hidden ones.": "Appuyez sur Ctrl+K pour accéder à n'importe quelle page, y compris les pages masquées.",
   "Resize sidebar": "Redimensionner la barre latérale",
   "Drag the sidebar edge to resize; double-click to reset to default width.": "Faites glisser le bord de la barre latérale pour ajuster la largeur ; double-cliquez pour réinitialiser.",
-  "Everyday hides advanced pages; Power User shows all available pages.": "Quotidien masque les pages avancées ; Utilisateur avancé affiche toutes les pages disponibles."
+  "Everyday hides advanced pages; Power User shows all available pages.": "Quotidien masque les pages avancées ; Utilisateur avancé affiche toutes les pages disponibles.",
+  "Categories": "Catégories",
+  "Everything is up to date": "Tout est à jour",
+  "Update needed": "Mise à jour nécessaire",
+  "Updates have not been checked yet": "Les mises à jour n’ont pas encore été vérifiées",
+  "\u0004{0} package update": [
+    "{0} mise à jour de paquet",
+    "{0} mises à jour de paquets"
+  ],
+  "Add another shortcut": "Add another shortcut",
+  "Add another shortcut…": "Ajouter un autre raccourci…",
+  "All Maprisma apps are installed": "Toutes les applications Maprisma sont installées",
+  "Could not check for updates": "Impossible de vérifier les mises à jour",
+  "Edit shortcut…": "Edit shortcut…",
+  "New / Install": "New / Install",
+  "No Maprisma apps installed": "Aucune application Maprisma installée",
+  "No apps running": "No apps running",
+  "No startup apps": "No startup apps",
+  "Shortcut: {0} (click to edit)": "Raccourci : {0} (cliquer pour modifier)",
+  "{0} installed": "{0} installées"
 }

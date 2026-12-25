@@ -842,3 +842,107 @@ class ReviewR2HardeningTests(unittest.TestCase):
         two = sc._two_step_exec_lua("omarchy_expr", unsafe)
         self.assertNotIn("exec_cmd", two)
         self.assertTrue(two.strip().startswith("--"))
+
+
+class ShortcutsForAppTests(unittest.TestCase):
+    def test_matches_launch_desktop_id_path_and_actions(self):
+        items = [
+            {
+                "id": "c1",
+                "entry_type": "custom",
+                "action_kind": "launch",
+                "action_value": "/usr/share/applications/firefox.desktop",
+                "combo": {"mods": ["SUPER"], "key": "B"},
+            },
+            {
+                "id": "c2",
+                "entry_type": "custom",
+                "action_kind": "launch",
+                "action_value": "firefox.desktop:new-private-window",
+                "combo": {"mods": ["SUPER", "SHIFT"], "key": "B"},
+            },
+            {
+                "id": "d1",
+                "entry_type": "disabled",
+                "action_kind": "launch",
+                "action_value": "firefox.desktop",
+                "combo": {"mods": ["SUPER"], "key": "F"},
+            },
+            {
+                "id": "other",
+                "entry_type": "custom",
+                "action_kind": "launch",
+                "action_value": "chromium.desktop",
+                "combo": {"mods": ["SUPER"], "key": "C"},
+            },
+        ]
+        app = {"id": "firefox.desktop", "path": "/usr/share/applications/firefox.desktop", "name": "Firefox"}
+        hits = sc.shortcuts_for_app(items, app)
+        self.assertEqual([h["id"] for h in hits], ["c1", "c2"])
+        hits_all = sc.shortcuts_for_app(items, app, include_disabled=True)
+        self.assertEqual([h["id"] for h in hits_all], ["c1", "c2", "d1"])
+
+    def test_matches_command_appimage_and_maprisma_settings_excludes_page(self):
+        items = [
+            {
+                "id": "m1",
+                "entry_type": "custom",
+                "action_kind": "command",
+                "action_value": "/home/uwe/.local/bin/maprisma-settings",
+                "combo": {"mods": ["SUPER"], "key": "Comma"},
+            },
+            {
+                "id": "m2",
+                "entry_type": "custom",
+                "action_kind": "command",
+                "action_value": "/home/uwe/.local/bin/maprisma-settings --page displays",
+                "combo": {"mods": ["SUPER", "SHIFT"], "key": "D"},
+            },
+            {
+                "id": "m3",
+                "entry_type": "custom",
+                "action_kind": "launch",
+                "action_value": "com.maprisma.manager.desktop",
+                "combo": {"mods": ["SUPER"], "key": "S"},
+            },
+            {
+                "id": "a1",
+                "entry_type": "custom",
+                "action_kind": "command",
+                "action_value": "/home/uwe/Applications/Foo-1.0.AppImage",
+                "combo": {"mods": ["SUPER"], "key": "X"},
+            },
+        ]
+        settings_app = {
+            "key": "settings",
+            "name": "Maprisma Settings",
+            "icon": "com.maprisma.Settings",
+            "program": "/home/uwe/.local/bin/maprisma-settings",
+        }
+        hits = sc.shortcuts_for_app(items, settings_app, is_maprisma=True)
+        self.assertEqual([h["id"] for h in hits], ["m1", "m3"])
+
+        appimage_app = {"name": "Foo", "file": "/home/uwe/Applications/Foo-1.0.AppImage"}
+        self.assertEqual([h["id"] for h in sc.shortcuts_for_app(items, appimage_app)], ["a1"])
+
+    def test_matches_launch_shortcuts_targeting_binary_or_appimage(self):
+        items = [
+            {
+                "id": "l1",
+                "entry_type": "custom",
+                "action_kind": "launch",
+                "action_value": "/home/uwe/Applications/Maprisma-Radio-1.0.AppImage",
+                "combo": {"mods": ["SUPER"], "key": "R"},
+            },
+            {
+                "id": "l2",
+                "entry_type": "custom",
+                "action_kind": "launch",
+                "action_value": "/home/uwe/.local/bin/maprisma-hue-lights",
+                "combo": {"mods": ["SUPER"], "key": "L"},
+            },
+        ]
+        radio = {"key": "radio", "name": "Maprisma Radio", "file": "/home/uwe/Applications/Maprisma-Radio-1.0.AppImage"}
+        lights = {"key": "lights", "name": "Maprisma Lights", "program": "/home/uwe/.local/bin/maprisma-hue-lights"}
+        self.assertEqual([h["id"] for h in sc.shortcuts_for_app(items, radio, is_maprisma=True)], ["l1"])
+        self.assertEqual([h["id"] for h in sc.shortcuts_for_app(items, lights, is_maprisma=True)], ["l2"])

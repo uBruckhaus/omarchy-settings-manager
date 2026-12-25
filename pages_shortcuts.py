@@ -119,11 +119,13 @@ def _is_essential_shortcut(item: dict) -> bool:
     hay = f"{desc} {action}"
     return any(term in hay for term in _ESSENTIAL_TERMS)
 
-OTHER_KEYS: tuple[str, ...] = (
-    "Return", "space", "Tab", "BackSpace", "Delete", "Home", "End", "Print",
-    "Left", "Right", "Up", "Down",
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
-    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+KEY_ROWS: tuple[tuple[str, ...], ...] = (
+    ("1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "minus", "equal"),
+    ("Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "bracketleft", "bracketright"),
+    ("A", "S", "D", "F", "G", "H", "J", "K", "L", "semicolon", "apostrophe", "backslash"),
+    ("grave", "Z", "X", "C", "V", "B", "N", "M", "comma", "period", "slash"),
+    ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"),
+    ("Return", "space", "Tab", "BackSpace", "Delete", "Home", "End", "Page_Up", "Page_Down", "Insert", "Print", "Left", "Right", "Up", "Down"),
 )
 
 TWO_STEP_WINDOW_US = 3_000_000
@@ -226,7 +228,6 @@ class ShortcutDialog(Adw.Window):
         self._filtered_apps: list[dict] = []
         self._selected_app: dict | None = None
         self._app_actions: list[dict] = []
-        self._other_buttons: dict[str, Gtk.Button] = {}
         self._toggles: dict[str, Gtk.ToggleButton] = {}
         self._mode_buttons: dict[str, Gtk.ToggleButton] = {}
 
@@ -455,40 +456,8 @@ class ShortcutDialog(Adw.Window):
             legend.append(item_lbl)
         box.append(legend)
 
-        self._suggest = Gtk.FlowBox(
-            selection_mode=Gtk.SelectionMode.NONE,
-            max_children_per_line=13,
-            min_children_per_line=9,
-            column_spacing=4,
-            row_spacing=4,
-            homogeneous=False,
-        )
-        box.append(self._suggest)
-
-        # Other keys
-        box.append(label(_("Other keys"), ("sm-sc-section",)))
-        others = Gtk.FlowBox(
-            selection_mode=Gtk.SelectionMode.NONE,
-            max_children_per_line=8,
-            min_children_per_line=4,
-            column_spacing=4,
-            row_spacing=4,
-        )
-        for key_name in OTHER_KEYS:
-            btn = Gtk.Button(
-                label=sc.key_label(key_name, self.snapshot.keycode_map),
-                css_classes=["sm-sc-other"],
-            )
-            btn.connect(
-                "clicked",
-                lambda *_, k=key_name: (
-                    self._pick_then(k) if self._picking_then()
-                    else self._pick_key(self._selected_mods(), k)
-                ),
-            )
-            others.append(btn)
-            self._other_buttons[key_name] = btn
-        box.append(others)
+        self._suggest_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.append(self._suggest_rows)
 
     def _watch_entry_focus(self, widget: Gtk.Widget) -> None:
         focus_ctrl = Gtk.EventControllerFocus()
@@ -1042,44 +1011,48 @@ class ShortcutDialog(Adw.Window):
         self._key_box.append(ph)
 
     def _render_suggestions(self) -> None:
-        clear(self._suggest)
+        clear(self._suggest_rows)
         mods = self._selected_mods()
         if self._picking_then():
             first_lbl = sc.combo_label({"mods": mods, "key": self._key}, self.snapshot.keycode_map)
             self._suggest_title.set_label(_("Second key after {0}").format(first_lbl))
-            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-                combo = sc.make_combo(mods, self._key, letter)
-                chip = Gtk.Button(label=letter, css_classes=["sm-sc-letter"])
-                self._style_chip(chip, combo)
-                chip.connect("clicked", lambda *_, k=letter: self._pick_then(k))
-                self._suggest.append(chip)
-            self._mark_other_keys(mods)
-            return
-        if mods:
+        elif mods:
             mod_lbl = " + ".join(sc.MOD_LABELS[m] for m in mods)
             self._suggest_title.set_label(_("Keys with {0}").format(mod_lbl))
-            for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
-                combo = sc.make_combo(mods, letter)
-                chip = Gtk.Button(label=letter, css_classes=["sm-sc-letter"])
-                self._style_chip(chip, combo)
-                chip.connect("clicked", lambda *_, m=list(mods), k=letter: self._pick_key(m, k))
-                self._suggest.append(chip)
         else:
             self._suggest_title.set_label(_("Free keys"))
-            self._suggest.append(label(_("Choose modifiers above to see every key."), ("sm-dim",)))
-        self._mark_other_keys(mods)
+            self._suggest_rows.append(label(_("Choose modifiers above to see every key."), ("sm-dim",)))
+            return
 
-    def _mark_other_keys(self, mods: list[str]) -> None:
-        for key_name, btn in self._other_buttons.items():
-            if self._picking_then():
-                self._style_chip(btn, sc.make_combo(mods, self._key, key_name))
-            elif mods:
-                self._style_chip(btn, sc.make_combo(mods, key_name))
-            else:
-                for css in KEY_STYLES.values():
-                    btn.remove_css_class(css)
-                btn.remove_css_class("sm-sc-key-picked")
-                btn.set_tooltip_text(_("Choose modifiers first"))
+        for row_keys in KEY_ROWS:
+            row_box = Gtk.FlowBox(
+                selection_mode=Gtk.SelectionMode.NONE,
+                max_children_per_line=15,
+                min_children_per_line=6,
+                column_spacing=4,
+                row_spacing=4,
+                homogeneous=False,
+            )
+            for key_name in row_keys:
+                combo = (
+                    sc.make_combo(mods, self._key, key_name)
+                    if self._picking_then()
+                    else sc.make_combo(mods, key_name)
+                )
+                btn = Gtk.Button(
+                    label=sc.key_label(key_name, self.snapshot.keycode_map),
+                    css_classes=["sm-sc-letter" if len(key_name) == 1 else "sm-sc-other"],
+                )
+                self._style_chip(btn, combo)
+                btn.connect(
+                    "clicked",
+                    lambda *_, k=key_name: (
+                        self._pick_then(k) if self._picking_then()
+                        else self._pick_key(self._selected_mods(), k)
+                    ),
+                )
+                row_box.append(btn)
+            self._suggest_rows.append(row_box)
 
     def _style_chip(self, chip: Gtk.Button, combo: dict) -> None:
         level, owner = self._classify(combo)
@@ -1473,6 +1446,9 @@ class ShortcutsPages(PageGroup):
             self._update_header_buttons()
             self._update_pill_counts()
             self._render_cards()
+            apps_pages = getattr(self.app, "apps_pages", None)
+            if apps_pages is not None and hasattr(apps_pages, "on_shortcuts_changed"):
+                apps_pages.on_shortcuts_changed()
 
         run_async(self.app, worker, done)
 
@@ -1834,6 +1810,33 @@ class ShortcutsPages(PageGroup):
         self._dialog = dlg
         dlg.present()
 
+    def ensure_snapshot(self, on_ready: Callable[[], None] | None = None) -> None:
+        """Load the shortcuts snapshot in the background if not already cached."""
+        if self.snapshot is not None:
+            if on_ready is not None:
+                on_ready()
+            return
+        pending = getattr(self, "_snapshot_waiters", None)
+        if pending is None:
+            pending = []
+            self._snapshot_waiters = pending
+        if on_ready is not None:
+            pending.append(on_ready)
+        if getattr(self, "_snapshot_loading", False):
+            return
+        self._snapshot_loading = True
+
+        def done(snap):
+            self._snapshot_loading = False
+            waiters = list(self._snapshot_waiters)
+            self._snapshot_waiters.clear()
+            if isinstance(snap, sc.ShortcutSnapshot):
+                self.snapshot = snap
+                for cb in waiters:
+                    cb()
+
+        run_async(self.app, sc.load_snapshot, done)
+
     def open_add_for_app(self, app: dict, action_id: str = "") -> None:
         """Open the New Shortcut dialog pre-filled for an app (and optional desktop action)."""
         if self._mutating:
@@ -1846,6 +1849,50 @@ class ShortcutsPages(PageGroup):
             if isinstance(snap, sc.ShortcutSnapshot):
                 self.snapshot = snap
                 self._open_dialog(None, initial_app=app, initial_action_id=action_id)
+            else:
+                self.app.toast(_("Could not load shortcuts."))
+
+        run_async(self.app, sc.load_snapshot, done, busy_text=_("Loading shortcuts…"))
+
+    def open_edit_item(self, item: dict) -> None:
+        """Open the Change Shortcut dialog for an existing shortcut item (e.g. from an app row)."""
+        if self._mutating:
+            return
+        if self.snapshot is not None:
+            self._open_dialog(item)
+            return
+
+        def done(snap):
+            if isinstance(snap, sc.ShortcutSnapshot):
+                self.snapshot = snap
+                self._open_dialog(item)
+            else:
+                self.app.toast(_("Could not load shortcuts."))
+
+        run_async(self.app, sc.load_snapshot, done, busy_text=_("Loading shortcuts…"))
+
+    def reset_or_remove_item(self, item: dict) -> None:
+        """Remove a custom shortcut, reset an override, or disable an original shortcut."""
+        if self._mutating:
+            return
+
+        def apply_now():
+            etype = str(item.get("entry_type") or "")
+            if etype == "custom":
+                self._do_remove_custom(item)
+            elif etype == "override":
+                self._do_reset_override(item)
+            else:
+                self._do_disable(item)
+
+        if self.snapshot is not None:
+            apply_now()
+            return
+
+        def done(snap):
+            if isinstance(snap, sc.ShortcutSnapshot):
+                self.snapshot = snap
+                apply_now()
             else:
                 self.app.toast(_("Could not load shortcuts."))
 
@@ -1897,6 +1944,9 @@ class ShortcutsPages(PageGroup):
             self._update_header_buttons()
             self._update_pill_counts()
             self._render_cards()
+            apps_pages = getattr(self.app, "apps_pages", None)
+            if apps_pages is not None and hasattr(apps_pages, "on_shortcuts_changed"):
+                apps_pages.on_shortcuts_changed()
             if toast_msg:
                 if test_payload is not None and getattr(self.app, "toasts", None) is not None:
                     toast = Adw.Toast(title=escape(toast_msg), timeout=6)
