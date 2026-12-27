@@ -903,6 +903,61 @@ class StorageOverviewTest(unittest.TestCase):
         self.assertFalse(p_home["fstab"])
         self.assertTrue(p_home["readonly"])
 
+    def test_parse_lsblk_drives_enriches_segments_locked_luks_and_unallocated(self):
+        lsblk_out = json.dumps({
+            "blockdevices": [{
+                "name": "nvme0n1",
+                "size": 1000000000000,
+                "type": "disk",
+                "tran": "nvme",
+                "children": [
+                    {
+                        "name": "nvme0n1p1",
+                        "size": 100000000000,
+                        "fstype": "crypto_LUKS",
+                        "partlabel": "Vault",
+                        "type": "part",
+                        "ro": False,
+                    },
+                    {
+                        "name": "nvme0n1p2",
+                        "size": 800000000000,
+                        "fstype": "btrfs",
+                        "fsused": 320000000000,
+                        "fsavail": 480000000000,
+                        "fsuse%": "40%",
+                        "mountpoints": ["/home", "/"],
+                        "label": "System",
+                        "type": "part",
+                        "ro": False,
+                    },
+                ],
+            }],
+        })
+        drives = sc._parse_lsblk_drives(
+            lsblk_out,
+            {"/": {"compress": "zstd", "readonly": False}, "/home": {"compress": "zstd", "readonly": False}},
+            {"/"},
+        )
+        self.assertEqual(len(drives), 1)
+        segs = drives[0]["segments"]
+        self.assertEqual(len(segs), 3)
+        self.assertEqual(segs[0]["id"], "nvme0n1p1")
+        self.assertTrue(segs[0]["locked"])
+        self.assertEqual(segs[0]["partlabel"], "Vault")
+        self.assertIsNone(segs[0]["used_bytes"])
+
+        self.assertEqual(segs[1]["id"], "nvme0n1p2")
+        self.assertEqual(segs[1]["label"], "System")
+        self.assertEqual(segs[1]["fstype"], "btrfs")
+        self.assertEqual(segs[1]["use_pct"], 40)
+        self.assertEqual(segs[1]["mountpoints"], ["/", "/home"])
+        self.assertEqual(segs[1]["compress"], "zstd")
+
+        self.assertEqual(segs[2]["kind"], "unallocated")
+        self.assertEqual(segs[2]["size_bytes"], 100000000000)
+        self.assertIsNone(segs[2]["use_pct"])
+
 
 if __name__ == "__main__":
     unittest.main()

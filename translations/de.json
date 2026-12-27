@@ -719,5 +719,11 @@
   "No apps running": "Keine Apps aktiv",
   "No startup apps": "Keine Autostart-Apps",
   "Shortcut: {0} (click to edit)": "Tastenkürzel: {0} (zum Bearbeiten klicken)",
-  "{0} installed": "{0} installiert"
+  "{0} installed": "{0} installiert",
+  "Unallocated": "Nicht zugewiesen",
+  "used": "belegt",
+  "Format": "Format",
+  "No filesystem": "Kein Dateisystem",
+  "Usage unavailable": "Belegung nicht verfügbar",
+  "Locked": "Gesperrt"
 }

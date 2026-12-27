@@ -719,5 +719,11 @@
   "No apps running": "No apps running",
   "No startup apps": "No startup apps",
   "Shortcut: {0} (click to edit)": "Atalho: {0} (clique para editar)",
-  "{0} installed": "{0} instaladas"
+  "{0} installed": "{0} instaladas",
+  "Unallocated": "Não alocado",
+  "used": "usado",
+  "Format": "Formato",
+  "No filesystem": "Sem sistema de arquivos",
+  "Usage unavailable": "Uso indisponível",
+  "Locked": "Bloqueado"
 }

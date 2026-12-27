@@ -1725,6 +1725,63 @@ class SystemPages:
 
     # ------------------------------------------------------------------ Storage & System overview
 
+    _SEGMENT_PALETTE = (
+        (0.24, 0.58, 0.92),  # Blue #3D94EB
+        (0.22, 0.70, 0.58),  # Teal #38B294
+        (0.56, 0.45, 0.88),  # Purple #8F73E0
+        (0.35, 0.65, 0.82),  # Sky #59A6D1
+        (0.88, 0.54, 0.31),  # Coral #E08A4F
+    )
+
+    _STORAGE_CSS = """
+    .partition-overview {
+        background-color: alpha(@card_fg_color, 0.045);
+        border: 1px solid alpha(@borders, 0.7);
+        border-radius: 10px;
+        padding: 10px 12px;
+        margin: 0 12px 10px 12px;
+    }
+    .partition-badge {
+        background-color: alpha(@card_fg_color, 0.09);
+        border-radius: 5px;
+        padding: 2px 7px;
+        font-size: 0.82em;
+        font-weight: 600;
+    }
+    .partition-mount-chip {
+        background-color: alpha(@card_fg_color, 0.06);
+        border: 1px solid transparent;
+        border-radius: 5px;
+        padding: 1px 7px;
+        min-height: 0;
+        min-width: 0;
+        font-size: 0.82em;
+    }
+    .partition-mount-chip.active {
+        background-color: alpha(@accent_bg_color, 0.22);
+        border-color: alpha(@accent_bg_color, 0.7);
+        font-weight: 600;
+    }
+    .partition-row-selected {
+        background-color: alpha(@accent_bg_color, 0.13);
+    }
+    .partition-row-sibling {
+        background-color: alpha(@accent_bg_color, 0.05);
+    }
+    """
+
+    def _ensure_storage_css(self) -> None:
+        if getattr(self, "_storage_css_loaded", False):
+            return
+        display = Gdk.Display.get_default()
+        if display is None:
+            return
+        provider = Gtk.CssProvider()
+        provider.load_from_string(self._STORAGE_CSS)
+        Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self._storage_css_provider = provider
+        self._storage_css_loaded = True
+
     @staticmethod
     def _fmt_bytes(num: int) -> str:
         val = float(max(0, num))
@@ -1734,73 +1791,548 @@ class SystemPages:
             val /= 1024.0
         return f"{val:.1f} TiB"
 
+    @classmethod
+    def _segment_color(cls, seg: dict, idx: int) -> tuple[float, float, float]:
+        if seg.get("kind") == "unallocated":
+            return (0.52, 0.54, 0.58)
+        return cls._SEGMENT_PALETTE[idx % len(cls._SEGMENT_PALETTE)]
+
+    @staticmethod
+    def _segment_mountpoints(seg: dict) -> list[str]:
+        raw = seg.get("mountpoints")
+        if isinstance(raw, list):
+            return [m for m in raw if isinstance(m, str) and m]
+        single = str(seg.get("mountpoint") or "").strip()
+        return [single] if single else []
+
+    @classmethod
+    def _segment_display_name(cls, seg: dict) -> str:
+        if seg.get("kind") == "unallocated":
+            return _("Unallocated")
+        for key in ("label", "partlabel"):
+            val = str(seg.get(key) or "").strip()
+            if val:
+                return val
+        mps = cls._segment_mountpoints(seg)
+        if mps:
+            return mps[0]
+        name = str(seg.get("name") or "").strip()
+        return f"/dev/{name}" if name else _("Unmounted")
+
+    @classmethod
+    def _segment_short_label(cls, seg: dict) -> str:
+        if seg.get("kind") == "unallocated":
+            return _("Unallocated")
+        for key in ("label", "partlabel"):
+            val = str(seg.get(key) or "").strip()
+            if val:
+                return val
+        mps = cls._segment_mountpoints(seg)
+        if mps:
+            return mps[0]
+        if seg.get("locked"):
+            return "LUKS"
+        fstype = str(seg.get("fstype") or "").strip()
+        if fstype:
+            return fstype
+        return str(seg.get("name") or "")
+
+    @staticmethod
+    def _compute_segment_rects(total_width: float, drive_size: int, segments: list[dict]) -> list[tuple[int, float, float]]:
+        """Return [(seg_index, left, width), ...] with minimum width redistribution."""
+        if total_width <= 4 or not segments:
+            return []
+        valid = [(i, int(s.get("size_bytes") or 0)) for i, s in enumerate(segments) if int(s.get("size_bytes") or 0) > 0]
+        if not valid:
+            return []
+        sum_parts = sum(sz for _, sz in valid)
+        total = max(drive_size, sum_parts, 1)
+        min_w = min(14.0, total_width / len(valid))
+        widths = [(sz / total) * total_width for _, sz in valid]
+
+        deficit = 0.0
+        surplus = 0.0
+        for i, w in enumerate(widths):
+            if w < min_w:
+                deficit += min_w - w
+                widths[i] = min_w
+            else:
+                surplus += w - min_w
+        if deficit > 0.0 and surplus > 0.0:
+            ratio = min(1.0, deficit / surplus)
+            for i, w in enumerate(widths):
+                if w > min_w:
+                    widths[i] = w - (w - min_w) * ratio
+
+        rects: list[tuple[int, float, float]] = []
+        x = 0.0
+        for (idx, _sz), w in zip(valid, widths):
+            clamped = min(w, max(0.0, total_width - x))
+            rects.append((idx, x, clamped))
+            x += clamped
+        return rects
+
+    @staticmethod
+    def _hit_test_segment(click_x: float, rects: list[tuple[int, float, float]]) -> int | None:
+        if not rects:
+            return None
+        for idx, left, w in rects:
+            if left <= click_x <= left + w:
+                return idx
+        best_idx = rects[0][0]
+        best_dist = abs(click_x - (rects[0][1] + rects[0][2] / 2.0))
+        for idx, left, w in rects[1:]:
+            d = abs(click_x - (left + w / 2.0))
+            if d < best_dist:
+                best_idx = idx
+                best_dist = d
+        return best_idx
+
+    @classmethod
+    def _effective_segments(cls, drv: dict) -> list[dict]:
+        raw_segs = [s for s in (drv.get("segments") or ()) if isinstance(s, dict)]
+        parts = [p for p in (drv.get("partitions") or ()) if isinstance(p, dict)]
+        if raw_segs:
+            out: list[dict] = []
+            for i, s in enumerate(raw_segs):
+                seg_id = str(s.get("id") or s.get("name") or f"seg-{i}")
+                kind = str(s.get("kind") or "partition")
+                if kind == "unallocated" or "fstype" in s:
+                    out.append({**s, "id": seg_id, "kind": kind})
+                else:
+                    matching = [p for p in parts if str(p.get("segment_id") or p.get("part_name") or p.get("name") or "") == seg_id]
+                    first = matching[0] if matching else {}
+                    mps = [str(p.get("mountpoint") or "").strip() for p in matching if str(p.get("mountpoint") or "").strip()]
+                    pct = s.get("use_pct") if s.get("use_pct") is not None else first.get("use_pct")
+                    fstype = str(first.get("fstype") or "").strip()
+                    enc = any(p.get("encrypted") for p in matching) or fstype == "crypto_LUKS"
+                    out.append({
+                        **s,
+                        "id": seg_id,
+                        "kind": kind,
+                        "label": str(first.get("label") or ""),
+                        "partlabel": str(first.get("partlabel") or ""),
+                        "fstype": fstype,
+                        "used_bytes": int(first.get("used_bytes") or 0) if isinstance(pct, int) else None,
+                        "avail_bytes": int(first.get("avail_bytes") or 0) if isinstance(pct, int) else None,
+                        "use_pct": pct,
+                        "mountpoints": mps,
+                        "encrypted": enc,
+                        "locked": enc and fstype == "crypto_LUKS" and not mps,
+                        "compress": str(first.get("compress") or ""),
+                        "compressed": bool(first.get("compressed")),
+                        "readonly": bool(matching) and all(p.get("readonly") for p in matching),
+                        "fstab": any(p.get("fstab") for p in matching),
+                    })
+            return out
+
+        # Fallback when only `partitions` is present.
+        by_id: dict[str, dict] = {}
+        order: list[str] = []
+        for i, p in enumerate(parts):
+            seg_id = str(p.get("segment_id") or p.get("part_name") or p.get("name") or f"part-{i}")
+            mp = str(p.get("mountpoint") or "").strip()
+            if seg_id not in by_id:
+                order.append(seg_id)
+                pct = p.get("use_pct")
+                fstype = str(p.get("fstype") or "").strip()
+                enc = bool(p.get("encrypted")) or fstype == "crypto_LUKS"
+                by_id[seg_id] = {
+                    "id": seg_id,
+                    "kind": "partition",
+                    "name": str(p.get("part_name") or p.get("name") or ""),
+                    "label": str(p.get("label") or ""),
+                    "partlabel": str(p.get("partlabel") or ""),
+                    "fstype": fstype,
+                    "size_bytes": int(p.get("size_bytes") or 0),
+                    "used_bytes": int(p.get("used_bytes") or 0) if isinstance(pct, int) else None,
+                    "avail_bytes": int(p.get("avail_bytes") or 0) if isinstance(pct, int) else None,
+                    "use_pct": pct,
+                    "mountpoints": [mp] if mp else [],
+                    "encrypted": enc,
+                    "locked": enc and fstype == "crypto_LUKS" and not mp,
+                    "compress": str(p.get("compress") or ""),
+                    "compressed": bool(p.get("compressed")),
+                    "readonly": bool(p.get("readonly")),
+                    "fstab": bool(p.get("fstab")),
+                }
+            else:
+                if mp and mp not in by_id[seg_id]["mountpoints"]:
+                    by_id[seg_id]["mountpoints"].append(mp)
+                if p.get("fstab"):
+                    by_id[seg_id]["fstab"] = True
+        return [by_id[sid] for sid in order]
+
+    def _default_segment_id(self, drive_key: str, segments: list[dict]) -> str:
+        if not segments:
+            return ""
+        sel_map = getattr(self, "_storage_selected_segments", {})
+        existing = sel_map.get(drive_key)
+        if existing and any(str(s.get("id")) == existing for s in segments):
+            return existing
+        for s in segments:
+            if "/" in self._segment_mountpoints(s):
+                return str(s.get("id") or "")
+        for s in segments:
+            if self._segment_mountpoints(s):
+                return str(s.get("id") or "")
+        return str(segments[0].get("id") or "")
+
+    @staticmethod
+    def _color_swatch(rgb: tuple[float, float, float], size: int = 10, rounded: bool = True, unallocated: bool = False) -> Gtk.DrawingArea:
+        dot = Gtk.DrawingArea(content_width=size, content_height=size, valign=Gtk.Align.CENTER)
+
+        def _draw(_a, cr, w, h):
+            r = (w / 2.0) if not rounded else 3.0
+            if not rounded:
+                cr.arc(w / 2.0, h / 2.0, min(w, h) / 2.0, 0, 6.2832)
+            else:
+                cr.new_sub_path()
+                cr.arc(w - r, r, r, -1.5708, 0)
+                cr.arc(w - r, h - r, r, 0, 1.5708)
+                cr.arc(r, h - r, r, 1.5708, 3.1416)
+                cr.arc(r, r, r, 3.1416, 4.7124)
+                cr.close_path()
+            if unallocated:
+                cr.set_source_rgba(rgb[0], rgb[1], rgb[2], 0.35)
+                cr.fill_preserve()
+                cr.set_source_rgba(rgb[0], rgb[1], rgb[2], 0.85)
+                cr.set_line_width(1.2)
+                cr.stroke()
+            else:
+                cr.set_source_rgba(rgb[0], rgb[1], rgb[2], 0.95)
+                cr.fill()
+
+        dot.set_draw_func(_draw)
+        return dot
+
     def _build_storage_page(self, stack: Gtk.Stack) -> None:
+        self._storage_selected_segments: dict[str, str] = {}
+        self._storage_selected_mounts: dict[str, str] = {}
         header = make_header_row(
             _("Hardware and software overview with graphical drive partitions, configuration, and free space."),
             lambda: self.refresh("storage"),
         )
         self._add_page(stack, "storage", header)
 
-    def _partition_bar(self, drive_size: int, partitions: list[dict]) -> Gtk.DrawingArea:
-        area = Gtk.DrawingArea(height_request=26, hexpand=True)
+    def _partition_bar(
+        self,
+        drive_size: int,
+        segments: list[dict],
+        get_selected_index,
+        on_select,
+    ) -> Gtk.DrawingArea:
+        area = Gtk.DrawingArea(height_request=46, hexpand=True, focusable=True)
         area.set_margin_start(12)
         area.set_margin_end(12)
-        area.set_margin_top(6)
-        area.set_margin_bottom(6)
+        area.set_margin_top(8)
+        area.set_margin_bottom(2)
+        cursor = Gdk.Cursor.new_from_name("pointer", None)
+        if cursor is not None:
+            area.set_cursor(cursor)
+
+        bar_h = 36.0
+        last_rects: list[tuple[int, float, float]] = []
+
+        def _rounded_rect(cr, x: float, y: float, w: float, h: float, r: float) -> None:
+            rr = min(r, w / 2.0, h / 2.0)
+            cr.new_sub_path()
+            cr.arc(x + w - rr, y + rr, rr, -1.5708, 0)
+            cr.arc(x + w - rr, y + h - rr, rr, 0, 1.5708)
+            cr.arc(x + rr, y + h - rr, rr, 1.5708, 3.1416)
+            cr.arc(x + rr, y + rr, rr, 3.1416, 4.7124)
+            cr.close_path()
 
         def draw(_area, cr, width, height):
             if width <= 4 or height <= 4:
                 return
-            total = max(drive_size, sum(int(p.get("size_bytes") or 0) for p in partitions), 1)
-            r = 6.0
-            # Background track
-            cr.new_sub_path()
-            cr.arc(width - r, r, r, -1.5708, 0)
-            cr.arc(width - r, height - r, r, 0, 1.5708)
-            cr.arc(r, height - r, r, 1.5708, 3.1416)
-            cr.arc(r, r, r, 3.1416, 4.7124)
-            cr.close_path()
+            rects = self._compute_segment_rects(float(width), drive_size, segments)
+            last_rects.clear()
+            last_rects.extend(rects)
+            sel_idx = get_selected_index()
+
+            cr.save()
+            _rounded_rect(cr, 0.0, 0.0, float(width), bar_h, 8.0)
             cr.set_source_rgba(0.5, 0.5, 0.55, 0.16)
             cr.fill_preserve()
             cr.clip()
 
-            x = 0.0
-            for idx, part in enumerate(partitions):
-                sz = int(part.get("size_bytes") or 0)
-                if sz <= 0:
+            selected_rect = None
+            for idx, left, seg_w in rects:
+                seg = segments[idx]
+                is_sel = idx == sel_idx
+                if is_sel:
+                    selected_rect = (left, seg_w)
+                draw_w = max(0.0, seg_w - 1.5)
+                if draw_w <= 0:
                     continue
-                seg_w = max(6.0, (sz / total) * width)
-                if x + seg_w > width:
-                    seg_w = max(0.0, width - x)
-                pct = part.get("use_pct")
-                if isinstance(pct, int) and pct >= 90:
-                    base = (0.88, 0.25, 0.25)
-                elif isinstance(pct, int) and pct >= 80:
-                    base = (0.90, 0.62, 0.18)
-                else:
-                    palette = (
-                        (0.24, 0.58, 0.92),
-                        (0.22, 0.70, 0.58),
-                        (0.56, 0.45, 0.88),
-                        (0.35, 0.65, 0.82),
-                    )
-                    base = palette[idx % len(palette)]
-                # Free portion of segment
-                cr.set_source_rgba(base[0], base[1], base[2], 0.28)
-                cr.rectangle(x, 0, max(0.0, seg_w - 1.5), height)
-                cr.fill()
-                # Used portion of segment
-                if isinstance(pct, int) and pct > 0:
-                    used_w = max(2.0, (seg_w - 1.5) * (pct / 100.0))
-                    cr.set_source_rgba(base[0], base[1], base[2], 0.88)
-                    cr.rectangle(x, 0, used_w, height)
+                is_unalloc = seg.get("kind") == "unallocated"
+                if is_unalloc:
+                    cr.set_source_rgba(0.5, 0.52, 0.56, 0.14)
+                    cr.rectangle(left, 0.0, draw_w, bar_h)
                     cr.fill()
-                x += seg_w
+                    cr.save()
+                    cr.rectangle(left, 0.0, draw_w, bar_h)
+                    cr.clip()
+                    cr.set_source_rgba(0.75, 0.77, 0.82, 0.22)
+                    cr.set_line_width(1.2)
+                    dx = -bar_h
+                    while dx < draw_w + bar_h:
+                        cr.move_to(left + dx, bar_h)
+                        cr.line_to(left + dx + bar_h, 0.0)
+                        dx += 7.0
+                    cr.stroke()
+                    cr.restore()
+                else:
+                    base = self._segment_color(seg, idx)
+                    pct = seg.get("use_pct")
+                    if not isinstance(pct, int):
+                        cr.set_source_rgba(base[0], base[1], base[2], 0.36)
+                        cr.rectangle(left, 0.0, draw_w, bar_h)
+                        cr.fill()
+                    else:
+                        cr.set_source_rgba(base[0], base[1], base[2], 0.25)
+                        cr.rectangle(left, 0.0, draw_w, bar_h)
+                        cr.fill()
+                        if pct > 0:
+                            used_w = min(draw_w, max(2.0, draw_w * (pct / 100.0)))
+                            cr.set_source_rgba(base[0], base[1], base[2], 0.86)
+                            cr.rectangle(left, 0.0, used_w, bar_h)
+                            cr.fill()
+
+                # Inline short label when segment is wide enough
+                if draw_w >= 54.0:
+                    text = self._segment_short_label(seg)
+                    cr.save()
+                    cr.rectangle(left + 5.0, 0.0, max(0.0, draw_w - 10.0), bar_h)
+                    cr.clip()
+                    cr.select_font_face("Sans", 0, 1 if is_sel else 0)
+                    cr.set_font_size(11.0)
+                    ext = cr.text_extents(text)
+                    ty = (bar_h + ext.height) / 2.0 - 1.0
+                    if not is_unalloc:
+                        cr.set_source_rgba(0.0, 0.0, 0.0, 0.45)
+                        cr.move_to(left + 7.0, ty + 1.0)
+                        cr.show_text(text)
+                        cr.set_source_rgba(0.98, 0.98, 0.99, 0.95)
+                    else:
+                        cr.set_source_rgba(0.82, 0.84, 0.88, 0.85)
+                    cr.move_to(left + 6.0, ty)
+                    cr.show_text(text)
+                    cr.restore()
+
+            cr.restore()
+
+            # Outer border
+            _rounded_rect(cr, 0.5, 0.5, float(width) - 1.0, bar_h - 1.0, 8.0)
+            if area.has_focus():
+                cr.set_source_rgba(0.35, 0.68, 0.98, 0.9)
+                cr.set_line_width(1.8)
+            else:
+                cr.set_source_rgba(0.6, 0.62, 0.68, 0.35)
+                cr.set_line_width(1.0)
+            cr.stroke()
+
+            # High-contrast selection outline + pointer triangle
+            if selected_rect is not None:
+                s_left, s_w = selected_rect
+                sel_w = max(2.0, s_w - 1.5)
+                _rounded_rect(cr, s_left + 1.0, 1.0, max(1.0, sel_w - 2.0), bar_h - 2.0, 6.0)
+                cr.set_source_rgba(0.98, 0.98, 1.0, 0.95)
+                cr.set_line_width(2.2)
+                cr.stroke()
+
+                cx = max(10.0, min(float(width) - 10.0, s_left + sel_w / 2.0))
+                cr.move_to(cx - 5.5, bar_h + 8.0)
+                cr.line_to(cx, bar_h + 2.0)
+                cr.line_to(cx + 5.5, bar_h + 8.0)
+                cr.close_path()
+                cr.set_source_rgba(0.95, 0.96, 0.98, 0.85)
+                cr.fill()
 
         area.set_draw_func(draw)
+
+        click = Gtk.GestureClick()
+
+        def _on_released(_gesture, _n_press, x, _y):
+            area.grab_focus()
+            hit = self._hit_test_segment(x, last_rects)
+            if hit is not None:
+                on_select(hit)
+
+        click.connect("released", _on_released)
+        area.add_controller(click)
+
+        key_ctrl = Gtk.EventControllerKey()
+
+        def _on_key(_ctrl, keyval, _keycode, _state):
+            if not segments:
+                return False
+            cur = get_selected_index()
+            last = len(segments) - 1
+            if keyval == Gdk.KEY_Left:
+                on_select(max(0, cur - 1))
+                return True
+            if keyval == Gdk.KEY_Right:
+                on_select(min(last, cur + 1))
+                return True
+            if keyval == Gdk.KEY_Home:
+                on_select(0)
+                return True
+            if keyval == Gdk.KEY_End:
+                on_select(last)
+                return True
+            return False
+
+        key_ctrl.connect("key-pressed", _on_key)
+        area.add_controller(key_ctrl)
+
         return area
 
+    def _populate_selected_overview(
+        self,
+        container: Gtk.Box,
+        seg: dict,
+        seg_index: int,
+        active_mount: str,
+        parts: list[dict],
+        on_pick_mount,
+    ) -> None:
+        clear(container)
+        is_unalloc = seg.get("kind") == "unallocated"
+        rgb = self._segment_color(seg, seg_index)
+        display_name = self._segment_display_name(seg)
+        dev_name = str(seg.get("name") or "").strip()
+        seg_id = str(seg.get("id") or "")
+        sz = int(seg.get("size_bytes") or 0)
+        used = seg.get("used_bytes")
+        avail = seg.get("avail_bytes")
+        pct = seg.get("use_pct")
+        locked = bool(seg.get("locked"))
+        mps = self._segment_mountpoints(seg)
+        current_mp = active_mount if (active_mount and active_mount in mps) else (mps[0] if mps else "")
+
+        active_vol = None
+        if not is_unalloc:
+            for p in parts:
+                pid = str(p.get("segment_id") or p.get("part_name") or p.get("name") or "")
+                if pid != seg_id:
+                    continue
+                pmp = str(p.get("mountpoint") or "").strip()
+                if current_mp and pmp == current_mp:
+                    active_vol = p
+                    break
+                if active_vol is None:
+                    active_vol = p
+        meta_src = active_vol if active_vol is not None else seg
+        fstype = str(meta_src.get("fstype") or seg.get("fstype") or "").strip()
+
+        badges: list[str] = []
+        if fstype:
+            badges.append(fstype)
+        if meta_src.get("encrypted"):
+            badges.append("LUKS")
+        if locked:
+            badges.append(_("Locked"))
+        if meta_src.get("compress"):
+            badges.append(str(meta_src["compress"]))
+        elif meta_src.get("compressed"):
+            badges.append(_("Compressed"))
+        if meta_src.get("fstab"):
+            badges.append("fstab")
+        if meta_src.get("readonly"):
+            badges.append("RO")
+
+        # Row 1: Identity
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        top.append(self._color_swatch(rgb, size=12, rounded=True, unallocated=is_unalloc))
+        name_lbl = Gtk.Label(label=display_name, xalign=0, css_classes=["heading"], ellipsize=3)
+        top.append(name_lbl)
+        if dev_name and display_name != f"/dev/{dev_name}":
+            dev_lbl = Gtk.Label(label=f"/dev/{dev_name}", xalign=0, css_classes=["dim-label", "caption"])
+            top.append(dev_lbl)
+        spacer = Gtk.Box(hexpand=True)
+        top.append(spacer)
+        cap_lbl = Gtk.Label(label=self._fmt_bytes(sz), xalign=1, css_classes=["heading"])
+        top.append(cap_lbl)
+        container.append(top)
+
+        # Row 2: Used / Free Space
+        if is_unalloc:
+            usage_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            usage_row.append(Gtk.Label(label=_("No filesystem"), xalign=0, css_classes=["dim-label", "caption"], hexpand=True))
+            usage_row.append(Gtk.Label(label=f"{self._fmt_bytes(sz)} {_('free')}", xalign=1, css_classes=["dim-label", "caption"]))
+            container.append(usage_row)
+        elif isinstance(pct, int) and used is not None and avail is not None:
+            usage_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            usage_row.append(Gtk.Label(label=f"{self._fmt_bytes(int(used))} {_('used')} ({pct}%)", xalign=0, css_classes=["caption"], hexpand=True))
+            usage_row.append(Gtk.Label(label=f"{self._fmt_bytes(int(avail))} {_('free')}", xalign=1, css_classes=["dim-label", "caption"]))
+            container.append(usage_row)
+            pbar = Gtk.ProgressBar(fraction=max(0.0, min(1.0, pct / 100.0)), hexpand=True)
+            if pct >= 90:
+                pbar.add_css_class("error")
+            elif pct >= 80:
+                pbar.add_css_class("warning")
+            container.append(pbar)
+        else:
+            usage_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            if locked:
+                usage_row.append(Gtk.Image.new_from_icon_name("channel-secure-symbolic"))
+                status_text = f"LUKS · {_('Locked')}"
+            elif current_mp:
+                status_text = current_mp
+            else:
+                status_text = _("Unmounted")
+            usage_row.append(Gtk.Label(label=status_text, xalign=0, css_classes=["dim-label", "caption"], hexpand=True))
+            usage_row.append(Gtk.Label(label=_("Usage unavailable"), xalign=1, css_classes=["dim-label", "caption"]))
+            container.append(usage_row)
+
+        # Row 3: Format badges + mountpoints + Open folder
+        if badges or mps:
+            meta_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            flow = Gtk.FlowBox(
+                selection_mode=Gtk.SelectionMode.NONE,
+                row_spacing=4,
+                column_spacing=6,
+                hexpand=True,
+                max_children_per_line=12,
+                homogeneous=False,
+            )
+            if badges:
+                flow.append(Gtk.Label(label=_("Format"), css_classes=["dim-label", "caption"]))
+                for b in badges:
+                    flow.append(Gtk.Label(label=b, css_classes=["partition-badge"]))
+            if len(mps) > 1:
+                for mp in mps:
+                    chip = Gtk.Button(label=mp, css_classes=["partition-mount-chip"])
+                    if mp == current_mp:
+                        chip.add_css_class("active")
+                    chip.connect("clicked", lambda _b, path=mp: on_pick_mount(path))
+                    flow.append(chip)
+            elif len(mps) == 1 and mps[0] != display_name:
+                flow.append(Gtk.Label(label=mps[0], css_classes=["dim-label", "caption"]))
+            meta_row.append(flow)
+
+            if current_mp.startswith("/"):
+                open_btn = Gtk.Button(
+                    icon_name="folder-open-symbolic",
+                    tooltip_text=_("Open folder"),
+                    valign=Gtk.Align.CENTER,
+                    css_classes=["flat"],
+                )
+
+                def _open_selected(_b, path=current_mp):
+                    if os.path.isdir(path) and os.path.ismount(path):
+                        self.app.open_folder(path)
+                    else:
+                        self.refresh("storage")
+
+                open_btn.connect("clicked", _open_selected)
+                meta_row.append(open_btn)
+            container.append(meta_row)
+
     def _load_storage(self, gen: int) -> None:
+        self._ensure_storage_css()
         box = self._content["storage"]
         clear(box)
         box.append(_loading_group(_("Scanning hardware, software, and partitions…")))
@@ -1868,23 +2400,110 @@ class SystemPages:
                 box.append(_note_group(_("Drives & Partitions"), _("No physical drives reported.")))
                 return
 
+            sel_segments = getattr(self, "_storage_selected_segments", {})
+            sel_mounts = getattr(self, "_storage_selected_mounts", {})
+
             for drv in drives:
                 d_name = str(drv.get("name") or "disk")
                 d_model = str(drv.get("model") or d_name)
-                d_size = self._fmt_bytes(int(drv.get("size_bytes") or 0))
+                d_size_int = int(drv.get("size_bytes") or 0)
+                d_size = self._fmt_bytes(d_size_int)
                 d_tran = str(drv.get("transport") or "").upper()
                 header_title = f"{d_model} (/dev/{d_name})" if d_model != d_name else f"/dev/{d_name}"
                 desc = f"{d_size}" + (f" · {d_tran}" if d_tran else "") + (f" · {_('Removable')}" if drv.get("removable") else "")
                 d_group = Adw.PreferencesGroup(title=escape(header_title), description=escape(desc))
-                segments = drv.get("segments") if isinstance(drv.get("segments"), list) else []
+
                 parts = drv.get("partitions") if isinstance(drv.get("partitions"), list) else []
-                bar_items = segments or parts
-                if bar_items:
+                segments = self._effective_segments(drv)
+                seg_index_by_id = {str(s.get("id") or ""): i for i, s in enumerate(segments)}
+
+                state = {
+                    "seg_id": self._default_segment_id(d_name, segments),
+                    "mount": sel_mounts.get(d_name, ""),
+                }
+                row_refs: list[tuple[Adw.ActionRow, str, str]] = []
+                overview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["partition-overview"])
+                bar_area_ref: list[Gtk.DrawingArea] = []
+
+                def _make_drive_handlers(
+                    _d_name=d_name,
+                    _segments=segments,
+                    _parts=parts,
+                    _seg_index_by_id=seg_index_by_id,
+                    _state=state,
+                    _row_refs=row_refs,
+                    _overview_box=overview_box,
+                    _bar_area_ref=bar_area_ref,
+                ):
+                    def _get_sel_idx() -> int:
+                        return _seg_index_by_id.get(_state["seg_id"], 0)
+
+                    def _sync_ui() -> None:
+                        idx = _get_sel_idx()
+                        if 0 <= idx < len(_segments):
+                            seg = _segments[idx]
+                            mps = self._segment_mountpoints(seg)
+                            if mps and _state["mount"] not in mps:
+                                _state["mount"] = mps[0]
+                            elif not mps:
+                                _state["mount"] = ""
+                            self._populate_selected_overview(
+                                _overview_box,
+                                seg,
+                                idx,
+                                _state["mount"],
+                                _parts,
+                                lambda path: _select_seg(idx, mountpoint=path),
+                            )
+                        for prow, r_seg_id, r_mp in _row_refs:
+                            prow.remove_css_class("partition-row-selected")
+                            prow.remove_css_class("partition-row-sibling")
+                            if r_seg_id == _state["seg_id"]:
+                                if not r_mp or not _state["mount"] or r_mp == _state["mount"]:
+                                    prow.add_css_class("partition-row-selected")
+                                else:
+                                    prow.add_css_class("partition-row-sibling")
+                        if _bar_area_ref:
+                            _bar_area_ref[0].queue_draw()
+
+                    def _select_seg(idx: int, mountpoint: str | None = None) -> None:
+                        if not (0 <= idx < len(_segments)):
+                            return
+                        seg = _segments[idx]
+                        seg_id = str(seg.get("id") or "")
+                        _state["seg_id"] = seg_id
+                        sel_segments[_d_name] = seg_id
+                        mps = self._segment_mountpoints(seg)
+                        if mountpoint:
+                            _state["mount"] = mountpoint
+                            sel_mounts[_d_name] = mountpoint
+                        elif mps:
+                            if _state["mount"] not in mps:
+                                _state["mount"] = mps[0]
+                            sel_mounts[_d_name] = _state["mount"]
+                        else:
+                            _state["mount"] = ""
+                            sel_mounts.pop(_d_name, None)
+                        _sync_ui()
+
+                    return _get_sel_idx, _select_seg, _sync_ui
+
+                get_sel_idx, select_seg, sync_ui = _make_drive_handlers()
+
+                if segments:
                     bar_row = Gtk.ListBoxRow(activatable=False, selectable=False)
-                    bar_row.set_child(self._partition_bar(int(drv.get("size_bytes") or 0), bar_items))
+                    bar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                    bar_area = self._partition_bar(d_size_int, segments, get_sel_idx, select_seg)
+                    bar_area_ref.append(bar_area)
+                    bar_box.append(bar_area)
+                    bar_box.append(overview_box)
+                    bar_row.set_child(bar_box)
                     d_group.add(bar_row)
+
                 for part in parts:
                     pname = str(part.get("name") or "")
+                    seg_id = str(part.get("segment_id") or part.get("part_name") or pname)
+                    seg_idx = seg_index_by_id.get(seg_id, 0)
                     mp = str(part.get("mountpoint") or "")
                     lbl = str(part.get("label") or "")
                     fstype = str(part.get("fstype") or "unknown")
@@ -1912,7 +2531,12 @@ class SystemPages:
                     else:
                         sub_str = f"/dev/{pname} · {sz_s} · {' · '.join(flags)}"
 
-                    prow = Adw.ActionRow(title=escape(title_str), subtitle=escape(sub_str))
+                    prow = Adw.ActionRow(title=escape(title_str), subtitle=escape(sub_str), activatable=True)
+                    rgb = self._segment_color(segments[seg_idx], seg_idx) if seg_idx < len(segments) else self._SEGMENT_PALETTE[seg_idx % len(self._SEGMENT_PALETTE)]
+                    prow.add_prefix(self._color_swatch(rgb, size=10, rounded=False))
+                    prow.connect("activated", lambda _r, idx=seg_idx, path=mp, fn=select_seg: fn(idx, mountpoint=path or None))
+                    row_refs.append((prow, seg_id, mp))
+
                     if isinstance(pct, int):
                         pbar = Gtk.ProgressBar(
                             fraction=max(0.0, min(1.0, pct / 100.0)),
@@ -1927,14 +2551,19 @@ class SystemPages:
                             valign=Gtk.Align.CENTER,
                             css_classes=["flat"],
                         )
+
                         def _open_mount(_b, path=mp):
                             if os.path.isdir(path) and os.path.ismount(path):
                                 self.app.open_folder(path)
                             else:
                                 self.refresh("storage")
+
                         open_btn.connect("clicked", _open_mount)
                         prow.add_suffix(open_btn)
                     d_group.add(prow)
+
+                if segments:
+                    sync_ui()
                 box.append(d_group)
 
         run_async(self.app, system_core.read_storage_overview, _done)

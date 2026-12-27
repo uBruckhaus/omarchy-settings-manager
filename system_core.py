@@ -1420,10 +1420,22 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
     leaves = _collect_leaf_nodes(node)
     phys_size = _parse_int(node.get("size"))
     part_name = _clean_text(str(node.get("name") or ""), 40)
+    part_label = _clean_text(str(node.get("partlabel") or ""), 80)
+    node_fstype = _clean_text(str(node.get("fstype") or ""), 40)
+    has_children = bool([c for c in (node.get("children") or ()) if isinstance(c, dict)])
     volumes: list[dict] = []
+    seg_mountpoints: list[str] = []
     max_pct: int | None = None
     total_used = 0
+    total_avail = 0
     total_fs = 0
+    leaves_with_usage = 0
+    any_encrypted = (node_fstype == "crypto_LUKS") or (node.get("type") == "crypt")
+    any_fstab = False
+    all_readonly = True
+    seg_label = _clean_text(str(node.get("label") or ""), 80)
+    seg_fstype = node_fstype
+    seg_compress = ""
 
     for leaf, enc in leaves:
         leaf_size = _parse_int(leaf.get("size")) or phys_size
@@ -1446,16 +1458,37 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
         fstype = _clean_text(str(leaf.get("fstype") or node.get("fstype") or ""), 40)
         label = _clean_text(str(leaf.get("label") or node.get("label") or ""), 80)
         vol_name = _clean_text(str(leaf.get("name") or part_name), 40)
+        if not seg_label and label:
+            seg_label = label
+        if fstype and (not seg_fstype or seg_fstype == "crypto_LUKS"):
+            seg_fstype = fstype
+        if enc:
+            any_encrypted = True
         if pct is not None:
+            leaves_with_usage += 1
             max_pct = pct if max_pct is None else max(max_pct, pct)
-        total_used += used_b
-        total_fs += (used_b + avail_b) if (used_b + avail_b) > 0 else leaf_size
+            total_used += used_b
+            total_avail += avail_b
+            total_fs += (used_b + avail_b) if (used_b + avail_b) > 0 else leaf_size
         for mp_raw in mps:
             minfo = mounts_info.get(mp_raw, {})
+            compress = str(minfo.get("compress") or "")
+            ro = bool(node.get("ro")) or bool(leaf.get("ro")) or bool(minfo.get("readonly"))
+            is_fstab = bool(mp_raw and mp_raw in fstab_mounts)
+            if not seg_compress and compress:
+                seg_compress = compress
+            if not ro:
+                all_readonly = False
+            if is_fstab:
+                any_fstab = True
+            if mp_raw and mp_raw not in seg_mountpoints:
+                seg_mountpoints.append(mp_raw)
             volumes.append({
                 "name": vol_name,
                 "part_name": part_name,
+                "segment_id": part_name,
                 "label": label,
+                "partlabel": part_label,
                 "fstype": fstype,
                 "size_bytes": leaf_size,
                 "used_bytes": used_b,
@@ -1463,15 +1496,41 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
                 "use_pct": pct,
                 "mountpoint": mp_raw,
                 "encrypted": enc,
-                "compress": str(minfo.get("compress") or ""),
-                "readonly": bool(node.get("ro")) or bool(leaf.get("ro")) or bool(minfo.get("readonly")),
-                "fstab": bool(mp_raw and mp_raw in fstab_mounts),
+                "compress": compress,
+                "readonly": ro,
+                "fstab": is_fstab,
             })
 
-    seg_pct = max_pct
-    if len(volumes) > 1 and total_fs > 0:
+    if "/" in seg_mountpoints and seg_mountpoints[0] != "/":
+        seg_mountpoints.remove("/")
+        seg_mountpoints.insert(0, "/")
+
+    all_leaves_have_usage = bool(leaves) and leaves_with_usage == len(leaves)
+    if not all_leaves_have_usage:
+        seg_pct = None
+    elif len(leaves) > 1 and total_fs > 0:
         seg_pct = int(round(total_used * 100 / total_fs))
-    bar_seg = {"name": part_name, "size_bytes": phys_size, "use_pct": seg_pct}
+    else:
+        seg_pct = max_pct
+    locked = any_encrypted and not has_children and node_fstype == "crypto_LUKS"
+    bar_seg = {
+        "id": part_name,
+        "kind": "partition",
+        "name": part_name,
+        "label": seg_label,
+        "partlabel": part_label,
+        "fstype": seg_fstype,
+        "size_bytes": phys_size,
+        "used_bytes": total_used if all_leaves_have_usage else None,
+        "avail_bytes": total_avail if all_leaves_have_usage else None,
+        "use_pct": seg_pct,
+        "mountpoints": seg_mountpoints,
+        "encrypted": any_encrypted,
+        "locked": locked,
+        "compress": seg_compress,
+        "readonly": all_readonly if volumes else bool(node.get("ro")),
+        "fstab": any_fstab,
+    }
     return bar_seg, volumes
 
 
@@ -1501,14 +1560,39 @@ def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mount
                 volumes.extend(vols)
         if not children and dev.get("fstype"):
             seg, vols = _resolve_partition_volumes(dev, mounts_info, fstab_mounts)
+            seg["kind"] = "whole_disk"
             segments.append(seg)
             volumes.extend(vols)
+        drive_size = _parse_int(dev.get("size"))
+        dict_children = [c for c in children if isinstance(c, dict)]
+        all_physical_parts = bool(dict_children) and all(c.get("type") == "part" for c in dict_children)
+        allocated = sum(int(s.get("size_bytes") or 0) for s in segments)
+        unallocated = drive_size - allocated
+        if all_physical_parts and drive_size > 0 and unallocated >= 16 * 1024 * 1024:
+            segments.append({
+                "id": f"{name}:unallocated",
+                "kind": "unallocated",
+                "name": "",
+                "label": "",
+                "partlabel": "",
+                "fstype": "",
+                "size_bytes": unallocated,
+                "used_bytes": None,
+                "avail_bytes": None,
+                "use_pct": None,
+                "mountpoints": [],
+                "encrypted": False,
+                "locked": False,
+                "compress": "",
+                "readonly": False,
+                "fstab": False,
+            })
         drives.append({
             "name": name,
             "model": _clean_text(str(dev.get("model") or ""), 80),
             "transport": _clean_text(str(dev.get("tran") or ""), 20),
             "removable": bool(dev.get("rm")),
-            "size_bytes": _parse_int(dev.get("size")),
+            "size_bytes": drive_size,
             "segments": segments,
             "partitions": volumes,
         })
@@ -1525,7 +1609,7 @@ def read_storage_overview() -> dict:
 
     res = core.run(
         ["lsblk", "-J", "-b", "-o",
-         "NAME,KNAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINTS,LABEL,TYPE,RO,RM,TRAN,MODEL"],
+         "NAME,KNAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINTS,LABEL,PARTLABEL,TYPE,RO,RM,TRAN,MODEL"],
         timeout=8,
     )
     drives = _parse_lsblk_drives(res.out, mounts_info, fstab_mounts) if res.ok else []
