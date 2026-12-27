@@ -982,7 +982,7 @@ class StorageOverviewTest(unittest.TestCase):
         self.assertEqual(len(drives[0]["segments"][0]["mountpoints"]), sc.MAX_MOUNTPOINTS_PER_PART)
         self.assertEqual(len(drives[0]["partitions"]), sc.MAX_MOUNTPOINTS_PER_PART)
 
-        # Verify mount device revalidation rejects mismatched st_dev and non-absolute paths.
+        # Verify mount device revalidation rejects missing/mismatched st_dev and non-absolute paths.
         self.assertFalse(sc.verify_mount_path("relative/path", 123))
         fake_stat = mock.Mock(st_dev=999)
         with mock.patch("os.path.isdir", return_value=True), \
@@ -990,6 +990,7 @@ class StorageOverviewTest(unittest.TestCase):
                 mock.patch("os.stat", return_value=fake_stat):
             self.assertTrue(sc.verify_mount_path("/mnt/usb", 999))
             self.assertFalse(sc.verify_mount_path("/mnt/usb", 123))
+            self.assertFalse(sc.verify_mount_path("/mnt/usb", None))
 
 
 if __name__ == "__main__":

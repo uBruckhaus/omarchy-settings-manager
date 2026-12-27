@@ -1433,12 +1433,12 @@ def _mount_st_dev(path: str) -> int | None:
 
 def verify_mount_path(path: str, expected_dev: int | None = None) -> bool:
     """Revalidate that *path* is still a mounted directory on the expected device before opening."""
-    if not path or not path.startswith("/"):
+    if not path or not path.startswith("/") or not isinstance(expected_dev, int) or isinstance(expected_dev, bool):
         return False
     try:
         if not (os.path.isdir(path) and os.path.ismount(path)):
             return False
-        if expected_dev is not None and int(os.stat(path).st_dev) != expected_dev:
+        if int(os.stat(path).st_dev) != expected_dev:
             return False
     except OSError:
         return False
@@ -1457,6 +1457,7 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
     seg_mountpoints: list[str] = []
     seen_mountpoints: set[str] = set()
     seg_mount_devs: dict[str, int] = {}
+    mount_dev_cache: dict[str, int | None] = {}
     max_pct: int | None = None
     total_used = 0
     total_avail = 0
@@ -1512,7 +1513,13 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
             compress = str(minfo.get("compress") or "")
             ro = bool(node.get("ro")) or bool(leaf.get("ro")) or bool(minfo.get("readonly"))
             is_fstab = bool(mp_raw and mp_raw in fstab_mounts)
-            mdev = _mount_st_dev(mp_raw)
+            if mp_raw in mount_dev_cache:
+                mdev = mount_dev_cache[mp_raw]
+            elif mp_raw and len(mount_dev_cache) < MAX_MOUNTPOINTS_PER_PART:
+                mdev = _mount_st_dev(mp_raw)
+                mount_dev_cache[mp_raw] = mdev
+            else:
+                mdev = None
             if not seg_compress and compress:
                 seg_compress = compress
             if not ro:
