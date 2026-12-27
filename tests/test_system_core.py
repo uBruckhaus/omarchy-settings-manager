@@ -958,6 +958,39 @@ class StorageOverviewTest(unittest.TestCase):
         self.assertEqual(segs[2]["size_bytes"], 100000000000)
         self.assertIsNone(segs[2]["use_pct"])
 
+    def test_storage_caps_mountpoints_and_verifies_mount_device_identity(self):
+        many_mps = [f"/mnt/sub{i}" for i in range(100)]
+        lsblk_out = json.dumps({
+            "blockdevices": [{
+                "name": "nvme0n1",
+                "size": 1000000000000,
+                "type": "disk",
+                "tran": "nvme",
+                "children": [{
+                    "name": "nvme0n1p1",
+                    "size": 1000000000000,
+                    "fstype": "btrfs",
+                    "fsused": 100000000000,
+                    "fsavail": 900000000000,
+                    "fsuse%": "10%",
+                    "mountpoints": many_mps,
+                    "type": "part",
+                }],
+            }],
+        })
+        drives = sc._parse_lsblk_drives(lsblk_out, {}, set())
+        self.assertEqual(len(drives[0]["segments"][0]["mountpoints"]), sc.MAX_MOUNTPOINTS_PER_PART)
+        self.assertEqual(len(drives[0]["partitions"]), sc.MAX_MOUNTPOINTS_PER_PART)
+
+        # Verify mount device revalidation rejects mismatched st_dev and non-absolute paths.
+        self.assertFalse(sc.verify_mount_path("relative/path", 123))
+        fake_stat = mock.Mock(st_dev=999)
+        with mock.patch("os.path.isdir", return_value=True), \
+                mock.patch("os.path.ismount", return_value=True), \
+                mock.patch("os.stat", return_value=fake_stat):
+            self.assertTrue(sc.verify_mount_path("/mnt/usb", 999))
+            self.assertFalse(sc.verify_mount_path("/mnt/usb", 123))
+
 
 if __name__ == "__main__":
     unittest.main()

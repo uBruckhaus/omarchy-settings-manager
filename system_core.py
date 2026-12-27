@@ -1415,6 +1415,36 @@ def _collect_leaf_nodes(node: dict, encrypted: bool = False) -> list[tuple[dict,
     return out
 
 
+MAX_DRIVES = 32
+MAX_PARTITIONS_PER_DRIVE = 64
+MAX_MOUNTPOINTS_PER_PART = 32
+
+
+def _mount_st_dev(path: str) -> int | None:
+    if not path or not path.startswith("/"):
+        return None
+    try:
+        if os.path.ismount(path):
+            return int(os.stat(path).st_dev)
+    except OSError:
+        return None
+    return None
+
+
+def verify_mount_path(path: str, expected_dev: int | None = None) -> bool:
+    """Revalidate that *path* is still a mounted directory on the expected device before opening."""
+    if not path or not path.startswith("/"):
+        return False
+    try:
+        if not (os.path.isdir(path) and os.path.ismount(path)):
+            return False
+        if expected_dev is not None and int(os.stat(path).st_dev) != expected_dev:
+            return False
+    except OSError:
+        return False
+    return True
+
+
 def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_mounts: set[str]) -> tuple[dict, list[dict]]:
     """Return (physical_bar_segment, list_of_leaf_volumes) preserving branched stacks (e.g. LUKS+LVM)."""
     leaves = _collect_leaf_nodes(node)
@@ -1425,6 +1455,8 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
     has_children = bool([c for c in (node.get("children") or ()) if isinstance(c, dict)])
     volumes: list[dict] = []
     seg_mountpoints: list[str] = []
+    seen_mountpoints: set[str] = set()
+    seg_mount_devs: dict[str, int] = {}
     max_pct: int | None = None
     total_used = 0
     total_avail = 0
@@ -1445,12 +1477,17 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
         if pct is None and used_b > 0 and (used_b + avail_b) > 0:
             pct = int(round(used_b * 100 / (used_b + avail_b)))
         # Support multi-mount filesystems (e.g. Btrfs subvolumes mounted at / and /home) via MOUNTPOINTS
-        # while staying backward-compatible with singular mountpoint.
+        # while staying backward-compatible with singular mountpoint. Bounded to MAX_MOUNTPOINTS_PER_PART.
         mps_raw = leaf.get("mountpoints")
+        mps: list[str] = []
         if isinstance(mps_raw, list):
-            mps = list(dict.fromkeys(str(m) for m in mps_raw if isinstance(m, str) and m))
-        else:
-            mps = []
+            leaf_seen: set[str] = set()
+            for m in mps_raw:
+                if isinstance(m, str) and m and m not in leaf_seen:
+                    leaf_seen.add(m)
+                    mps.append(m)
+                    if len(mps) >= MAX_MOUNTPOINTS_PER_PART:
+                        break
         if not mps:
             mp_single = str(leaf.get("mountpoint") or "")
             mps = [mp_single] if mp_single else [""]
@@ -1475,33 +1512,39 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
             compress = str(minfo.get("compress") or "")
             ro = bool(node.get("ro")) or bool(leaf.get("ro")) or bool(minfo.get("readonly"))
             is_fstab = bool(mp_raw and mp_raw in fstab_mounts)
+            mdev = _mount_st_dev(mp_raw)
             if not seg_compress and compress:
                 seg_compress = compress
             if not ro:
                 all_readonly = False
             if is_fstab:
                 any_fstab = True
-            if mp_raw and mp_raw not in seg_mountpoints:
+            if mp_raw and mp_raw not in seen_mountpoints and len(seg_mountpoints) < MAX_MOUNTPOINTS_PER_PART:
+                seen_mountpoints.add(mp_raw)
                 seg_mountpoints.append(mp_raw)
-            volumes.append({
-                "name": vol_name,
-                "part_name": part_name,
-                "segment_id": part_name,
-                "label": label,
-                "partlabel": part_label,
-                "fstype": fstype,
-                "size_bytes": leaf_size,
-                "used_bytes": used_b,
-                "avail_bytes": avail_b,
-                "use_pct": pct,
-                "mountpoint": mp_raw,
-                "encrypted": enc,
-                "compress": compress,
-                "readonly": ro,
-                "fstab": is_fstab,
-            })
+            if mp_raw and mdev is not None and mp_raw not in seg_mount_devs and len(seg_mount_devs) < MAX_MOUNTPOINTS_PER_PART:
+                seg_mount_devs[mp_raw] = mdev
+            if len(volumes) < MAX_PARTITIONS_PER_DRIVE:
+                volumes.append({
+                    "name": vol_name,
+                    "part_name": part_name,
+                    "segment_id": part_name,
+                    "label": label,
+                    "partlabel": part_label,
+                    "fstype": fstype,
+                    "size_bytes": leaf_size,
+                    "used_bytes": used_b,
+                    "avail_bytes": avail_b,
+                    "use_pct": pct,
+                    "mountpoint": mp_raw,
+                    "mount_dev": mdev,
+                    "encrypted": enc,
+                    "compress": compress,
+                    "readonly": ro,
+                    "fstab": is_fstab,
+                })
 
-    if "/" in seg_mountpoints and seg_mountpoints[0] != "/":
+    if "/" in seen_mountpoints and seg_mountpoints[0] != "/":
         seg_mountpoints.remove("/")
         seg_mountpoints.insert(0, "/")
 
@@ -1525,6 +1568,7 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
         "avail_bytes": total_avail if all_leaves_have_usage else None,
         "use_pct": seg_pct,
         "mountpoints": seg_mountpoints,
+        "mount_devs": seg_mount_devs,
         "encrypted": any_encrypted,
         "locked": locked,
         "compress": seg_compress,
@@ -1553,11 +1597,13 @@ def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mount
         children = dev.get("children") if isinstance(dev.get("children"), list) else []
         segments: list[dict] = []
         volumes: list[dict] = []
-        for c in children:
+        for c in children[:MAX_PARTITIONS_PER_DRIVE]:
             if isinstance(c, dict):
                 seg, vols = _resolve_partition_volumes(c, mounts_info, fstab_mounts)
                 segments.append(seg)
-                volumes.extend(vols)
+                remaining = MAX_PARTITIONS_PER_DRIVE - len(volumes)
+                if remaining > 0:
+                    volumes.extend(vols[:remaining])
         if not children and dev.get("fstype"):
             seg, vols = _resolve_partition_volumes(dev, mounts_info, fstab_mounts)
             seg["kind"] = "whole_disk"
@@ -1596,6 +1642,8 @@ def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mount
             "segments": segments,
             "partitions": volumes,
         })
+        if len(drives) >= MAX_DRIVES:
+            break
     return drives
 
 

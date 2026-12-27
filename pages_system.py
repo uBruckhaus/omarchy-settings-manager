@@ -1805,6 +1805,10 @@ class SystemPages:
         single = str(seg.get("mountpoint") or "").strip()
         return [single] if single else []
 
+    @staticmethod
+    def _clean_mount_display(path: str) -> str:
+        return system_core._clean_text(path, 160)
+
     @classmethod
     def _segment_display_name(cls, seg: dict) -> str:
         if seg.get("kind") == "unallocated":
@@ -1815,7 +1819,7 @@ class SystemPages:
                 return val
         mps = cls._segment_mountpoints(seg)
         if mps:
-            return mps[0]
+            return cls._clean_mount_display(mps[0])
         name = str(seg.get("name") or "").strip()
         return f"/dev/{name}" if name else _("Unmounted")
 
@@ -1829,7 +1833,7 @@ class SystemPages:
                 return val
         mps = cls._segment_mountpoints(seg)
         if mps:
-            return mps[0]
+            return cls._clean_mount_display(mps[0])
         if seg.get("locked"):
             return "LUKS"
         fstype = str(seg.get("fstype") or "").strip()
@@ -2280,7 +2284,7 @@ class SystemPages:
                 usage_row.append(Gtk.Image.new_from_icon_name("channel-secure-symbolic"))
                 status_text = f"LUKS · {_('Locked')}"
             elif current_mp:
-                status_text = current_mp
+                status_text = self._clean_mount_display(current_mp)
             else:
                 status_text = _("Unmounted")
             usage_row.append(Gtk.Label(label=status_text, xalign=0, css_classes=["dim-label", "caption"], hexpand=True))
@@ -2303,17 +2307,29 @@ class SystemPages:
                 for b in badges:
                     flow.append(Gtk.Label(label=b, css_classes=["partition-badge"]))
             if len(mps) > 1:
-                for mp in mps:
-                    chip = Gtk.Button(label=mp, css_classes=["partition-mount-chip"])
+                visible_mps = mps[:8]
+                if current_mp and current_mp not in visible_mps:
+                    visible_mps = [*visible_mps[:7], current_mp]
+                for mp in visible_mps:
+                    chip = Gtk.Button(label=self._clean_mount_display(mp), css_classes=["partition-mount-chip"])
                     if mp == current_mp:
                         chip.add_css_class("active")
                     chip.connect("clicked", lambda _b, path=mp: on_pick_mount(path))
                     flow.append(chip)
-            elif len(mps) == 1 and mps[0] != display_name:
-                flow.append(Gtk.Label(label=mps[0], css_classes=["dim-label", "caption"]))
+                extra_mps = len(mps) - len(visible_mps)
+                if extra_mps > 0:
+                    flow.append(Gtk.Label(label=f"+{extra_mps}", css_classes=["dim-label", "caption"]))
+            elif len(mps) == 1 and self._clean_mount_display(mps[0]) != display_name:
+                flow.append(Gtk.Label(label=self._clean_mount_display(mps[0]), css_classes=["dim-label", "caption"]))
             meta_row.append(flow)
 
             if current_mp.startswith("/"):
+                mount_devs = seg.get("mount_devs") if isinstance(seg.get("mount_devs"), dict) else {}
+                expected_dev = (
+                    active_vol.get("mount_dev")
+                    if active_vol is not None and active_vol.get("mount_dev") is not None
+                    else mount_devs.get(current_mp)
+                )
                 open_btn = Gtk.Button(
                     icon_name="folder-open-symbolic",
                     tooltip_text=_("Open folder"),
@@ -2321,8 +2337,8 @@ class SystemPages:
                     css_classes=["flat"],
                 )
 
-                def _open_selected(_b, path=current_mp):
-                    if os.path.isdir(path) and os.path.ismount(path):
+                def _open_selected(_b, path=current_mp, dev=expected_dev):
+                    if system_core.verify_mount_path(path, dev):
                         self.app.open_folder(path)
                     else:
                         self.refresh("storage")
@@ -2521,7 +2537,7 @@ class SystemPages:
                     if part.get("readonly"):
                         flags.append("RO")
 
-                    title_str = mp or _("Unmounted")
+                    title_str = self._clean_mount_display(mp) if mp else _("Unmounted")
                     if lbl:
                         title_str = f"{title_str} ({lbl})"
                     if isinstance(pct, int):
@@ -2545,6 +2561,7 @@ class SystemPages:
                         )
                         prow.add_suffix(pbar)
                     if mp and mp.startswith("/"):
+                        expected_dev = part.get("mount_dev")
                         open_btn = Gtk.Button(
                             icon_name="folder-open-symbolic",
                             tooltip_text=_("Open folder"),
@@ -2552,8 +2569,8 @@ class SystemPages:
                             css_classes=["flat"],
                         )
 
-                        def _open_mount(_b, path=mp):
-                            if os.path.isdir(path) and os.path.ismount(path):
+                        def _open_mount(_b, path=mp, dev=expected_dev):
+                            if system_core.verify_mount_path(path, dev):
                                 self.app.open_folder(path)
                             else:
                                 self.refresh("storage")
