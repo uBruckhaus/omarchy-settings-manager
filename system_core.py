@@ -1430,13 +1430,15 @@ def _mount_ids() -> dict[str, tuple[int, str]]:
     return result
 
 
-def _mount_st_dev(path: str, record=None) -> int | None:
+def _mount_st_dev(path: str, record=None, fstype="") -> int | None:
     if not path or not path.startswith("/"):
         return None
     try:
         if record or os.path.ismount(path):
             dev = int(os.stat(path).st_dev)
-            if not record or record[1] == f"{os.major(dev)}:{os.minor(dev)}":
+            # Btrfs reports an anonymous device for each subvolume. Its st_dev and
+            # mountinfo identity must each stay stable, but need not equal each other.
+            if not record or fstype == "btrfs" or record[1] == f"{os.major(dev)}:{os.minor(dev)}":
                 return dev
     except OSError:
         return None
@@ -1533,7 +1535,7 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
             if mp_raw in mount_dev_cache:
                 mdev = mount_dev_cache[mp_raw]
             elif mp_raw and len(mount_dev_cache) < MAX_MOUNTPOINTS_PER_PART:
-                mdev = _mount_st_dev(mp_raw, minfo.get("record"))
+                mdev = _mount_st_dev(mp_raw, minfo.get("record"), fstype)
                 mount_dev_cache[mp_raw] = mdev
             else:
                 mdev = None

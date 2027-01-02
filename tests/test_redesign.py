@@ -1,6 +1,7 @@
 """Regression cases for the Omarchy redesign. All disk and compositor data is synthetic."""
 
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
@@ -92,6 +93,19 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(parse(disk("a", [a], None))[0]["identity"])
         with patch.object(sc, "_mount_ids", return_value={"/data": (2, "8:1")}):
             self.assertFalse(sc.verify_mount_path("/data", 42, (1, "8:1")))
+
+    def test_subvolume_and_mount_id_are_checked_independently(self):
+        record = (60, "0:32")
+        dev = os.makedev(0, 54)
+        with patch.object(sc, "_mount_ids", return_value={"/home": record}), \
+                patch("os.path.isdir", return_value=True), patch("os.stat") as stat:
+            stat.return_value.st_dev = dev
+            self.assertEqual(sc._mount_st_dev("/home", record, "btrfs"), dev)
+            self.assertIsNone(sc._mount_st_dev("/home", record, "ext4"))
+            self.assertTrue(sc.verify_mount_path("/home", dev, record))
+            self.assertFalse(sc.verify_mount_path("/home", dev, (61, "0:32")))
+            stat.return_value.st_dev = os.makedev(0, 55)
+            self.assertFalse(sc.verify_mount_path("/home", dev, record))
 
     def test_mount_paths_and_reserved_blocks(self):
         with patch.object(
