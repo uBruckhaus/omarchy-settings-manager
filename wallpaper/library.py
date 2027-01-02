@@ -162,13 +162,13 @@ class Search:
         return batch
 
 
-def ask(theme, helper, words, count, seen, rejected):
+def ask(theme, helper, words, count, seen, rejected, *, run_id=None):
     settings = auto.settings()
     if settings.get("ask_ai") is not True:
         raise ValueError(_("Ask AI"))
     try:
         return ai.ask_wallpapers(helper, words, theme.name, theme_custom.load_palette(theme).colors,
-                                 rejected, web=ai.searches_web(helper, settings), count=count, seen=seen)
+                                 rejected, web=ai.searches_web(helper, settings), count=count, seen=seen, run_id=run_id)
     finally:
         ai.release_local()
 

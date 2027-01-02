@@ -3,7 +3,7 @@
 Manage your Omarchy desktop, apps and plugins in one window. Press **Ctrl+K** to find
 a setting, pin the pages you use most and see available updates on Overview.
 
-Version 1.13.0 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.13.1 · plugin id `ubruckhaus.settings-manager` · MIT
 
 ![Settings Manager showing Overview, Wallpaper and per-drive storage](preview.png)
 
@@ -31,7 +31,7 @@ omarchy plugin add https://github.com/uBruckhaus/omarchy-settings-manager.git --
 
 The standard installation uses Python 3 with PyGObject, GTK 4 and libadwaita, git, curl,
 `wl-paste`, and standard desktop tools (`hyprctl`, `pactl`, `bluetoothctl`, `nmcli`/`iwctl`,
-`powerprofilesctl`, `xdg-mime`, `omarchy-*`). It runs as your user. Optional features use additional tools, including `heif-dec` for HEIC import and `checkupdates` for Arch package checks. A few changes on the Optimize,
+`powerprofilesctl`, `xdg-mime`, `omarchy-*`). It runs as your user. Optional features use additional tools, including `pw-play` for speaker tests, `heif-dec` for HEIC import and `checkupdates` for Arch package checks. A few changes on the Optimize,
 Time & Language, System apps and Voice pages need the administrator password: they ask for it only when you
 click them (polkit, or sudo inside a visible terminal) — see "How it changes things".
 
@@ -44,7 +44,8 @@ omarchy plugin remove ubruckhaus.settings-manager
 Its own files outside the plugin folder, deleted by hand if you want them gone:
 `~/.config/omarchy/settings-manager/` (its settings, Hyprland override state, shortcut state, and backed-up bar
 icons), `~/.cache/omarchy-settings-manager/` (cached Iconify gallery packs, only if you opened the
-Online gallery tab), `~/.config/hypr/settings-manager.lua` (only created if you save Hyprland
+Online gallery tab), `~/.cache/settings-manager/theme-previews/` (theme previews),
+`~/.cache/theme-manager/` (shared wallpaper search images, also used by Theme Manager), `~/.config/hypr/settings-manager.lua` (only created if you save Hyprland
 overrides), `~/.config/hypr/settings-manager-shortcuts.lua` (only created if you add, rebind or
 disable shortcuts), `~/.local/state/omarchy/settings-manager/desktop-ids/` (links to launchers whose file
 names are not valid desktop IDs, only if a shortcut or Test needed one),

@@ -378,6 +378,9 @@ def check_close_guard():
                           (app.presets_pages, "_mutating"), (app.shortcuts_pages, "_mutating")):
             with patch.object(obj, flag, True):
                 assert app._on_window_close(), flag
+        with patch.object(app.wallpaper_pages, "ask_jobs", 1), patch.object(app.wallpaper_pages, "cancel_search") as cancel:
+            assert app._on_window_close()
+            cancel.assert_called_once()
         stop.assert_not_called()
 
 

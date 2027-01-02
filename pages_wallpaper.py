@@ -49,6 +49,8 @@ class WallpaperPages(PageGroup):
         self.epoch = 0
         self.batch = None
         self.undo = None
+        self.ask_jobs = 0
+        self.asking = False
         self.web_slots = threading.Semaphore(3)
         self.ai_words = ""
         self.seen = []
@@ -681,6 +683,8 @@ class WallpaperPages(PageGroup):
             self.cancel_search()
         self.epoch += 1
         epoch = self.epoch
+        run_id = ai.new_run()
+        self.ask_jobs += 1
         self.asking = True
         self.ask_btn.set_label(_("Stop"))
         self.prompt.set_sensitive(False)
@@ -690,6 +694,7 @@ class WallpaperPages(PageGroup):
         seen, rejected = self.seen[:], self.rejected[-20:]
 
         def done(result):
+            self.ask_jobs -= 1
             if epoch != self.epoch:
                 return
             self.stop_ask()
@@ -707,7 +712,7 @@ class WallpaperPages(PageGroup):
             self.ai_words = words if images else ""
             self.rejected.extend(queries)
             self.search_web(queries[0] if queries else "", [web_images.picture(i) for i in images])
-        run_async(self.app, lambda: lib.ask(theme, helper, words, count, seen, rejected), done)
+        run_async(self.app, lambda: lib.ask(theme, helper, words, count, seen, rejected, run_id=run_id), done)
 
     def search_web(self, phrase=None, images=()):
         if phrase is None:

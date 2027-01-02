@@ -89,6 +89,10 @@ class Transaction(unittest.TestCase):
             return real_run(argv, **kwargs)
         self.enterContext(patch.object(u.core, "run", side_effect=run))
 
+    def test_untracked_file_blocks_automatic_update(self):
+        (self.folder / "local-settings").write_text("local")
+        self.assertFalse(u._clean())
+
     def test_fast_forward(self):
         self.assertEqual(u.check().status, "current")
         self.commit("1.0.10")

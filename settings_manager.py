@@ -1099,6 +1099,12 @@ class SettingsManager(Adw.Application):
     def _on_window_close(self, *_args) -> bool:
         if self.system_pages.handle_close_during_display_change():
             return True
+        # Cancellation is asynchronous. Let the worker reap the child, remove
+        # its directory and release local models before exiting or restarting.
+        if self.wallpaper_pages.ask_jobs:
+            self.wallpaper_pages.cancel_search()
+            self.toast(_("Wait until the running task is done."))
+            return True
         # These writes use daemon workers. Ordinary reads (including network checks)
         # may be abandoned, but exiting mid-write can leave a partial installation.
         dialog = self.window.get_visible_dialog()
@@ -1746,7 +1752,7 @@ class SettingsManager(Adw.Application):
 
     def offer_shell_restart(self, text: str):
         """After an update: a bar widget's new code only loads with a fresh shell."""
-        self.restart_banner.set_title(text)
+        self.restart_banner.set_title(escape(text))
         self.restart_banner.set_revealed(True)
 
     # omarchy-restart-shell itself waits up to 30 s for the old shell and 60 s for the new one:

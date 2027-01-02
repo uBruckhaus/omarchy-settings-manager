@@ -59,8 +59,13 @@ def _eligible() -> bool:
 
 
 def _clean() -> bool:
-    result = _git("status", "--porcelain", "--untracked-files=normal")
-    return result.ok and not result.out
+    # Avoid invoking a configured content filter during a routine startup check.
+    for args in (("diff-index", "--cached", "--quiet", "HEAD", "--"),
+                 ("diff-files", "--name-only", "--"), ("ls-files", "--others", "--exclude-standard")):
+        result = _git(*args)
+        if not result.ok or result.out:
+            return False
+    return True
 
 
 def _version(rev: str) -> str:

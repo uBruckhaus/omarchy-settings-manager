@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -397,7 +398,7 @@ def port_is_trusted(port: int) -> bool | None:
     return all(uid == mine or uid <= SYSTEM_UID_MAX for uid in owners)
 
 
-def ensure_local_server(model: dict, wait: float = 60.0) -> None:
+def ensure_local_server(model: dict, wait: float = 60.0, *, run_id=None) -> None:
     """The local model's server answers and is yours (or a system service's),
     or is started (its user unit) and waited for. Raises RuntimeError with a
     short reason."""
@@ -416,6 +417,8 @@ def ensure_local_server(model: dict, wait: float = 60.0) -> None:
         raise RuntimeError(f"could not start {unit}") from None
     waited = 0.0
     while waited < wait:
+        if run_id is not None and _is_cancelled(run_id):
+            raise RuntimeError("cancelled")
         if _port_open(host, port):
             if port_is_trusted(port) is not True:
                 raise RuntimeError(f"port {port} is not your model server: not used")
@@ -979,7 +982,10 @@ def remove_work(work: Path) -> None:
     """The Ask's private folder, all of it: a folder left unreadable (mode
     000) gets access back before removing (links are never followed)."""
     def grant(func, path, _error):
+        # Never chmod the shared temporary directory, or follow a replaced path.
         for target in (os.path.dirname(path), path):
+            if not Path(target).is_relative_to(work):
+                continue
             try:
                 os.chmod(target, 0o700, follow_symlinks=False)
             except (OSError, NotImplementedError):
@@ -1022,12 +1028,28 @@ def _folder_size(folder: Path, max_entries: int = 2000) -> int:
     return total
 
 
-def _size(path: Path) -> int:
-    """Size of an output file; one the agent deleted or replaced counts as too large."""
+def _answer_size(directory):
     try:
-        return path.stat().st_size if path.exists() else 0
-    except OSError:
-        return MAX_ANSWER + 1
+        info = os.stat("answer.txt", dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 else MAX_ANSWER + 1
+
+
+def _read_answer(directory, stdout):
+    """Only import one bounded regular reply from the original work directory."""
+    try:
+        fd = os.open("answer.txt", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                     dir_fd=directory)
+    except FileNotFoundError:
+        return os.pread(stdout.fileno(), MAX_ANSWER + 1, 0)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise RuntimeError("invalid answer file")
+        return os.read(fd, MAX_ANSWER + 1)
+    finally:
+        os.close(fd)
 
 
 def stop(process):
@@ -1054,7 +1076,7 @@ def cancel() -> None:
         _RUNS["cancelled"] = _RUNS["started"]
 
 
-def _new_run() -> int:
+def new_run() -> int:
     with _RUNS_LOCK:
         _RUNS["started"] += 1
         return _RUNS["started"]
@@ -1065,14 +1087,17 @@ def _is_cancelled(run_id: int) -> bool:
         return run_id <= _RUNS["cancelled"]
 
 
-def run(helper_id: str, prompt: str, timeout: int = TIMEOUT, web: bool = False) -> str:
+def run(helper_id: str, prompt: str, timeout: int = TIMEOUT, web: bool = False, *, run_id=None) -> str:
     """One answer from the agent, in an empty private folder. Raises
     RuntimeError with a short reason."""
     base = "pi" if helper_id.startswith("pi:") else helper_id
     helper = HELPERS.get(base)
     if helper is None:
         raise RuntimeError("unknown helper")
-    run_id = _new_run()
+    if run_id is None:
+        run_id = new_run()
+    if _is_cancelled(run_id):
+        raise RuntimeError("cancelled")
     extra = []
     local = local_model(helper_id)
     if base == "pi" and helper_id != "pi" and local is None:
@@ -1084,7 +1109,9 @@ def run(helper_id: str, prompt: str, timeout: int = TIMEOUT, web: bool = False) 
             before = local_state(local)[1] if _port_open(local["host"], local["port"]) else False
             claim_loading(local, before)
         try:
-            ensure_local_server(local)
+            if _is_cancelled(run_id):
+                raise RuntimeError("cancelled")
+            ensure_local_server(local, run_id=run_id)
         except RuntimeError:
             remember_loaded(local, before)      # nothing loaded: the claim goes again
             raise
@@ -1110,7 +1137,7 @@ def ask_local(model: dict, prompt: str, timeout: int = TIMEOUT, run_id: int | No
     before anything is sent, one deadline, the reply capped, Stop honoured).
     Raises RuntimeError with a short reason."""
     if run_id is None:
-        run_id = _new_run()
+        run_id = new_run()
     headers = {}
     if model.get("key"):
         headers["Authorization"] = f"Bearer {model['key']}"
@@ -1160,7 +1187,7 @@ def local_model(helper_id: str | None) -> dict | None:
 def _run_helper(helper: dict, argv_extra: list, prompt: str, timeout: int, web: bool = False,
                 run_id: int | None = None) -> str:
     if run_id is None:
-        run_id = _new_run()                    # called on its own: a Stop from now on ends it
+        run_id = new_run()                    # called on its own: a Stop from now on ends it
     extra = argv_extra
     work = Path(tempfile.mkdtemp(prefix="theme-manager-ask-"))
     os.chmod(work, 0o700)
@@ -1172,19 +1199,26 @@ def _run_helper(helper: dict, argv_extra: list, prompt: str, timeout: int, web: 
         argv = [prompt if arg == "{prompt}" else arg for arg in argv]
     proxy = None
     process = None
-    out_path, err_path = work / "out.txt", work / "err.txt"
+    directory = None
     try:
         if "jail" in helper:      # inside try: a failed setup still cleans up
             if shutil.which("bwrap") is None:
                 raise RuntimeError("bubblewrap (bwrap) is needed for this helper")
             argv = jail_argv(helper, argv, work)
-        # Output goes to files in the private folder, never into memory
-        # unbounded; a helper that writes more than MAX_ANSWER is stopped.
-        # The prompt is read from a file: writing it can never block the
-        # deadline below, whatever the helper does with its stdin.
-        prompt_path = work / "prompt.txt"
-        prompt_path.write_bytes(prompt.encode("utf-8") if helper["stdin"] else b"")
-        with open(out_path, "wb") as out, open(err_path, "wb") as err, open(prompt_path, "rb") as given:
+        # Anonymous streams stay outside the writable work directory. Keep a
+        # directory descriptor for the one helper that produces a named reply.
+        directory = os.open(work, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, tempfile.TemporaryFile() as given:
+            if helper["stdin"]:
+                given.write(prompt.encode("utf-8"))
+                given.seek(0)
+            if _is_cancelled(run_id):
+                raise RuntimeError("cancelled")
+
+            def oversized():
+                return max(os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size,
+                           _answer_size(directory)) > MAX_ANSWER
+
             # Its own process group: on a limit everything it started stops too.
             process = subprocess.Popen(argv, stdin=given, stdout=out, stderr=err, cwd=work,
                                        start_new_session=True, env=helper_env(helper),
@@ -1197,23 +1231,21 @@ def _run_helper(helper: dict, argv_extra: list, prompt: str, timeout: int, web: 
                 if waited >= timeout:
                     stop(process)
                     raise RuntimeError("no answer in time")
-                if max(_size(out_path), _size(err_path), _size(answer_file)) > MAX_ANSWER or \
-                        _folder_size(work) > WORK_MAX:
+                if oversized() or _folder_size(work) > WORK_MAX:
                     stop(process)
                     raise RuntimeError("the answer is too long")
                 time.sleep(0.25)
                 waited += 0.25
-        # Also when it finished between two checks.
-        if max(_size(out_path), _size(err_path), _size(answer_file)) > MAX_ANSWER:
-            raise RuntimeError("the answer is too long")
-        source = answer_file if answer_file.exists() else out_path
-        with open(source, "rb") as stream:
-            text = stream.read(MAX_ANSWER).decode("utf-8", "replace")
-        if process.returncode != 0 and not text.strip():
-            with open(err_path, "rb") as stream:
-                tail = stream.read(MAX_ANSWER)[-400:].decode("utf-8", "replace").strip()
-            raise RuntimeError(tail or f"exit {process.returncode}")
-        return text
+            if oversized():
+                raise RuntimeError("invalid or oversized answer")
+            reply = _read_answer(directory, out)
+            if len(reply) > MAX_ANSWER:
+                raise RuntimeError("the answer is too long")
+            text = reply.decode("utf-8", "replace")
+            if process.returncode != 0 and not text.strip():
+                tail = os.pread(err.fileno(), MAX_ANSWER, 0)[-400:].decode("utf-8", "replace").strip()
+                raise RuntimeError(tail or f"exit {process.returncode}")
+            return text
     except OSError as error:
         raise RuntimeError(str(error)) from None
     finally:
@@ -1226,6 +1258,8 @@ def _run_helper(helper: dict, argv_extra: list, prompt: str, timeout: int, web: 
         except OSError:
             pass
         finally:
+            if directory is not None:
+                os.close(directory)
             remove_work(work)
 
 
@@ -1243,7 +1277,7 @@ def first_json(text: str):
 
 
 def ask_wallpapers(helper_id: str, request: str, name: str, colors: dict, rejected=None, web: bool = False,
-                   count: int = DEFAULT_WALLPAPER_COUNT, seen=None):
+                   count: int = DEFAULT_WALLPAPER_COUNT, seen=None, *, run_id=None):
     """Words for the wallpaper search of one theme, and (web) up to `count`
     picture links, none of `seen` (the web pictures already shown, so Next
     gets other ones): (summary, queries, images). Raises RuntimeError/ValueError."""
@@ -1254,7 +1288,7 @@ def ask_wallpapers(helper_id: str, request: str, name: str, colors: dict, reject
     seen = [url for url in (web_images.public_https_url(u) for u in list(seen or [])[:MAX_SEEN]) if url]
     web = web and can_search_web(helper_id)
     text = run(helper_id, build_wallpaper_prompt(request, name, colors, rejected, web=web, count=count, seen=seen),
-               web=web)
+               web=web, run_id=run_id)
     answer = first_json(text)
     summary, queries = verify_wallpaper_answer(answer)
     images = [i for i in web_images.verify_images(answer.get("images"), max(WALLPAPER_COUNTS))

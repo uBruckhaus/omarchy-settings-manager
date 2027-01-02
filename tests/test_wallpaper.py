@@ -1,6 +1,8 @@
 """Wallpaper page integration with Theme Manager's on-disk formats, without desktop IPC."""
 import json
 import os
+import sys
+import threading
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,6 +115,58 @@ class WallpaperTests(unittest.TestCase):
             preview.restore()
             preview.restore()
             restore.assert_called_once()
+
+    def test_helper_outputs_reject_links_pipes_and_oversized_files(self):
+        for command in ("os.symlink('blue.png', 'answer.txt')", "os.mkfifo('answer.txt')",
+                        f"open('answer.txt','wb').write(b'x'*{ai.MAX_ANSWER + 1})"):
+            helper = dict(argv=[sys.executable, "-c", "import os; " + command], env=[], stdin=True)
+            with self.subTest(command=command), self.assertRaises(RuntimeError):
+                ai._run_helper(helper, [], "test", 4)
+        helper = dict(argv=[sys.executable, "-c", "import os; os.mkfifo('out.txt'); print('answer')"],
+                      env=[], stdin=True)
+        self.assertEqual(ai._run_helper(helper, [], "test", 4).strip(), "answer")
+
+    def test_cancel_before_start_and_during_helper_reaps_and_removes_work(self):
+        helper = dict(argv=[sys.executable, "-c", "import time; time.sleep(20)"], env=[], stdin=True)
+        token = ai.new_run()
+        ai.cancel()
+        with mock.patch.object(ai.subprocess, "Popen") as start, self.assertRaises(RuntimeError):
+            ai._run_helper(helper, [], "test", 4, run_id=token)
+        start.assert_not_called()
+        ready = threading.Event()
+        child, folder, errors = [], [], []
+        popen = ai.subprocess.Popen
+
+        def start(*args, **kwargs):
+            child.append(popen(*args, **kwargs))
+            folder.append(kwargs["cwd"])
+            ready.set()
+            return child[0]
+
+        def worker():
+            try:
+                ai._run_helper(helper, [], "test", 5)
+            except RuntimeError as error:
+                errors.append(str(error))
+
+        with mock.patch.object(ai.subprocess, "Popen", side_effect=start):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            self.assertTrue(ready.wait(3))
+            ai.cancel()
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, ["cancelled"])
+        self.assertIsNotNone(child[0].poll())
+        self.assertFalse(folder[0].exists())
+
+    def test_custom_theme_does_not_decode_in_parent(self):
+        with mock.patch.object(core, "scaled_pixbuf", side_effect=AssertionError("parent decode")), \
+                mock.patch.object(themes, "decode_thumbnail", wraps=themes.decode_thumbnail) as decode:
+            palette = theme_custom.palette_from_image(self.item.path)
+            self.assertTrue(theme_custom.make_preview(self.folder.parent, palette, self.item.path))
+            self.assertEqual(decode.call_count, 2)
+            self.assertTrue(all(call.kwargs["gallery"] for call in decode.call_args_list))
 
     def test_theme_from_image(self):
         palette = theme_custom.palette_from_image(self.item.path)

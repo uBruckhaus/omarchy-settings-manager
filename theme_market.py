@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlencode
 
+import plugins_core
 import theme_core
 from i18n import _
 from wallpaper import theme_core as shared
@@ -143,7 +144,7 @@ def install(repo: str) -> str:
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".download-") as tmp:
         stage = Path(tmp) / "theme"
         _out, ok = shared.read_bounded_output(
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false",
+            [*plugins_core.GIT, "-c", "http.followRedirects=false",
              "clone", "--depth=1", "--quiet", "--", repo, str(stage)],
             max_bytes=65536, timeout=180, env=env, own_group=True)
         if not ok or not (stage / ".git").is_dir():

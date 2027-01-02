@@ -1568,8 +1568,14 @@ def scaled_pixbuf(path, width: int, height: int):
     from gi.repository import GdkPixbuf, GLib
     loader = GdkPixbuf.PixbufLoader()
 
+    expected = _image_header_size(io.BytesIO(data))
+    agreed = []
+
     def fit(_loader, w, h):
-        if w > 0 and h > 0:
+        agreed.append(bool(expected and (w, h) == expected[:2]))
+        if not agreed[-1]:
+            _loader.set_size(1, 1)
+        elif w > 0 and h > 0:
             scale = min(width / w, height / h)
             _loader.set_size(max(1, round(w * scale)), max(1, round(h * scale)))
 
@@ -1579,7 +1585,7 @@ def scaled_pixbuf(path, width: int, height: int):
             loader.write(data)
         finally:
             loader.close()
-        return loader.get_pixbuf()
+        return loader.get_pixbuf() if agreed and all(agreed) else None
     except (GLib.Error, TypeError):
         return None
 

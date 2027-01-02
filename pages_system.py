@@ -931,7 +931,8 @@ class SystemPages:
 
         dev_row.set_name("sm-output")
         sample = "/usr/share/sounds/freedesktop/stereo/audio-test-signal.oga"
-        if shutil.which("pw-play") and os.path.isfile(sample):
+        if (system_core._valid_pactl_name(sink_name) and not sink_name.startswith("-")
+                and shutil.which("pw-play") and os.path.isfile(sample)):
             test = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text=_("Test speakers"))
 
             def play(*_args):
@@ -941,7 +942,7 @@ class SystemPages:
                     test.set_sensitive(True)
                     if not getattr(result, "ok", False):
                         self.app.toast(_("Unavailable"))
-                run_async(self.app, lambda: core.run(["pw-play", "--target", sink_name, sample], timeout=8), done)
+                run_async(self.app, lambda: core.run(["pw-play", "--target", sink_name, "--", sample], timeout=8), done)
             test.connect("clicked", play)
             group.set_header_suffix(test)
 

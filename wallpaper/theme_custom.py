@@ -189,12 +189,25 @@ def _from_hls(h: float, l: float, s: float) -> str:
     return _hex(colorsys.hls_to_rgb(h % 1.0, max(0.0, min(1.0, l)), max(0.0, min(1.0, s))))
 
 
+def _isolated_pixbuf(path, width, height):
+    """Decode untrusted bytes in Settings Manager's resource-limited child."""
+    import theme_core as decoder
+    result = decoder.decode_thumbnail(path, min(width, decoder.THUMB_MAX_SIDE),
+                                      min(height, decoder.THUMB_MAX_SIDE), gallery=True)
+    if not result:
+        return None
+    import gi
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf, GLib
+    stride = result["width"] * (4 if result["alpha"] else 3)
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(result["pixels"]), GdkPixbuf.Colorspace.RGB,
+                                           result["alpha"], 8, result["width"], result["height"], stride)
+
+
 def image_pixels(path, size: int = 64) -> list[tuple[float, float, float]]:
     """The picture scaled down to about size×size, as RGB triples 0..1.
     The header is checked first, like everywhere else."""
-    if theme_core.image_size_problem(path):
-        raise ValueError(_("the image is too large to read"))
-    image = theme_core.scaled_pixbuf(path, size, size)
+    image = _isolated_pixbuf(path, size, size)
     if image is None:
         raise ValueError(_("cannot read the image: {0}").format(Path(path).name))
     data = image.get_pixels()
@@ -531,7 +544,7 @@ def make_preview(directory: Path, palette: Palette, wallpaper: Path | None = Non
         (images(directory / "backgrounds") or
          images(Path.home() / ".config/omarchy/backgrounds" / directory.name))
     for wall in walls[:1]:
-        image = theme_core.scaled_pixbuf(wall, width * 2, height * 2)
+        image = _isolated_pixbuf(wall, width * 2, height * 2)
         if image is None:
             continue
         crop = cover_crop(image.get_width(), image.get_height(), width, height)
