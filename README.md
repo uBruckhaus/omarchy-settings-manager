@@ -100,10 +100,8 @@ automatically when at least one other user plugin is installed besides Settings 
   mark when the release **pinned in this version** is newer than the installed one (an app without a pin
   would ask GitHub for its latest release instead: on page load / Refresh only, unauthenticated, cached
   10 min). ⋮ menu: Open, Details, Show folder, GitHub/release page, remove older AppImage copies (to the
-  trash). Installed apps can use **Maprisma Settings** at its Apps page. Mail opens its own
-  updater in Settings. Without Maprisma Settings, a reviewed AppImage can be installed alongside
-  the previous file. Existing launchers stay unchanged. For other releases the button opens the
-  release page. Packages use the system updater. Catalog apps that aren't installed get **Install** for the release **pinned in
+  trash). **Update** downloads, verifies and installs a reviewed build inside Settings Manager.
+  You can cancel during the download or while waiting for an open app to close. Packages use the system updater. Catalog apps that aren't installed get **Install** for the release **pinned in
   this version** (`release_pins.py`: exact tag, AppImage file and SHA-256, reviewed with the plugin, as
   the Maprisma plugin pins its build): a visible terminal downloads that file into `~/Applications`,
   checks the pinned SHA-256 and never replaces a file. The update mark, Details and Release page name
@@ -418,6 +416,15 @@ and **Update** next to each app or plugin. The version change or number of new c
 appears below its name. Plugins with local edits explain why updating is disabled.
 Apps with only a download link show **Release page**.
 
+For Maprisma apps such as Mail, confirm the version change and watch progress in the same
+window. Settings Manager checks the exact file size and SHA-256 before using the download.
+For a bundle in `~/.local/lib` or `~/.local/opt`, it extracts the program from the verified
+AppImage in a private folder, validates the bundle and exchanges directories using GNU
+`mv --exchange`. It waits for the app and its bundled helpers to quit. It never starts or
+stops Mail. For standalone AppImages, existing launch paths are linked to the new version.
+The previous build stays in a hidden backup folder beside the installation. The completion
+dialog shows its path. Account data and settings stay in their original locations.
+
 The **Check apps on startup** and **Check plugins on startup** switches are independent.
 The initial app preference follows the existing plugin preference. Neither installs anything.
 Opening an app page still checks its source. Plugins support individual and bulk updates.
@@ -434,7 +441,7 @@ with its process group. Text from manifests and system tools is cleaned before i
   is an https URL (you can turn the check off in Settings). The separate self-check fetches
   the official main branch and can install a newer version if enabled. On page load or refresh,
   Maprisma Apps asks GitHub's releases API for the latest release of an app that has no pin
-  (including installed Maprisma Mail, unauthenticated and cached for 10 minutes).
+  (unauthenticated and cached for 10 minutes).
   Startup app checks cover installed Maprisma apps and the same system update tools as Apps (`checkupdates`, `yay`/`paru -Qua`,
   `flatpak remote-ls --updates`). Everything else only when you click it: Update (Omarchy's `git pull`),
   the Maprisma Apps **Refresh** button (GitHub API: `orgs/maprisma/repos` and `users/uBruckhaus/repos`,
@@ -494,7 +501,7 @@ with its process group. Text from manifests and system tools is cleaned before i
 - `theme.py`: colours from the current Omarchy theme, followed live; `corners.py`: the Corners setting
 - `screenshot.py`: the F12 key
 - `pages_base.py`: the base class of a group of sidebar pages
-- `pages_apps.py`, `apps_core.py`, `release_pins.py`: Maprisma apps (pinned AppImage releases) and System apps pages and their backend
+- `pages_apps.py`, `apps_core.py`, `app_updates.py`, `release_pins.py`: Maprisma apps (pinned AppImage releases) and System apps pages and their backend
 - `pages_wallpaper.py` and `wallpaper/` implement the wallpaper gallery and Theme Manager integration.
 - `pages_theme.py`, `theme_core.py`: Theme page and its backend (thumbnails decoded in a limited child process)
 - `pages_presets.py`, `presets_core.py`: Presets page (Workspace Presets & App Presets) and its backend

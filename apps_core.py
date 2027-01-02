@@ -1058,6 +1058,9 @@ CATALOG = (
     _entry("maprisma", "Maprisma", "maprisma/maprisma", "com.maprisma.Maprisma",
            desktops=("com.maprisma.Maprisma.desktop",), lib="maprisma", bins=("maprisma",),
            appimage="Maprisma", pacman="maprisma-bin", release=True),
+    _entry("mail", "Maprisma Mail", "maprisma/mail", "com.maprisma.Mail",
+           desktops=("com.maprisma.Mail.desktop",), lib="maprisma-mail", bins=("maprisma-mail",),
+           appimage="Maprisma-Mail", release=True),
     _entry("settings", "Maprisma Settings", "maprisma/settings", "com.maprisma.Settings",
            desktops=("com.maprisma.Settings.desktop", "com.maprisma.Manager.desktop"), lib="maprisma-settings",
            bins=("maprisma-settings",), appimage="Maprisma-Settings", release=True),
@@ -1241,8 +1244,7 @@ def read_maprisma_apps() -> dict:
             available.append({"key": entry["key"], "name": entry["name"], "repo": entry["repo"],
                               "icon": entry["icon"], "release": entry["release"],
                               "github_ready": entry["github_ready"]})
-    # Other com.maprisma.* apps are local only unless we know their official release source.
-    # Do not derive a remote or a download URL from a desktop file.
+    # Other com.maprisma.* apps have no reviewed release source.
     for e in entries:
         if not e["id"].startswith("com.maprisma.") or e["id"] in claimed or _VARIANT_RE.search(e["id"]):
             continue
@@ -1251,8 +1253,6 @@ def read_maprisma_apps() -> dict:
         app = {"key": "desktop:" + e["id"], "name": e["name"], "repo": "", "icon": e["icon"], "release": False,
                "id": e["id"], "desktop": e["path"], "how": "desktop", "version": "", "folder": "", "file": "",
                "program": program, "older": [], "running": False, "actions": list(e.get("actions") or [])}
-        if e["id"] == "com.maprisma.Mail.desktop":
-            app.update(repo="maprisma/mail", release=True)
         for base in (LOCAL_LIB, LOCAL_OPT):
             # only a real folder of this user's own (a link to elsewhere doesn't count)
             if not _private(base, stat.S_ISDIR) or not (base_real := _real(base)) or base_real == "/":
@@ -1593,10 +1593,8 @@ INSTALL_SCRIPT = ("set -eu; "
                   'echo "Installed: $4"')
 
 
-def install_command(repo: str) -> list[str] | None:
-    """The terminal command that installs a catalog app's pinned release AppImage (release_pins.py,
-    reviewed with this plugin version) into ~/Applications; None when the app has no pin for this
-    machine. GitHub's current "latest" is never installed."""
+def reviewed_image(repo: str) -> dict | None:
+    """The same exact asset, origin, size and digest for installs and updates."""
     if not isinstance(repo, str) or not SLUG_RE.match(repo) or ".." in repo:
         return None
     release = release_pins.pinned_release(repo)
@@ -1606,8 +1604,6 @@ def install_command(repo: str) -> list[str] | None:
     tag = release.get("tag")
     if not isinstance(image, dict) or not isinstance(tag, str) or not TAG_RE.match(tag) or tag in (".", ".."):
         return None
-    if APPLICATIONS.is_symlink() or (APPLICATIONS.exists() and not APPLICATIONS.is_dir()):
-        return None
     name, url, sha, size = image.get("name"), image.get("url"), image.get("sha256"), image.get("size")
     if not isinstance(name, str) or not ASSET_RE.match(name) or not isinstance(sha, str) or not SHA256_RE.match(sha):
         return None
@@ -1615,6 +1611,17 @@ def install_command(repo: str) -> list[str] | None:
         return None
     if url != f"https://github.com/{repo}/releases/download/{tag}/{name}":
         return None
+    return image
+
+
+def install_command(repo: str) -> list[str] | None:
+    """The terminal command that installs a catalog app's pinned release AppImage (release_pins.py,
+    reviewed with this plugin version) into ~/Applications; None when the app has no pin for this
+    machine. GitHub's current "latest" is never installed."""
+    image = reviewed_image(repo)
+    if not image or APPLICATIONS.is_symlink() or (APPLICATIONS.exists() and not APPLICATIONS.is_dir()):
+        return None
+    name, url, sha, size = image["name"], image["url"], image["sha256"], image["size"]
     dest = APPLICATIONS / name
     if _lstat(dest) is not None:
         return None

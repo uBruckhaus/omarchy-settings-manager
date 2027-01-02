@@ -2,7 +2,8 @@
 
 Maprisma apps: the Maprisma apps on this computer (how each is installed, its version, whether
 it runs, whether a newer reviewed release is available) and the catalog apps that aren't installed, with an
-Install that downloads the release AppImage in a visible terminal (as Maprisma Launcher does).
+Install that downloads the release AppImage in a visible terminal. Updates of installed bundles and
+AppImages are verified and applied in this window by app_updates.
 
 System apps: every app with a launcher, by where it comes from (pacman, AUR, Flatpak, AppImages,
 web apps, local launchers), with update, running and login marks, details and Uninstall. Every
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 import time
 
 import gi
@@ -25,6 +27,7 @@ gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
+import app_updates  # noqa: E402
 import apps_core  # noqa: E402
 import icons_core  # noqa: E402
 import release_pins  # noqa: E402
@@ -106,6 +109,12 @@ MAPRISMA_SHOWCASE: dict[str, tuple[str, str, str, str, tuple[str, ...]]] = {
         N_("Live GPU VRAM, KV-cache, and local LLM monitor"),
         N_("See which models are resident on your GPU in llama.cpp, Ollama, LM Studio, or vLLM, monitor VRAM spill, and free GPU memory in one click."),
         (N_("GPU VRAM split"), N_("Multi-runtime"), N_("One-click free GPU")),
+    ),
+    "mail": (
+        "media", "default",
+        N_("Email for multiple accounts"),
+        N_("Read, organize and send mail from IMAP and JMAP accounts in one window."),
+        ("IMAP", "JMAP", "SMTP"),
     ),
     "settings": (
         "desktop", "settings",
@@ -227,6 +236,7 @@ MAPRISMA_PLUGIN_ALTERNATIVES: dict[str, tuple[str, str, str, str]] = {
 }
 
 _MAPRISMA_APP_STACK: dict[str, str] = {
+    "mail": "Flutter",
     "control": "Rust",
     "clipboard": "Rust",
     "notifier": "Rust",
@@ -420,6 +430,7 @@ class AppsPages(PageGroup):
         self.org_fetch_failed = False
         self._discover_on_next_load = False
         self._refresh_on_focus = False
+        self.updating_app = False
 
     # --- building --------------------------------------------------------------------------
 
@@ -816,7 +827,7 @@ class AppsPages(PageGroup):
         if installed:
             update = self._maprisma_update(app)
             if update:
-                action = self.update_action(app, data or {})
+                action = self.update_action(app)
                 button = update_button(action[1], hint=action[0], external=action[0] == _("Release page")) if action else None
                 mark_update(row, f"{app['version']} → {update}", button,
                             extra=_("running") if app.get("running") else "")
@@ -1130,9 +1141,6 @@ class AppsPages(PageGroup):
                 for app in items:
                     group.add(self.available_row(app))
                 box.append(group)
-        box.append(label(_("Updates and removals of Maprisma apps installed from a release archive go through "
-                           "Maprisma Settings, which swaps a running app safely and keeps a record of its files."),
-                         ("sm-dim",), wrap=True))
 
     def maprisma_row(self, app: dict, data: dict) -> Adw.ExpanderRow:
         return self._build_expandable_card(app, installed=True, data=data)
@@ -1157,7 +1165,7 @@ class AppsPages(PageGroup):
             "wlan": ("ubruckhaus.wlan-monitor",),
             "llm": ("ubruckhaus.llm-usage",),
             "bluetooth": ("ubruckhaus.bluetooth-monitor",),
-            "desktop:com.maprisma.mail.desktop": ("ubruckhaus.maprisma-mail",),
+            "mail": ("ubruckhaus.maprisma-mail",),
         }
         key = str(app.get("key") or "").casefold()
         candidates = mapping.get(key, ())
@@ -1251,7 +1259,7 @@ class AppsPages(PageGroup):
         if app.get("folder"):
             items.append((_("Show folder"), lambda: self.app.open_folder(app["folder"]), ()))
         if self._maprisma_update(app):
-            action = self.update_action(app, data)
+            action = self.update_action(app)
             if action:
                 items.append(action)
             release = self._release_of(app)
@@ -1267,27 +1275,83 @@ class AppsPages(PageGroup):
             items.append((uninstall_cb[0], uninstall_cb[1], ("error",)))
         return items
 
-    def update_action(self, app: dict, data: dict):
-        """Use the package owner or a reviewed AppImage, never an arbitrary release asset."""
+    def update_action(self, app: dict):
+        """Keep application updates in this window. Packages belong to Omarchy."""
         if app.get("how") == "pacman":
             return _("Update the system…"), lambda: self.confirm_update_all("pacman"), ()
-        if app.get("repo") == "maprisma/mail" and app.get("how") == "tarball":
-            command = apps_core.open_argv(app, ("--page", "settings"))
-            if command:
-                return _("Update in {0}").format(app["name"]), lambda: self.launch_update(command, app["name"]), ()
-        settings = data.get("settings_program")
-        if settings:
-            return _("Update in Maprisma Settings"), lambda: self.open_maprisma_settings(settings), ()
-        if app.get("how") == "appimage" and apps_core.install_command(app.get("repo", "")):
-            return _("Update"), lambda: self.confirm_install(app, updating=True), ()
+        if (app.get("how") in ("appimage", "tarball") and self._maprisma_update(app)
+                and apps_core.reviewed_image(app.get("repo", ""))):
+            return _("Update"), lambda: self.confirm_update(app), ()
         release = self._release_of(app)
         if release and release.get("page"):
             return _("Release page"), lambda: self.app.open_uri(release["page"]), ()
         return None
 
-    def launch_update(self, command, name):
-        self._refresh_on_focus = True
-        self.launch(command, _("Starting {0}…").format(name))
+    def confirm_update(self, app):
+        version = self._maprisma_update(app)
+        image = apps_core.reviewed_image(app.get("repo", ""))
+        if not version or not image:
+            self.app.toast(_("Installation changed. Check for updates again."))
+            return
+        body = _("Update available: {0} → {1}").format(app["version"], version)
+        body += "\n\n" + _("Download and verify {0}, then replace the installed app. "
+                            "The previous version will be saved.").format(format_bytes(image["size"]))
+        self.confirm(_("Update {0}?").format(app["name"]), body, _("Update"),
+                     lambda: self.run_update(app, version))
+
+    def run_update(self, app, version):
+        if self.app.busy:
+            self.app.toast(_("Wait until the running task is done."))
+            return
+        self.updating_app = self.app.busy = True
+        cancel = threading.Event()
+        title = _("Updating {0}…").format(app["name"])
+        dialog = Adw.AlertDialog(heading=title, body=_("Downloading…"), can_close=False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        bar = Gtk.ProgressBar()
+        stop = Gtk.Button(label=_("Cancel"), halign=Gtk.Align.CENTER)
+        stop.connect("clicked", lambda *_: (cancel.set(), stop.set_sensitive(False)))
+        box.append(bar)
+        box.append(stop)
+        dialog.set_extra_child(box)
+        dialog.present(self.app.window)
+
+        def display(text, fraction):
+            dialog.set_body(text)
+            bar.set_visible(fraction is not None)
+            bar.set_fraction(fraction or 0)
+            stop.set_sensitive(not cancel.is_set() and fraction != 1)
+            return False
+
+        def work():
+            try:
+                return app_updates.install(app, lambda t, f: GLib.idle_add(display, t, f), cancel)
+            except app_updates.Cancelled:
+                return None
+
+        def done(result):
+            self.updating_app = self.app.busy = False
+            self.app.set_busy(False)
+            dialog.set_extra_child(None)
+            dialog.set_can_close(True)
+            if result is None:
+                dialog.force_close()
+            else:
+                if isinstance(result, dict):
+                    dialog.set_heading(_("Update failed"))
+                    dialog.set_body(result.get("error") or _("Update failed"))
+                else:
+                    dialog.set_heading(_("{0} updated to {1}.").format(app["name"], version))
+                    dialog.set_body(_("Previous version saved in {0}.").format(result))
+                dialog.add_response("close", _("Close"))
+                dialog.set_close_response("close")
+                dialog.set_default_response("close")
+                self.refresh_installed_views()
+            if self.app.updates.pending:
+                self.app.updates.resume()
+
+        self.app.set_busy(True)
+        run_async(self.app, work, done)
 
     def open_maprisma_settings(self, program: str) -> None:
         self._refresh_on_focus = True
@@ -1315,7 +1379,7 @@ class AppsPages(PageGroup):
             facts.append((_("Older copy"), f"{old['file']} ({format_bytes(old.get('size', 0))})"))
         self.show_facts(app["name"], [(k, v) for k, v in facts if v])
 
-    def confirm_install(self, app: dict, *, updating: bool = False) -> None:
+    def confirm_install(self, app: dict) -> None:
         command = apps_core.install_command(app.get("repo", ""))
         release = release_pins.pinned_release(app.get("repo", ""))
         if command is None or release is None:
@@ -1329,10 +1393,7 @@ class AppsPages(PageGroup):
                  "Manager and never replaces another file. Newer releases come with a Settings Manager update "
                  "or through Maprisma Launcher. Open it from here or from Maprisma Launcher afterwards.").format(
             image["name"], format_bytes(image["size"]), release["tag"])
-        if updating:
-            body += "\n\n" + _("The old AppImage and existing shortcuts stay unchanged.")
-        title = _("Update {0}?") if updating else _("Install {0}?")
-        self.confirm(title.format(app["name"]), body, _("Update") if updating else _("Install"),
+        self.confirm(_("Install {0}?").format(app["name"]), body, _("Install"),
                      lambda: self.terminal(command, _("A terminal installs {0}.").format(app["name"])))
 
     # ===== System apps =======================================================================

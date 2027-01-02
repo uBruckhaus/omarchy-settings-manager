@@ -74,6 +74,8 @@ class ReleasePinsTest(unittest.TestCase):
                                       "49048d1417c4201a0765efc16d366d2843d01e0546dc503004bc5495d45aeb9d", 11581944),
             "maprisma/llm-monitor": ("v0.4.3", "Maprisma-LLM-Monitor-0.4.3-x86_64.AppImage",
                                      "8e7d1a604afaae45ee9f32211b73e3506873aa33c54313bae71ae37f38e557a4", 11192824),
+            "maprisma/mail": ("v0.11.15", "Maprisma-Mail-0.11.15-x86_64.AppImage",
+                               "89118882bbc01c4b18ff32fd36410fc3b0f5d171f3da11f50d97261354892dc8", 19827192),
             "maprisma/bluetooth-monitor": ("v0.4.1", "Maprisma-Bluetooth-Monitor-0.4.1-x86_64.AppImage",
                                            "96b6f406bffeae08158119aa907d1b86ea1d46c268980e5d41fe6e880d9349ff", 11491832),
         }

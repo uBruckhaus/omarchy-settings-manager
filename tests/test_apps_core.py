@@ -778,21 +778,18 @@ class ReleaseTests(Sandbox):
 
 
 class MaprismaAppsTests(Sandbox):
-    def test_mail_release_is_comparable_but_not_an_install_source(self):
+    def test_mail_release_uses_reviewed_build_only(self):
         lib = self.local_lib / "maprisma-mail"
         self.write(lib / "maprisma-mail", b"ELF", 0o755)
         self.write(lib / "data/flutter_assets/version.json", json.dumps({"version": "0.11.9"}))
         self.write(self.user_apps / "com.maprisma.Mail.desktop", desktop("Mail", f"{lib}/maprisma-mail"))
         mail, = ac.read_maprisma_apps()["installed"]
         self.assertEqual(mail["repo"], "maprisma/mail")
-        releases = {"maprisma/mail": {"version": "0.11.15"}}
-        self.assertFalse(ac.can_compare_release(mail, {}))
+        releases = {"maprisma/mail": {"version": "99.0.0"}}
+        self.assertTrue(ac.can_compare_release(mail, {}))
         self.assertFalse(ac.can_compare_release(dict(mail, version=""), releases))
-        self.assertTrue(ac.can_compare_release(mail, releases))
         self.assertEqual(ac.maprisma_update(mail, releases), "0.11.15")
-        self.assertIsNone(ac.install_command(mail["repo"]))
-        self.assertEqual(ac.open_argv(mail, ("--page", "settings"))[-2:], ["--page", "settings"])
-
+        self.assertEqual(mail["key"], "mail")
 
     def test_detection(self):
         # Maprisma Settings: a release archive in ~/.local/lib with version.json, running.
@@ -991,13 +988,14 @@ def org_repo(name: str, **over) -> dict:
 class OrgDiscoveryTests(Sandbox):
     def test_parse_org_repos_filters_strictly(self):
         payload = [
-            org_repo("mail", description="Fast desktop email"),
+            org_repo("inbox", description="Fast desktop email"),
             org_repo("spark-amp", description="Guitar amp controller"),
             org_repo("ai-tools", description="AI helper tools"),
             # Duplicates (case-insensitive)
-            org_repo("Mail", description="Duplicate"),
+            org_repo("Inbox", description="Duplicate"),
             # Already in CATALOG (exact and different case)
             org_repo("chords"),
+            org_repo("mail"),
             org_repo("Settings"),
             org_repo("maprisma"),
             # Non-app repos and prefixes
@@ -1039,12 +1037,12 @@ class OrgDiscoveryTests(Sandbox):
         found = ac.parse_org_repos(payload)
         self.assertEqual([a["repo"] for a in found], [
             "maprisma/ai-tools",
-            "maprisma/mail",
+            "maprisma/inbox",
             "maprisma/spark-amp",
         ])
         self.assertEqual([a["name"] for a in found], [
             "Maprisma AI Tools",
-            "Maprisma Mail",
+            "Maprisma Inbox",
             "Maprisma Spark Amp",
         ])
         for app in found:
@@ -1061,7 +1059,7 @@ class OrgDiscoveryTests(Sandbox):
 
         # Hostile markup, ANSI escapes, control chars, and oversized description
         hostile_desc = "\x1b[31m<b>Evil</b> & <i>tag</i>\n\t\x00" + "A" * 300
-        found = ac.parse_org_repos([org_repo("mail", description=hostile_desc)])
+        found = ac.parse_org_repos([org_repo("inbox", description=hostile_desc)])
         self.assertEqual(len(found), 1)
         desc = found[0]["description"]
         self.assertNotIn("\x1b", desc)
@@ -1085,10 +1083,10 @@ class OrgDiscoveryTests(Sandbox):
         def fake_curl(argv):
             url = argv[-1]
             if url == ac.GITHUB_ORG_REPOS_URL:
-                return core.Result(0, json.dumps([org_repo("mail", description="Mail app")]))
+                return core.Result(0, json.dumps([org_repo("inbox", description="Inbox app")]))
             if url == ac.GITHUB_AUTHOR_REPOS_URL:
                 return core.Result(0, json.dumps([
-                    org_repo("maprisma-mail", full_name="uBruckhaus/maprisma-mail", owner={"login": "uBruckhaus"}),
+                    org_repo("maprisma-inbox", full_name="uBruckhaus/maprisma-inbox", owner={"login": "uBruckhaus"}),
                     org_repo("maprisma-notes", full_name="uBruckhaus/maprisma-notes", owner={"login": "uBruckhaus"},
                              description="Notes app"),
                 ]))
@@ -1098,7 +1096,7 @@ class OrgDiscoveryTests(Sandbox):
         first = ac.discover_github_apps()
         second = ac.discover_github_apps()
         self.assertEqual(first, second)
-        self.assertEqual([a["repo"] for a in first], ["maprisma/mail", "uBruckhaus/maprisma-notes"])
+        self.assertEqual([a["repo"] for a in first], ["maprisma/inbox", "uBruckhaus/maprisma-notes"])
         curl_calls = [c for c in self.fake.calls if c[0] == "curl"]
         self.assertEqual(len(curl_calls), 2)
         self.assertEqual([c[-1] for c in curl_calls], [ac.GITHUB_ORG_REPOS_URL, ac.GITHUB_AUTHOR_REPOS_URL])

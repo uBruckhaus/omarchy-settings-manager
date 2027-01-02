@@ -4,7 +4,7 @@ reviewed with this version of the plugin (as the Maprisma plugin's install-appim
 Install never takes a release from GitHub's answer: GitHub's releases are mutable, so "latest", or a
 file replaced in a release, could otherwise install code nobody reviewed. A newer release reaches
 Settings Manager only with a new plugin version that pins it (tools: tests/test_release_pins.py checks
-the format). Updates of installed apps go through Maprisma Settings or Maprisma Launcher.
+the format). Direct updates use these same reviewed files.
 """
 
 from __future__ import annotations
@@ -61,6 +61,9 @@ RELEASE_PINS: dict[str, tuple[str, dict[str, tuple[str, str, int]]]] = {
     "maprisma/llm-monitor": ("v0.4.3", {
         "x86_64": ("Maprisma-LLM-Monitor-0.4.3-x86_64.AppImage",
                    "8e7d1a604afaae45ee9f32211b73e3506873aa33c54313bae71ae37f38e557a4", 11192824)}),
+    "maprisma/mail": ("v0.11.15", {
+        "x86_64": ("Maprisma-Mail-0.11.15-x86_64.AppImage",
+                   "89118882bbc01c4b18ff32fd36410fc3b0f5d171f3da11f50d97261354892dc8", 19827192)}),
     "maprisma/bluetooth-monitor": ("v0.4.1", {
         "x86_64": ("Maprisma-Bluetooth-Monitor-0.4.1-x86_64.AppImage",
                    "96b6f406bffeae08158119aa907d1b86ea1d46c268980e5d41fe6e880d9349ff", 11491832)}),

@@ -134,9 +134,9 @@ def update_hints():
         return next((w for w in sm.walk_widgets(row) if w.has_css_class("sm-update")), None)
 
     pages = app.apps_pages
-    mail = dict(name="Mail", how="tarball", version="1.0", repo="maprisma/mail", release=True,
-                key="desktop:com.maprisma.Mail.desktop", program="/bin/false", id="", icon="")
-    data = {"ok": True, "installed": [mail], "available": []}
+    mail = dict(name="Mail", how="tarball", version="0.11.9", repo="maprisma/mail", release=True,
+                key="mail", program="/bin/false", id="", icon="")
+    data = {"ok": True, "installed": [mail], "available": [], "settings_program": "/bin/false"}
     releases = {"maprisma/mail": {"version": "1.1", "tag": "v1.1"}}
     system = {"pacman": {"example": ("1", "2")}, "aur": {}, "flatpak": {"org.example.App": "2"}}
     app.loaded_pages.discard("system_apps")
@@ -156,14 +156,26 @@ def update_hints():
     assert app.sidebar_view.update_pills["system_apps"].get_text() == "2"
     assert app.sidebar_view.update_pills["apps"].get_visible()
 
-    with patch.object(pages, "launch") as launch:
+    with patch.object(pages, "launch") as launch, patch.object(pages, "terminal") as terminal, \
+            patch.object(app, "open_uri") as browser, patch.object(pages, "confirm") as confirm, \
+            patch("app_updates.install", return_value=Path.home() / "previous") as install:
         row = pages.maprisma_row(mail, data)
-        assert sm._("Update available") in row.get_subtitle() and "1.0 → 1.1" in row.get_subtitle()
+        assert sm._("Update available") in row.get_subtitle() and "0.11.9 → 0.11.15" in row.get_subtitle()
         assert button(row).get_label() == sm._("Update")
         button(row).emit("clicked")
-        assert launch.call_args.args[0][-2:] == ["--page", "settings"]
-        pages._refresh_on_focus = False
-        assert not button(pages.maprisma_row(dict(mail, version="1.1"), data))
+        confirm.assert_called_once()
+        install.assert_not_called()
+        confirm.call_args.args[3]()
+        yield 350
+        install.assert_called_once()
+        assert install.call_args.args[0] == mail and not app.busy
+        launch.assert_not_called()
+        terminal.assert_not_called()
+        browser.assert_not_called()
+        assert "0.11.15" in app.window.get_visible_dialog().get_heading()
+        app.window.get_visible_dialog().force_close()
+        yield 300
+        assert not button(pages.maprisma_row(dict(mail, version="0.11.15"), data))
     package = dict(name="Example", package="example", source="pacman", version="1", icon="")
     flatpak = dict(package, source="flatpak", flatpak="org.example.App")
     with patch.object(pages, "confirm_update_all") as full, patch.object(pages, "confirm_flatpak_update") as single:

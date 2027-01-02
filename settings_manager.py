@@ -1095,7 +1095,7 @@ class SettingsManager(Adw.Application):
             self.set_setting("window_size", list(norm))
 
     def _on_window_close(self, *_args) -> bool:
-        if self.updates.installing:
+        if self.updates.installing or self.apps_pages.updating_app:
             self.toast(_("Wait until the running task is done."))
             return True
         if getattr(self, "system_pages", None) is not None and self.system_pages.handle_close_during_display_change():
