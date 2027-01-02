@@ -19,6 +19,19 @@ class Preferences(unittest.TestCase):
         self.assertEqual(u.preferences({"check_updates": False})["self_update_schedule"], "off")
         self.assertEqual(u.preferences({"self_last_checked": "never"})["self_last_checked"], 0)
 
+    def test_default_schedule_survives_opt_in_and_plugin_preference_change(self):
+        import settings_manager as sm
+        with tempfile.TemporaryDirectory() as root, patch.object(sm, "SETTINGS_FILE", Path(root) / "settings.json"):
+            sm.save_setting("self_auto_update", True)
+            self.assertTrue(sm.load_settings()["self_auto_update"])
+            sm.save_setting("check_updates", False)
+            saved = sm.load_settings()
+            self.assertEqual(saved["self_update_schedule"], "startup")
+            self.assertTrue(saved["self_auto_update"])
+            self.assertNotIn("self_auto_update", sm.export_profile_dict(saved))
+            profile = {"app": "omarchy-settings-manager", "self_auto_update": True}
+            self.assertNotIn("self_auto_update", sm.import_profile_dict(profile) or {})
+
     def test_schedule(self):
         self.assertFalse(u.due("off", 0, 100000, True))
         self.assertFalse(u.due("startup", 0, 100000, False))

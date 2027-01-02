@@ -572,6 +572,9 @@ def load_settings() -> dict:
 def save_setting(key: str, value) -> None:
     data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
     data = data if isinstance(data, dict) else {}
+    if key in ("check_updates", "self_auto_update"):
+        # Persist the migrated schedule before changing the old plugin-check preference.
+        data["self_update_schedule"] = self_update.preferences(data)["self_update_schedule"]
     data[key] = value
     core.write_private_json(SETTINGS_FILE, data)
 
@@ -2735,6 +2738,7 @@ class SettingsManager(Adw.Application):
         def apply(imported):
             data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
             data = data if isinstance(data, dict) else {}
+            data["self_update_schedule"] = self.settings["self_update_schedule"]
             data.update(imported)
             if "sidebar_groups" in imported:
                 data["sidebar_groups"] = sidebar_core.to_json(imported["sidebar_groups"])
