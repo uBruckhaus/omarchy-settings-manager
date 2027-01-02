@@ -561,6 +561,8 @@ class PersistenceAndRollbackTests(unittest.TestCase):
         self.assertTrue(any(p["desktop_id"] == "ubruckhaus.settings-manager" for p in plugins))
         sm_entry = next(p for p in plugins if p["desktop_id"] == "ubruckhaus.settings-manager")
         self.assertTrue(any(a["id"] == "page:shortcuts" for a in sm_entry["actions"]))
+        wallpaper = next(a for a in sm_entry["actions"] if a["id"] == "page:wallpaper")
+        self.assertTrue(wallpaper["action_value"].endswith(" --page wallpaper"))
 
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp)

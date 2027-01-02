@@ -2478,6 +2478,7 @@ _SETTINGS_MANAGER_PAGES: tuple[tuple[str, str], ...] = (
     ("bluetooth", "Bluetooth"),
     ("appearance", "Appearance"),
     ("theme", "Theme"),
+    ("wallpaper", "Wallpaper"),
     ("presets", "Presets"),
     ("bar", "Bar"),
     ("displays", "Displays"),
