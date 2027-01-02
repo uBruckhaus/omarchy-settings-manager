@@ -1,12 +1,15 @@
 {
   "Analyze folder": "Ordner analysieren",
   "Apply {0}": "{0} anwenden",
+  "Back to local wallpapers": "Zurück zu lokalen Hintergrundbildern",
   "Changes save automatically": "Änderungen werden automatisch gespeichert",
+  "Clear favourites filter": "Favoritenfilter aufheben",
   "Copy": "Kopieren",
   "Copy details…": "Details kopieren…",
   "Edit": "Bearbeiten",
   "Edit sidebar": "Seitenleiste bearbeiten",
   "Filter local wallpapers": "Lokale Hintergrundbilder filtern",
+  "Hide Quick Start": "Schnellstart ausblenden",
   "Mounted space": "Eingehängte Dateisysteme",
   "Move to…": "Verschieben nach…",
   "My Omarchy changes": "Meine Omarchy-Änderungen",
@@ -24,5 +27,6 @@
   "Test typing here": "Hier tippen zum Testen",
   "This control is unavailable on this system.": "Diese Einstellung ist auf diesem System nicht verfügbar.",
   "Unknown": "Unbekannt",
+  "Use + to launch an application automatically at login.": "Mit + eine Anwendung hinzufügen, die bei der Anmeldung automatisch startet.",
   "Use Edit to arrange the sidebar or Ctrl+K to find a setting.": "Mit „Bearbeiten“ die Seitenleiste anpassen oder mit Strg+K eine Einstellung suchen."
 }

@@ -38,7 +38,7 @@ def probe(width: int, scale: float, *, populated=False, language="en") -> dict:
         env.update(XDG_RUNTIME_DIR=runtime, HOME=home, XDG_CONFIG_HOME=os.path.join(home, ".config"),
                    XDG_DATA_HOME=os.path.join(home, ".local/share"), XDG_STATE_HOME=os.path.join(home, ".local/state"),
                    XDG_CACHE_HOME=os.path.join(home, ".cache"), LANG="C.UTF-8", GSETTINGS_BACKEND="memory",
-                   GDK_BACKEND="broadway", BROADWAY_DISPLAY=display, GSK_RENDERER="cairo", GTK_A11Y="none",
+                   GDK_BACKEND="broadway", BROADWAY_DISPLAY=display, GSK_RENDERER="cairo", GTK_A11Y="test" if populated else "none",
                    PROBE_WIDTH=str(width), PROBE_SCALE=str(scale), TEST_LANG=language)
         server = subprocess.Popen([BROADWAYD, "--unixsocket", os.path.join(runtime, "broadway-http.sock"), display],
                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=_no_core)

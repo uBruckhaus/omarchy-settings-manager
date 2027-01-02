@@ -1,12 +1,15 @@
 {
   "Analyze folder": "Map analyseren",
   "Apply {0}": "{0} toepassen",
+  "Back to local wallpapers": "Terug naar lokale achtergronden",
   "Changes save automatically": "Wijzigingen worden automatisch opgeslagen",
+  "Clear favourites filter": "Favorietenfilter wissen",
   "Copy": "Kopiëren",
   "Copy details…": "Details kopiëren…",
   "Edit": "Bewerken",
   "Edit sidebar": "Zijbalk bewerken",
   "Filter local wallpapers": "Lokale achtergronden filteren",
+  "Hide Quick Start": "Snelstart verbergen",
   "Mounted space": "Aangekoppelde ruimte",
   "Move to…": "Verplaatsen naar…",
   "My Omarchy changes": "Mijn Omarchy-wijzigingen",
@@ -24,5 +27,6 @@
   "Test typing here": "Test hier het typen",
   "This control is unavailable on this system.": "Deze instelling is niet beschikbaar op dit systeem.",
   "Unknown": "Onbekend",
+  "Use + to launch an application automatically at login.": "Gebruik + om een toepassing automatisch te starten bij het aanmelden.",
   "Use Edit to arrange the sidebar or Ctrl+K to find a setting.": "Gebruik Bewerken om de zijbalk in te delen of Ctrl+K om een instelling te zoeken."
 }

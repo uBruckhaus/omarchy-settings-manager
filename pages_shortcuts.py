@@ -33,6 +33,7 @@ import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
 from ui_helpers import (  # noqa: E402
+    symbol_button,
     clear,
     copy_to_clipboard,
     escape,
@@ -1360,20 +1361,11 @@ class ShortcutsPages(PageGroup):
         )
         self._new_btn.connect("clicked", lambda *_: self._open_dialog(None))
 
-        self._copy_btn = Gtk.Button(
-            label=_("Copy cheat sheet"),
-            tooltip_text=_("Copy active shortcuts as a Markdown table"),
-            valign=Gtk.Align.CENTER,
-            sensitive=False,
-        )
+        self._copy_btn = symbol_button("edit-copy-symbolic", _("Copy active shortcuts as a Markdown table"),
+                                       sensitive=False)
         self._copy_btn.connect("clicked", lambda *_: self._copy_cheatsheet())
 
-        self._undo_btn = Gtk.Button(
-            icon_name="edit-undo-symbolic",
-            tooltip_text=_("Undo last change"),
-            valign=Gtk.Align.CENTER,
-            sensitive=False,
-        )
+        self._undo_btn = symbol_button("edit-undo-symbolic", _("Undo last change"), sensitive=False)
         self._undo_btn.connect("clicked", lambda *_: self._do_undo())
 
         header = make_header_row(

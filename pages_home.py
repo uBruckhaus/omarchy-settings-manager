@@ -12,8 +12,10 @@ import hypr_core  # noqa: E402
 import system_core  # noqa: E402
 import theme_core  # noqa: E402
 from i18n import N_, _  # noqa: E402
+from page_registry import PAGE_MAP  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
 from ui_helpers import (  # noqa: E402
+    symbol_button,
     clear,
     escape,
     format_bytes,
@@ -193,7 +195,7 @@ class HomePages(PageGroup):
         clear(body)
 
         status = Adw.PreferencesGroup(title=_("At a glance"))
-        refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Refresh"), css_classes=["flat"])
+        refresh = symbol_button("view-refresh-symbolic", _("Refresh"), flat=True)
         refresh.connect("clicked", lambda *_: self.refresh("home"))
         status.set_header_suffix(refresh)
         tiles = Gtk.Grid(column_homogeneous=True, column_spacing=12, row_spacing=12, row_homogeneous=True)
@@ -265,7 +267,7 @@ class HomePages(PageGroup):
             hdr_box = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
             progress = label(f"{len(done)} / {total}", ("sm-pill-dim",))
             hdr_box.append(progress)
-            hide_btn = Gtk.Button(label=_("Hide"), css_classes=["flat"], valign=Gtk.Align.CENTER)
+            hide_btn = symbol_button("view-conceal-symbolic", _("Hide Quick Start"), flat=True)
             hide_btn.connect("clicked", lambda *_: self._set_quickstart_dismissed(True))
             hdr_box.append(hide_btn)
             qs_group.set_header_suffix(hdr_box)
@@ -281,9 +283,9 @@ class HomePages(PageGroup):
                 chk.connect("toggled", lambda btn, sid=step_id: self._toggle_step(sid, btn.get_active()))
                 row.add_prefix(chk)
 
-                open_btn = Gtk.Button(label=_("Open"), valign=Gtk.Align.CENTER, css_classes=["flat"])
-                open_btn.connect("clicked", lambda *_a, pk=page_key: self._open_step(pk))
-                row.add_suffix(open_btn)
+                # The row itself already opens the page. Avoid a second keyboard stop.
+                row.add_suffix(Gtk.Image(icon_name="go-next-symbolic", css_classes=["sm-dim"],
+                                         tooltip_text=_("Open {0}").format(_(PAGE_MAP[page_key][1]))))
                 row.connect("activated", lambda *_a, pk=page_key: self._open_step(pk))
                 qs_group.add(row)
 

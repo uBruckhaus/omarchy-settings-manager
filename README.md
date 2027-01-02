@@ -316,6 +316,10 @@ automatically when at least one other user plugin is installed besides Settings 
   Select a row to review the setting. Profile import previews the changes to Settings Manager
   preferences and sidebar layout. Display, input and effect overrides remain on the original machine.
 
+Hover over a symbol to see its action. On expanded Maprisma app cards, the keyboard adds or
+edits a shortcut, the information button opens details and the outward arrow opens GitHub.
+On the Theme page, the star filters favourites and the eye reveals hidden themes.
+
 Keys: `Ctrl+K` quick search across all pages and settings · `Ctrl+1…9` first nine visible pages in current sidebar order · `Ctrl+B` Bar · `Ctrl+,` Settings · `Ctrl+F` filter
 (local filter, Wallpaper web search or global search) · `F5` / `Ctrl+R` reload current page · `Backspace` back from plugin details · `Esc` unfocus input, close
 overlay sidebar, go back to Apps, or close window · `F12` save a screenshot of the window into

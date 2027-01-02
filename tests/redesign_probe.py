@@ -161,6 +161,16 @@ def update_hints():
             patch.object(app, "open_uri") as browser, patch.object(pages, "confirm") as confirm, \
             patch("app_updates.install", return_value=Path.home() / "previous") as install:
         row = pages.maprisma_row(mail, data)
+        icons = {w.get_icon_name(): w for w in sm.walk_widgets(row) if w.has_css_class("sm-symbol")}
+        with patch.object(pages, "maprisma_details") as details:
+            icons["help-about-symbolic"].emit("clicked")
+            details.assert_called_once_with(mail)
+        with patch.object(pages, "_add_shortcut") as add:
+            icons["input-keyboard-symbolic"].emit("clicked")
+            add.assert_called_once_with(mail)
+        icons["adw-external-link-symbolic"].emit("clicked")
+        browser.assert_called_once_with("https://github.com/maprisma/mail")
+        browser.reset_mock()
         assert sm._("Update available") in row.get_subtitle() and "0.11.9 → 0.11.15" in row.get_subtitle()
         assert button(row).get_label() == sm._("Update")
         button(row).emit("clicked")
@@ -277,8 +287,54 @@ def browse_themes():
         yield 300
 
 
+def check_symbols():
+    from ui_helpers import symbol_button
+
+    controls = [w for w in sm.walk_widgets(app.window) if w.has_css_class("sm-symbol")]
+    assert len(controls) >= 12
+    for control in controls:
+        assert control.get_tooltip_text() and control.get_focusable()
+        assert control.get_icon_name() or control.get_label()
+        assert Gtk.test_accessible_has_property(control, Gtk.AccessibleProperty.LABEL)
+    fallback = symbol_button("missing-settings-manager-icon", "Fallback")
+    assert fallback.get_label() == fallback.get_tooltip_text() == "Fallback"
+
+    shortcuts = app.shortcuts_pages
+    assert shortcuts._copy_btn.get_icon_name() == "edit-copy-symbolic"
+    with patch.object(shortcuts, "_copy_cheatsheet") as copy:
+        shortcuts._copy_btn.emit("clicked")
+        copy.assert_called_once()
+    network = app.desktop_pages
+    copy_table = next(w for w in controls if w.get_tooltip_text() == sm._("Copy Markdown summary table to clipboard"))
+    with patch.object(network, "_act_copy_monitor_table") as copy:
+        copy_table.emit("clicked")
+        copy.assert_called_once()
+    about = next(w for w in controls if w.get_tooltip_text() == sm._("Copy details…"))
+    with patch.object(app.system_pages, "_copy_all_about") as copy:
+        about.emit("clicked")
+        copy.assert_called_once()
+    with patch.object(app, "plugin_groups", Gtk.Box()), patch.object(app, "discover_new_plugins") as discover:
+        app._append_new_plugins_group([], [], "")
+        group = app.plugin_groups.get_first_child()
+        row = next(w for w in sm.walk_widgets(group) if isinstance(w, sm.Adw.ActionRow))
+        assert row.get_activatable_widget() is group.get_header_suffix()
+        group.get_header_suffix().emit("clicked")
+        discover.assert_called_once_with(force=False)
+    themes = app.theme_pages
+    with patch.object(themes, "_refilter"):
+        for control, inactive, active in ((themes.fav_btn, "non-starred-symbolic", "starred-symbolic"),
+                                          (themes.hidden_btn, "view-reveal-symbolic", "view-conceal-symbolic"),
+                                          (app.wallpaper_pages.hidden, "view-reveal-symbolic", "view-conceal-symbolic")):
+            before = control.get_tooltip_text()
+            control.set_active(True)
+            assert control.get_icon_name() == active and control.get_tooltip_text() != before
+            control.set_active(False)
+            assert control.get_icon_name() == inactive
+
+
 def check():
     app.wallpaper_pages.save = Mock()
+    check_symbols()
     yield from update_hints()
     yield from browse_themes()
     if WIDTH > 1024:

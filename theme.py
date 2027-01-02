@@ -167,6 +167,7 @@ def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
             # Hyprland rounds (or not) the window itself.
             "window#settingsmanager-window { border-radius: 0; }\n"
             f".sm-header {{ box-shadow: inset 0 -1px {line}; min-height: 54px; }}\n"
+            "button.sm-symbol.image-button { min-width: 34px; min-height: 34px; padding: 0; }\n"
             ".sm-page-title { font-size: 1.38em; font-weight: 720; letter-spacing: -0.5px; margin: 0 6px; }\n"
             f"button.sm-tile {{ background: {card}; border: 1px solid {line}; padding: 14px; }}\n"
             f"button.sm-tile:hover {{ background: {selected}; border-color: {ink}; }}\n"

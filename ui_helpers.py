@@ -142,6 +142,28 @@ def format_bytes(count: int) -> str:
     return f"{value:.1f} TiB"
 
 
+def set_symbol(button: Gtk.Button, icon: str, action: str) -> None:
+    """Keep the visible action, hover text and screen-reader name in sync."""
+    theme = Gtk.IconTheme.get_for_display(button.get_display())
+    if theme.has_icon(icon):
+        button.set_icon_name(icon)
+    else:
+        button.set_label(action)
+    button.set_tooltip_text(action)
+    button.update_property([Gtk.AccessibleProperty.LABEL], [action])
+
+
+def symbol_button(icon: str, action: str, *, toggle=False, flat=False, **props) -> Gtk.Button:
+    """Small, familiar actions only. The button stays focusable and has a text fallback."""
+    cls = Gtk.ToggleButton if toggle else Gtk.Button
+    button = cls(valign=Gtk.Align.CENTER, **props)
+    button.add_css_class("sm-symbol")
+    if flat:
+        button.add_css_class("flat")
+    set_symbol(button, icon, action)
+    return button
+
+
 def make_header_row(description: str, on_refresh: Callable[[], None],
                     extra_widgets: tuple = ()) -> Gtk.Box:
     """Standard top row for system pages: muted description on the left, actions + Refresh right."""
@@ -154,7 +176,7 @@ def make_header_row(description: str, on_refresh: Callable[[], None],
     actions = action_wrap()
     for w in extra_widgets:
         actions.append(w)
-    btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Refresh"), valign=Gtk.Align.CENTER)
+    btn = symbol_button("view-refresh-symbolic", _("Refresh"))
     btn.connect("clicked", lambda *_: on_refresh())
     actions.append(btn)
     row.append(actions)

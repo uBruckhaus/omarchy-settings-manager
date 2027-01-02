@@ -6,7 +6,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 import sidebar_core as sc
 from i18n import _
-from ui_helpers import clear, disclosure, guard_text_fields, label
+from ui_helpers import clear, disclosure, guard_text_fields, label, set_symbol, symbol_button
 
 PAGE_DRAG = "sbpage:"
 GROUP_DRAG = "sbgroup:"
@@ -38,8 +38,8 @@ class SidebarView:
         header.append(Gtk.Image(icon_name="preferences-system-symbolic", pixel_size=19,
                                 css_classes=["sm-brand-icon"], valign=Gtk.Align.CENTER))
         header.append(caption(_("Settings Manager"), "heading"))
-        self.edit_button = Gtk.Button(icon_name="document-edit-symbolic", tooltip_text=_("Edit sidebar"),
-                                      css_classes=["flat", "sm-nav-tool"], valign=Gtk.Align.CENTER)
+        self.edit_button = symbol_button("document-edit-symbolic", _("Edit sidebar"), flat=True)
+        self.edit_button.add_css_class("sm-nav-tool")
         self.edit_button.connect("clicked", lambda *_: self.toggle_edit())
         header.append(self.edit_button)
 
@@ -90,14 +90,14 @@ class SidebarView:
 
     def toggle_edit(self):
         self.editing = not self.editing
-        self.edit_button.set_icon_name("object-select-symbolic" if self.editing else "document-edit-symbolic")
+        set_symbol(self.edit_button, "object-select-symbolic" if self.editing else "document-edit-symbolic",
+                   _("Done") if self.editing else _("Edit sidebar"))
         if self.editing:
             self.edit_button.add_css_class("suggested-action")
             self.edit_button.remove_css_class("flat")
         else:
             self.edit_button.remove_css_class("suggested-action")
             self.edit_button.add_css_class("flat")
-        self.edit_button.set_tooltip_text(_("Done") if self.editing else _("Edit sidebar"))
         self.rebuild()
 
     def wanted_width(self) -> int:

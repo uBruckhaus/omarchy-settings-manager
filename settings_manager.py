@@ -67,6 +67,8 @@ from sidebar_view import SidebarView  # noqa: E402
 
 atexit.register(shortcuts_core.leave_capture)
 from ui_helpers import (  # noqa: E402, F401
+    set_symbol,
+    symbol_button,
     clear,
     action_wrap,
     copy_to_clipboard,
@@ -1399,7 +1401,7 @@ class SettingsManager(Adw.Application):
         key = self.current_page()
         self.pin_button.set_visible(key in PAGE_MAP and not self.page_hidden(key))
         pinned = key in self.settings.get("sidebar_pinned", [])
-        self.pin_button.set_tooltip_text(_("Unpin") if pinned else _("Pin to top"))
+        set_symbol(self.pin_button, "view-pin-symbolic", _("Unpin") if pinned else _("Pin to top"))
         if pinned:
             self.pin_button.add_css_class("sm-pinned")
         else:
@@ -2003,7 +2005,7 @@ class SettingsManager(Adw.Application):
         self.check_button = Gtk.Button(label=_("Check for updates"))
         self.check_button.connect("clicked", lambda *_: self.check_updates(fetch=True))
         top.append(self.check_button)
-        self.plugins_refresh_button = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Refresh"))
+        self.plugins_refresh_button = symbol_button("view-refresh-symbolic", _("Refresh"))
         self.plugins_refresh_button.connect("clicked", lambda *_: self.refresh_plugins_page())
         top.append(self.plugins_refresh_button)
         self.update_all = Gtk.Button(label=_("Update all"), css_classes=["suggested-action"], visible=False)
@@ -2216,13 +2218,8 @@ class SettingsManager(Adw.Application):
             desc = _("All published Omarchy plugins by uBruckhaus are already installed.")
 
         group = Adw.PreferencesGroup(title=escape(_("New Omarchy Plugins")), description=escape(desc))
-        refresh_btn = Gtk.Button(
-            icon_name="view-refresh-symbolic",
-            tooltip_text=_("Refresh"),
-            css_classes=["flat"],
-            valign=Gtk.Align.CENTER,
-            sensitive=not self.discovering_plugins,
-        )
+        refresh_btn = symbol_button("view-refresh-symbolic", _("Refresh") + " · " + _("New Omarchy Plugins"),
+                                    flat=True, sensitive=not self.discovering_plugins)
         refresh_btn.connect("clicked", lambda *_: self.discover_new_plugins(force=self.plugins_discovered_once))
         group.set_header_suffix(refresh_btn)
 
@@ -2235,18 +2232,14 @@ class SettingsManager(Adw.Application):
                 title=escape(_("Not checked yet")),
                 subtitle=escape(_("Click Refresh to check for uninstalled Omarchy plugins by uBruckhaus.")),
             )
-            btn = Gtk.Button(label=_("Refresh"), valign=Gtk.Align.CENTER)
-            btn.connect("clicked", lambda *_: self.discover_new_plugins(force=False))
-            row.add_suffix(btn)
+            row.set_activatable_widget(refresh_btn)
             group.add(row)
         elif self.plugins_discovery_failed and not discovered_all:
             row = Adw.ActionRow(
                 title=escape(_("Could not check for new plugins")),
                 subtitle=escape(_("Check your internet connection and click Refresh to try again.")),
             )
-            btn = Gtk.Button(label=_("Refresh"), valign=Gtk.Align.CENTER)
-            btn.connect("clicked", lambda *_: self.discover_new_plugins(force=True))
-            row.add_suffix(btn)
+            row.set_activatable_widget(refresh_btn)
             group.add(row)
         elif discovered_shown:
             for plugin in discovered_shown:
@@ -2354,8 +2347,8 @@ class SettingsManager(Adw.Application):
 
         actions = Adw.WrapBox(child_spacing=6, line_spacing=6)
 
-        def button(text, callback, css=()):
-            b = Gtk.Button(label=text, css_classes=list(css))
+        def button(text, callback, css=(), *, icon=None):
+            b = symbol_button(icon, text, flat=True) if icon else Gtk.Button(label=text, css_classes=list(css))
             b.connect("clicked", lambda *_: callback())
             actions.append(b)
 
@@ -2376,9 +2369,9 @@ class SettingsManager(Adw.Application):
         if "panel" in plugin["kinds"] and plugin["enabled"]:
             button(_("Open its panel"), lambda: self.job(_("Opening…"), lambda: core.open_plugin(plugin["id"])))
         if plugin["installed"]:
-            button(_("Open its folder"), lambda: self.open_folder(plugin["folder"]))
+            button(_("Open its folder"), lambda: self.open_folder(plugin["folder"]), icon="folder-open-symbolic")
         if plugin.get("repoUrl"):
-            button(_("GitHub page"), lambda: self.open_uri(plugin["repoUrl"]))
+            button(_("Open on GitHub"), lambda: self.open_uri(plugin["repoUrl"]), icon="adw-external-link-symbolic")
         if plugin["installed"] and plugin["id"] != core.OWN_ID:
             button(_("Remove…"), lambda: self.act_remove(plugin), ("destructive-action",))
         self.detail_box.append(actions)

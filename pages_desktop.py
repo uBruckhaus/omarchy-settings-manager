@@ -25,6 +25,7 @@ import theme  # noqa: E402
 import theme_core  # noqa: E402
 from i18n import N_, _  # noqa: E402
 from ui_helpers import (  # noqa: E402
+    symbol_button,
     action_wrap,
     clear,
     copy_to_clipboard,
@@ -815,12 +816,7 @@ class DesktopPages:
             )
             addr_row = Adw.ActionRow(title=_("IP address"), subtitle=escape(addr_sub))
             if ip_addr:
-                copy_ip = Gtk.Button(
-                    icon_name="edit-copy-symbolic",
-                    css_classes=["flat"],
-                    valign=Gtk.Align.CENTER,
-                    tooltip_text=_("Copy IP address"),
-                )
+                copy_ip = symbol_button("edit-copy-symbolic", _("Copy IP address"), flat=True)
                 copy_ip.connect("clicked", lambda _b, val=ip_addr: self._copy_text(val))
                 addr_row.add_suffix(copy_ip)
             link_group.add(addr_row)
@@ -904,24 +900,14 @@ class DesktopPages:
 
                 # Expanded detail rows with click-to-copy IP and MAC
                 ip_row = Adw.ActionRow(title=_("IP address"), subtitle=escape(ip_val))
-                copy_ip_btn = Gtk.Button(
-                    icon_name="edit-copy-symbolic",
-                    css_classes=["flat"],
-                    valign=Gtk.Align.CENTER,
-                    tooltip_text=_("Copy IP address"),
-                )
+                copy_ip_btn = symbol_button("edit-copy-symbolic", _("Copy IP address"), flat=True)
                 copy_ip_btn.connect("clicked", lambda _b, val=ip_val: self._copy_text(val))
                 ip_row.add_suffix(copy_ip_btn)
                 exp.add_row(ip_row)
 
                 if mac_val:
                     mac_row = Adw.ActionRow(title=_("MAC address"), subtitle=escape(mac_val))
-                    copy_mac_btn = Gtk.Button(
-                        icon_name="edit-copy-symbolic",
-                        css_classes=["flat"],
-                        valign=Gtk.Align.CENTER,
-                        tooltip_text=_("Copy MAC address"),
-                    )
+                    copy_mac_btn = symbol_button("edit-copy-symbolic", _("Copy MAC address"), flat=True)
                     copy_mac_btn.connect("clicked", lambda _b, val=mac_val: self._copy_text(val))
                     mac_row.add_suffix(copy_mac_btn)
                     exp.add_row(mac_row)
@@ -952,19 +938,11 @@ class DesktopPages:
         self._mon_search = search
         top.append(search)
 
-        copy_btn = Gtk.Button(
-            label=_("Copy table"),
-            valign=Gtk.Align.CENTER,
-            tooltip_text=_("Copy Markdown summary table to clipboard"),
-        )
+        copy_btn = symbol_button("edit-copy-symbolic", _("Copy Markdown summary table to clipboard"))
         copy_btn.connect("clicked", lambda *_: self._act_copy_monitor_table())
         top.append(copy_btn)
 
-        ref_btn = Gtk.Button(
-            icon_name="view-refresh-symbolic",
-            tooltip_text=_("Refresh"),
-            valign=Gtk.Align.CENTER,
-        )
+        ref_btn = symbol_button("view-refresh-symbolic", _("Refresh"))
         ref_btn.connect("clicked", lambda *_: self._load_monitor())
         top.append(ref_btn)
         box.append(top)
@@ -2699,7 +2677,7 @@ class DesktopPages:
 
         # Startup applications group
         autostart = data.get("autostart") if isinstance(data.get("autostart"), list) else []
-        add_btn = Gtk.Button(label=_("Add…"), valign=Gtk.Align.CENTER)
+        add_btn = symbol_button("list-add-symbolic", _("Add startup application"))
         add_btn.set_name("sm-startup")
         add_btn.connect("clicked", lambda *_: self._open_add_autostart_dialog())
         start_group = Adw.PreferencesGroup(
@@ -2710,7 +2688,7 @@ class DesktopPages:
         if not autostart:
             start_group.add(Adw.ActionRow(
                 title=_("No startup applications"),
-                subtitle=_("Click Add… to launch an application automatically at login."),
+                subtitle=_("Use + to launch an application automatically at login."),
             ))
         else:
             for entry in autostart:

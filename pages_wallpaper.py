@@ -13,18 +13,14 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 from i18n import _
 from pages_base import PageGroup
 from pages_theme import RatioBin, Thumbnails, CARD_SIZE, _picture
-from ui_helpers import action_wrap, clear, escape, guard_text_fields, label, page_box, run_async, scrolled
+from ui_helpers import action_wrap, clear, escape, guard_text_fields, label, page_box, run_async, scrolled, set_symbol, symbol_button
 from wallpaper import library as lib, theme_core as core, theme_auto as auto, theme_ai as ai
 from wallpaper import theme_custom as custom, web_images
 from wallpaper.imports import drop_source_kind, read_drop
 
 
 def button(text, callback, icon=None):
-    btn = Gtk.Button(tooltip_text=text, valign=Gtk.Align.CENTER)
-    if icon:
-        btn.set_icon_name(icon)
-    else:
-        btn.set_label(text)
+    btn = symbol_button(icon, text) if icon else Gtk.Button(label=text, valign=Gtk.Align.CENTER)
     btn.connect("clicked", lambda *_: callback())
     return btn
 
@@ -88,11 +84,11 @@ class WallpaperPages(PageGroup):
         self.add = button(_("Add wallpapers…"), self.choose_files)
         self.add.add_css_class("suggested-action")
         self.paste = button(_("Paste"), self.paste_image, "edit-paste-symbolic")
-        self.hidden = Gtk.ToggleButton(icon_name="view-reveal-symbolic", tooltip_text=_("Show hidden"))
-        self.hidden.connect("toggled", lambda *_: self.render_local())
+        self.hidden = symbol_button("view-reveal-symbolic", _("Show hidden"), toggle=True)
+        self.hidden.connect("toggled", self.toggle_hidden)
         self.online = Gtk.ToggleButton(label=_("Search the web"))
         self.online.set_name("sm-web")
-        self.online.set_tooltip_text(_("Search the web") + " · Ctrl+F")
+        self.online.set_tooltip_text(_("Search the web for wallpapers") + " · Ctrl+F")
         self.online.connect("toggled", self.toggle_web)
         for widget in (self.add, self.paste, self.hidden, self.online):
             row.append(widget)
@@ -255,6 +251,12 @@ class WallpaperPages(PageGroup):
                 if not auto.step_background(direction):
                     raise ValueError(_("Could not set background"))
         self.action(work)
+
+    def toggle_hidden(self, button):
+        shown = button.get_active()
+        set_symbol(button, "view-conceal-symbolic" if shown else "view-reveal-symbolic",
+                   _("Hide hidden") if shown else _("Show hidden"))
+        self.render_local()
 
     def render_local(self):
         if self.web or not self.theme:
@@ -631,6 +633,8 @@ class WallpaperPages(PageGroup):
         self.stop_preview()
         self.cancel_search()
         self.web = field.get_active()
+        field.set_tooltip_text(_("Back to local wallpapers") + " · Esc" if self.web
+                               else _("Search the web for wallpapers") + " · Ctrl+F")
         self.search_box.set_visible(self.web)
         for widget in (self.filter, self.add, self.paste, self.hidden):
             widget.set_visible(not self.web)

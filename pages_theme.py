@@ -32,7 +32,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango, PangoC
 import theme_core  # noqa: E402
 from i18n import _, ngettext  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
-from ui_helpers import clear, escape, guard_text_fields, label, make_header_row, page_box, run_async, scrolled  # noqa: E402
+from ui_helpers import clear, escape, guard_text_fields, label, make_header_row, page_box, run_async, scrolled, set_symbol, symbol_button  # noqa: E402
 
 CARD_SIZE = (320, 180)          # decode size of a card's picture
 BIG_SIZE = (960, 540)           # decode size of the big preview
@@ -450,17 +450,11 @@ class ThemePages(PageGroup):
         for button, mode in ((self.all_btn, ""), (self.dark_btn, "dark"), (self.light_btn, "light")):
             button.connect("toggled", lambda b, m=mode: b.get_active() and self._set_mode(m))
             self.mode_box.append(button)
-        self.fav_btn = Gtk.ToggleButton(valign=Gtk.Align.CENTER, visible=False,
-                                        tooltip_text=_("Show only favourite themes"))
-        fav_box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
-        fav_icon = Gtk.Image(icon_name="starred-symbolic", pixel_size=14)
-        fav_icon.add_css_class("sm-theme-star")
-        fav_box.append(fav_icon)
-        fav_box.append(Gtk.Label(label=_("Favorites")))
-        self.fav_btn.set_child(fav_box)
+        self.fav_btn = symbol_button("non-starred-symbolic", _("Show only favourite themes"),
+                                     toggle=True, visible=False)
         self.fav_btn.set_name("sm-favorites")
         self.fav_btn.connect("toggled", lambda b: self._set_only_favorites(b.get_active()))
-        self.hidden_btn = Gtk.ToggleButton(icon_name="view-reveal-symbolic", valign=Gtk.Align.CENTER, visible=False)
+        self.hidden_btn = symbol_button("view-reveal-symbolic", _("Show hidden"), toggle=True, visible=False)
         self.hidden_btn.connect("toggled", lambda b: self._set_show_hidden(b.get_active()))
         self.more_btn = Gtk.Button(label=_("More in Theme Manager…"), valign=Gtk.Align.CENTER, visible=False,
                                    tooltip_text=_("Wallpapers, favourites, new themes and more"))
@@ -732,8 +726,7 @@ class ThemePages(PageGroup):
             self.fav_btn.set_active(False)
         hidden = sum(1 for t in themes if t.get("hidden"))
         self.hidden_btn.set_visible(hidden > 0)
-        self.hidden_btn.set_tooltip_text(ngettext("Show the {0} theme hidden in Theme Manager",
-                                                  "Show the {0} themes hidden in Theme Manager", hidden).format(hidden))
+        self._sync_hidden_button(hidden)
         self.more_btn.set_visible(bool(data.get("theme_manager")))
 
         if not data.get("can_apply"):
@@ -797,10 +790,19 @@ class ThemePages(PageGroup):
     def _set_only_favorites(self, on: bool):
         if on != self.only_favorites:
             self.only_favorites = on
+            set_symbol(self.fav_btn, "starred-symbolic" if on else "non-starred-symbolic",
+                       _("Clear favourites filter") if on else _("Show only favourite themes"))
             self._refilter()
+
+    def _sync_hidden_button(self, hidden):
+        tip = ngettext("Show the {0} theme hidden in Theme Manager",
+                       "Show the {0} themes hidden in Theme Manager", hidden).format(hidden)
+        set_symbol(self.hidden_btn, "view-conceal-symbolic" if self.show_hidden else "view-reveal-symbolic",
+                   _("Hide hidden") if self.show_hidden else tip)
 
     def _set_show_hidden(self, on: bool):
         self.show_hidden = on
+        self._sync_hidden_button(sum(1 for t in self.themes.values() if t.get("hidden")))
         self._refilter()
 
     def _refilter(self):

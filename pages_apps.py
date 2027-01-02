@@ -39,6 +39,8 @@ from i18n import N_, _, ngettext  # noqa: E402
 from update_view import mark_update, update_button  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
 from ui_helpers import (  # noqa: E402
+    set_symbol,
+    symbol_button,
     clear,
     copy_to_clipboard,
     escape,
@@ -889,6 +891,14 @@ class AppsPages(PageGroup):
         info.append(chips)
 
         actions = Adw.WrapBox(child_spacing=6, line_spacing=6)
+        tools = Gtk.Box(spacing=4)
+        url = _github(app.get("repo", ""))
+
+        def tool(icon, text, callback):
+            btn = symbol_button(icon, text + " · " + app["name"], flat=True)
+            btn.connect("clicked", lambda *_: callback())
+            tools.append(btn)
+
         if installed:
             if apps_core.open_argv(app):
                 open_btn = Gtk.Button(label=_("Open"), css_classes=["suggested-action"])
@@ -896,17 +906,17 @@ class AppsPages(PageGroup):
                     apps_core.open_argv(app), _("Starting {0}…").format(app["name"])))
                 actions.append(open_btn)
             if app_shortcuts:
-                edit_sc_btn = Gtk.Button(label=_("Edit shortcut…"), css_classes=["flat"])
-                edit_sc_btn.connect("clicked", lambda *_a, it=app_shortcuts[0]: self._edit_shortcut(it))
-                actions.append(edit_sc_btn)
-                if self._can_bind_shortcut(app):
-                    add_sc_btn = Gtk.Button(label=_("Add another shortcut…"), css_classes=["flat"])
-                    add_sc_btn.connect("clicked", lambda *_a: self._add_shortcut(app))
-                    actions.append(add_sc_btn)
+                tool("input-keyboard-symbolic", _("Edit shortcut…"), lambda: self._edit_shortcut(app_shortcuts[0]))
             elif self._can_bind_shortcut(app):
-                sc_btn = Gtk.Button(label=_("Add shortcut…"), css_classes=["flat"])
-                sc_btn.connect("clicked", lambda *_a: self._add_shortcut(app))
-                actions.append(sc_btn)
+                tool("input-keyboard-symbolic", _("Add shortcut…"), lambda: self._add_shortcut(app))
+            tool("help-about-symbolic", _("Details…"), lambda: self.maprisma_details(app))
+            if url:
+                tool("adw-external-link-symbolic", _("Open on GitHub"), lambda: self.app.open_uri(url))
+            actions.append(tools)
+            if app_shortcuts and self._can_bind_shortcut(app):
+                add_sc_btn = Gtk.Button(label=_("Add another shortcut…"), css_classes=["flat"])
+                add_sc_btn.connect("clicked", lambda *_a: self._add_shortcut(app))
+                actions.append(add_sc_btn)
             tray_bin = apps_core.tray_binary_for(app)
             if tray_bin:
                 tray_btn = Gtk.Button(label=_("Show in tray bar"), css_classes=["flat"])
@@ -918,15 +928,6 @@ class AppsPages(PageGroup):
                 icon_btn = Gtk.Button(label=_("Bar icon…"), css_classes=["flat"])
                 icon_btn.connect("clicked", lambda *_a, it=bar_icon_item: self._open_bar_icon_picker(it))
                 actions.append(icon_btn)
-            det_btn = Gtk.Button(label=_("Details…"), css_classes=["flat"])
-            det_btn.connect("clicked", lambda *_a: self.maprisma_details(app))
-            actions.append(det_btn)
-            uninstall_cb = self._maprisma_uninstall_action(app, data or {})
-            if uninstall_cb is not None:
-                ulabel, ufn = uninstall_cb
-                un_btn = Gtk.Button(label=ulabel, css_classes=["destructive-action"])
-                un_btn.connect("clicked", lambda *_a, fn=ufn: fn())
-                actions.append(un_btn)
         else:
             if alt is not None and not alt["installed"]:
                 inst_plg_btn = Gtk.Button(label=_("Install plugin"), css_classes=["suggested-action"])
@@ -944,11 +945,16 @@ class AppsPages(PageGroup):
             mp_btn = Gtk.Button(label=_("Marketplace"), css_classes=["flat"])
             mp_btn.connect("clicked", lambda *_a, u=alt["marketplace_url"]: self.app.open_uri(u))
             actions.append(mp_btn)
-        url = _github(app.get("repo", ""))
-        if url:
-            gh_btn = Gtk.Button(label=_("Open on GitHub"), css_classes=["flat"])
-            gh_btn.connect("clicked", lambda *_a, u=url: self.app.open_uri(u))
-            actions.append(gh_btn)
+        if not installed and url:
+            tool("adw-external-link-symbolic", _("Open on GitHub"), lambda: self.app.open_uri(url))
+            actions.append(tools)
+        if installed:
+            uninstall_cb = self._maprisma_uninstall_action(app, data or {})
+            if uninstall_cb is not None:
+                ulabel, ufn = uninstall_cb
+                un_btn = Gtk.Button(label=ulabel, css_classes=["destructive-action"])
+                un_btn.connect("clicked", lambda *_a, fn=ufn: fn())
+                actions.append(un_btn)
         info.append(actions)
         detail.append(info)
 
@@ -1694,7 +1700,7 @@ class AppsPages(PageGroup):
             tooltip_text=_("Shortcut: {0} (click to edit)").format(all_labels),
         )
         if compact:
-            btn.set_icon_name("input-keyboard-symbolic")
+            set_symbol(btn, "input-keyboard-symbolic", btn.get_tooltip_text())
         btn.connect("clicked", lambda *_a, it=first: self._edit_shortcut(it))
         return btn
 

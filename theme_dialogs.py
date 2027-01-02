@@ -13,7 +13,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 import theme_market as market
 from i18n import _
 from pages_theme import CARD_SIZE, RatioBin, Thumbnails, _picture
-from ui_helpers import escape, guard_text_fields, label, page_box, run_async, scrolled
+from ui_helpers import escape, guard_text_fields, label, page_box, run_async, scrolled, symbol_button
 from wallpaper import theme_looks as looks
 
 
@@ -55,7 +55,7 @@ class Marketplace:
         self.search = Gtk.SearchEntry(placeholder_text=_("Search themes…"), hexpand=True)
         self.search.connect("activate", lambda *_: self.load())
         row.append(self.search)
-        self.go = Gtk.Button(icon_name="system-search-symbolic", tooltip_text=_("Search"))
+        self.go = symbol_button("system-search-symbolic", _("Search"))
         self.go.add_css_class("suggested-action")
         self.go.connect("clicked", lambda *_: self.load())
         row.append(self.go)
@@ -86,7 +86,7 @@ class Marketplace:
         self.next = Gtk.Button(label=_("Load more"), visible=False)
         self.next.connect("clicked", lambda *_: self.load(append=True))
         footer.append(self.next)
-        self.top = Gtk.Button(icon_name="go-top-symbolic", tooltip_text=_("Back to top"), sensitive=False)
+        self.top = symbol_button("go-top-symbolic", _("Back to top"), sensitive=False)
         self.top.connect("clicked", lambda *_: self.adjustment.set_value(0))
         footer.append(self.top)
         box.append(footer)

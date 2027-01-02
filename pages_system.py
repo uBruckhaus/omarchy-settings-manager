@@ -24,6 +24,7 @@ import system_core  # noqa: E402
 import theme  # noqa: E402
 from i18n import _  # noqa: E402
 from ui_helpers import (  # noqa: E402
+    symbol_button,
     clear,
     copy_to_clipboard,
     disclosure,
@@ -1680,7 +1681,7 @@ class SystemPages:
     # --- 5. About --------------------------------------------------------------------------------
 
     def _build_about_page(self, stack: Gtk.Stack) -> None:
-        copy_btn = Gtk.Button(label=_("Copy details…"), valign=Gtk.Align.CENTER)
+        copy_btn = symbol_button("edit-copy-symbolic", _("Copy details…"))
         copy_btn.connect("clicked", lambda *_: self._copy_all_about())
         header = make_header_row(
             _("Hardware and software details for this machine. Click any row to copy its value."),
