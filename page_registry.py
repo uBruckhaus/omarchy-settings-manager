@@ -74,7 +74,8 @@ PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "theme": (
         N_("Dark & light theme"),
-        ("theme", "themes", "dark", "light", "colors", "favorites", "favourites"),
+        ("theme", "themes", "dark", "light", "colors", "favorites", "favourites", "marketplace", "omarchy themes",
+         "download themes", "font & effects"),
     ),
     "wallpaper": (
         N_("A wallpaper for each workspace"),

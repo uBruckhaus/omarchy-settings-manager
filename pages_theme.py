@@ -466,7 +466,11 @@ class ThemePages(PageGroup):
                                    tooltip_text=_("Wallpapers, favourites, new themes and more"))
         self.more_btn.add_css_class("flat")
         self.more_btn.connect("clicked", lambda *_a: self._open_theme_manager())
-        header = make_header_row(_("Loading themes…"), lambda: self.refresh(key))
+        self.market_btn = Gtk.Button()
+        self.market_btn.set_name("sm-theme-market")
+        self.market_btn.set_child(Adw.ButtonContent(icon_name="folder-download-symbolic", label=_("Omarchy Themes")))
+        self.market_btn.connect("clicked", self._open_market)
+        header = make_header_row(_("Loading themes…"), lambda: self.refresh(key), (self.market_btn,))
         self.status = header.get_first_child()
 
         search_entry = Gtk.SearchEntry(placeholder_text=_("Search themes…"), hexpand=True)
@@ -556,11 +560,51 @@ class ThemePages(PageGroup):
         info.append(self.apply_btn)
         gallery = Gtk.Button(label=_("Wallpaper"), halign=Gtk.Align.START)
         gallery.connect("clicked", self._open_gallery)
-        info.append(gallery)
+        self.look_btn = Gtk.Button(label=_("Font & effects…"))
+        self.look_btn.set_name("sm-theme-look")
+        self.look_btn.connect("clicked", self._open_look)
+        tools = Adw.WrapBox(child_spacing=6, line_spacing=6)
+        tools.append(gallery)
+        tools.append(self.look_btn)
+        info.append(tools)
         big = SideBySide(self.big_frame, info)
         big.add_css_class("sm-theme-big")
         self.big_box = big
         return big
+
+    def _open_market(self, *_args):
+        from theme_dialogs import Marketplace
+        return Marketplace(self)
+
+    def _open_look(self, *_args):
+        from theme_dialogs import LookEditor
+        if self.big_slug in self.themes and not self.applying:
+            return LookEditor(self, self.big_slug)
+
+    def reveal_theme(self, slug, apply=False):
+        """Show the installed theme even if a local filter previously excluded it."""
+        self.search["theme"].set_text("")
+        self.query = ""
+        self.all_btn.set_active(True)
+        self.fav_btn.set_active(False)
+        self.selected = slug
+        self.gen["theme"] += 1
+        gen = self.gen["theme"]
+
+        def done(data):
+            if not self.current("theme", gen):
+                return
+            if not any(t["slug"] == slug for t in data.get("themes", [])):
+                self.app.toast(data.get("error") or _("Could not read the themes."))
+                return
+            if any(t["slug"] == slug and t.get("hidden") for t in data["themes"]):
+                self.hidden_btn.set_active(True)
+            self.selected = slug
+            self._render(self.content["theme"], data)
+            if apply:
+                self.apply(slug)
+
+        run_async(self.app, theme_core.list_themes, done, busy_text=_("Loading themes…"))
 
     def _open_gallery(self, *_args):
         page = self.app.wallpaper_pages
@@ -568,7 +612,7 @@ class ThemePages(PageGroup):
         page.filter.set_text("")
         was_loaded = "wallpaper" in self.app.loaded_pages
         self.app.show_page("wallpaper", return_to="theme")
-        if was_loaded and not page.theme:
+        if was_loaded and (not page.theme or page.theme.slug != self.big_slug):
             page.reload()
 
     def _install_css(self):
@@ -1021,11 +1065,13 @@ class ThemePages(PageGroup):
             else:
                 error = (result.get("error") if isinstance(result, dict) else "") or _("unknown error")
                 self.app.toast(_("Could not apply {0}: {1}").format(name, error))
+            if isinstance(result, dict) and result.get("look_pending"):
+                self.app.toast(_("Could not apply all font and effect settings."))
             self._busy_changed()
             self._refresh_current()
 
         # Always with a checked wallpaper: the one shown, else the theme's start wallpaper (theme_core).
-        run_async(self.app, lambda: theme_core.apply_theme(slug, wp), done, busy_text=_("Applying {0}…").format(name))
+        run_async(self.app, lambda: _switch(slug, wp), done, busy_text=_("Applying {0}…").format(name))
 
     def _undo_theme(self, prev_slug: str) -> None:
         if not prev_slug or self.applying:
@@ -1042,13 +1088,17 @@ class ThemePages(PageGroup):
             else:
                 error = (result.get("error") if isinstance(result, dict) else "") or _("unknown error")
                 self.app.toast(_("Could not apply {0}: {1}").format(prev_name, error))
+            if isinstance(result, dict) and result.get("look_pending"):
+                self.app.toast(_("Could not apply all font and effect settings."))
             self._busy_changed()
             self._refresh_current()
 
-        run_async(self.app, lambda: theme_core.apply_theme(prev_slug, None), done,
+        run_async(self.app, lambda: _switch(prev_slug, None), done,
                   busy_text=_("Applying {0}…").format(prev_name))
 
     def _busy_changed(self):
+        self.look_btn.set_sensitive(not self.applying)
+        self.market_btn.set_sensitive(not self.applying)
         for card in self.cards.values():
             card.update()
         self._update_big()
@@ -1097,6 +1147,20 @@ class ThemePages(PageGroup):
                 self.app.toast(_("Could not open Theme Manager: {0}").format(error))
 
         run_async(self.app, theme_core.open_theme_manager, done, busy_text=_("Opening Theme Manager…"))
+
+
+def _switch(slug, wallpaper):
+    """Fonts and effects follow both Apply and Undo. Keep Undo available on partial success."""
+    result = theme_core.apply_theme(slug, wallpaper)
+    if result.get("ok"):
+        from wallpaper import theme_looks
+        try:
+            if theme_looks.theme_core.current_theme() == slug:
+                theme_looks.apply_look(slug)
+                result["look_pending"] = bool(theme_looks.pending(slug))
+        except (OSError, ValueError, RuntimeError):
+            result["look_pending"] = True
+    return result
 
 
 def _swatch(key: str, color: str) -> Gtk.Widget:

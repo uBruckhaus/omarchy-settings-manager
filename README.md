@@ -179,6 +179,16 @@ automatically when at least one other user plugin is installed besides Settings 
   Manager is installed its favourites get a star, its hidden themes stay out until the eye button
   shows them (both read only), and **More in Theme Manager…** opens it. Only JPEG, PNG and still WebP
   pictures are shown (checked, size-capped, metadata removed before decoding).
+  - **Omarchy Themes** opens the [marketplace](https://themes.omarchy.org/). Search by name,
+    artist, or colour, then select a card to check its GitHub repository. **Install** downloads
+    and selects it. **Install and apply** also switches themes with the same wallpaper checks and
+    Undo as a local theme. Existing themes are never replaced. Online searches go to
+    `themes.omarchy.org`, previews to `cdn.themes.omarchy.org`, and confirmed downloads to GitHub.
+  - **Font & effects** saves a monospace font, window style and text colour for the selected theme.
+    Preview the text and check contrast before saving. Applying another theme restores your defaults
+    for settings it leaves unset. Both managers share `~/.config/omarchy/theme-manager/looks.json`.
+    Settings Manager applies these choices on its own theme switches. For changes made outside
+    Settings Manager, use Theme Manager’s integration or **Reapply**.
 - **Wallpaper** is next to Theme in Appearance & Style. Pick a theme, filter its gallery, add files,
   drop pictures from a browser or file manager, or paste with Ctrl+V. HEIC conversion uses heif-dec.
   Open a tile for its actions. Hold Space to preview on the desktop or choose a five-second preview.

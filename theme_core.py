@@ -1196,8 +1196,9 @@ def _thumbnail_main(args: list[str]) -> int:
     except (IndexError, ValueError):
         return 2
     if sys.argv[1:2] == ["--gallery-thumbnail"]:
+        import theme_market
         from wallpaper import theme_core as gallery, wallpaper_search, web_images
-        roots = trusted_roots() + [str(wallpaper_search.cache_dir()), str(web_images.cache_dir())]
+        roots = trusted_roots() + [str(wallpaper_search.cache_dir()), str(web_images.cache_dir()), str(theme_market.cache_dir())]
         if not inside_roots(Path(path), roots) or Path(path).is_symlink():
             return 3
         return _send_pixels(gallery.scaled_pixbuf(path, want_w, want_h))

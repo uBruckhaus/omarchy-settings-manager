@@ -333,6 +333,37 @@ def slug_for(name: str) -> str:
     return slug
 
 
+def marker_of(theme) -> dict | None:
+    """Theme Manager's note in a custom theme, or None for any other theme."""
+    if getattr(theme, "scope", "user") != "user":
+        return None
+    path = Path(theme.path) / MARKER
+    try:
+        if path.is_symlink() or path.stat().st_size > 4096:
+            return None
+        data = json.loads(theme_core.read_small(path))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def is_custom(theme) -> bool:
+    return marker_of(theme) is not None and not theme_core.theme_from_git(Path(theme.path))
+
+
+def font_of(theme) -> str | None:
+    font = (marker_of(theme) or {}).get("font")
+    return font if isinstance(font, str) and FONT_RE.match(font) else None
+
+
+def windows_of(theme) -> str | None:
+    """The window style a theme made with Theme Manager brings, if any."""
+    windows = (marker_of(theme) or {}).get("windows")
+    return windows if windows in WINDOW_MODES else None
+
+
+# --- fonts ----------------------------------------------------------------------------
+
 def list_fonts() -> list[str]:
     """The monospace fonts Omarchy offers (`omarchy font list`)."""
     out, ok = theme_core.read_bounded_output(["omarchy-font-list"], max_bytes=65536, timeout=5.0)
@@ -344,6 +375,21 @@ def list_fonts() -> list[str]:
         if FONT_RE.match(line) and line not in fonts:
             fonts.append(line)
     return fonts[:200]
+
+
+def current_font() -> str | None:
+    out, ok = theme_core.read_bounded_output(["omarchy-font-current"], max_bytes=4096, timeout=5.0)
+    font = out.decode("utf-8", "replace").strip() if ok else ""
+    return font if FONT_RE.match(font) else None
+
+
+def set_font(font: str) -> bool:
+    """Through Omarchy's own command. Only a font from `omarchy font list`
+    is ever passed on: that command edits config files with sed."""
+    if not FONT_RE.match(font) or font not in list_fonts():
+        return False
+    _, ok = theme_core.read_bounded_output(["omarchy-font-set", font], max_bytes=65536, timeout=30.0)
+    return ok
 
 
 def _write_marker(directory: Path, base: str, font: str | None, created: float,
