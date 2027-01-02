@@ -48,7 +48,7 @@ and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
 
 ## Pages
 
-All 24 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
+All 25 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
 are grouped by topic (as KDE's System Settings, macOS and Windows do): Apps & Windows, Network,
 Appearance & Style, Input & Output, AI & Voice, System, and Settings on its own at the end; the built-in
 names follow the interface language until you rename a group. A named group has a heading (its symbol,
@@ -181,6 +181,20 @@ automatically when at least one other user plugin is installed besides Settings 
   Manager is installed its favourites get a star, its hidden themes stay out until the eye button
   shows them (both read only), and **More in Theme Manager…** opens it. Only JPEG, PNG and still WebP
   pictures are shown (checked, size-capped, metadata removed before decoding).
+- **Wallpaper** is next to Theme in Appearance & Style. Pick a theme, filter its gallery, add files,
+  drop pictures from a browser or file manager, or paste with Ctrl+V. HEIC conversion uses heif-dec.
+  Open a tile for its actions. Hold Space to preview on the desktop or choose a five-second preview.
+  Assign pictures to workspaces 1–10, hide or restore pictures, or create a theme from a picture's
+  colors. Deleting a writable wallpaper requires confirmation and offers Undo (Ctrl+Z). Shipped
+  system and Git wallpapers are protected. Added pictures go in `~/.config/omarchy/backgrounds/<theme>/`.
+  - Theme Manager and Settings Manager share the gallery, hidden list, assignments and settings
+    under `~/.config/omarchy/theme-manager/`. Keep Theme Manager on the bar for automatic workspace
+    changes, slideshows (5–120 minutes) and its optional picker synchronization.
+  - **Search the web** (Ctrl+F) sends a submitted query to Wallhaven for SFW landscape images.
+    Preview, add, apply or open a result's source. The optional **Ask AI** switch is shared with
+    Theme Manager and off by default. Asking sends the words, theme name and colors to the chosen
+    helper. Online helpers can use plan credits. A web-enabled helper may also find pictures on
+    other public HTTPS sites. Images are size-checked and cached under the Theme Manager cache.
 - **Presets**: Workspace Presets (window limits 1–4, 9 tiling layouts with miniature previews, split ratios, bulk actions, undo) and App Presets (save/add/restore window sets, autostart toggle, conflict handling) — works standalone or alongside Workspace Presets (`ubruckhaus.simple-tile`).
   Saving writes the shared store `~/.config/omarchy/theme-manager/workspaces.json` (`0600`, atomic,
   links refused) and, when Workspace Presets is on the bar, the changed keys of its bar entry through
@@ -284,7 +298,7 @@ overlay sidebar, go back to Apps, or close window · `F12` save a screenshot of 
 beside it.
 
 The bar icon opens or closes the window; right-click opens the Plugins page. From a terminal:
-`settings-manager [--page system_apps|apps|plugins|network|bluetooth|appearance|theme|presets|bar|displays|sound|notifications|ai|voice|power|optimize|input|shortcuts|applications|time|about|settings] [--plugin <id>]` (`--page updates` is accepted as an alias for `plugins`; `--page keybindings|hotkeys|keys` for `shortcuts`).
+`settings-manager [--page system_apps|apps|plugins|network|bluetooth|appearance|theme|wallpaper|presets|bar|displays|sound|notifications|ai|voice|power|optimize|input|shortcuts|applications|time|about|settings] [--plugin <id>]` (`--page updates` is accepted as an alias for `plugins`; `--page keybindings|hotkeys|keys` for `shortcuts`).
 
 ## How it changes things
 
@@ -430,6 +444,7 @@ with its process group. Text from manifests and system tools is cleaned before i
 - `screenshot.py`: the F12 key
 - `pages_base.py`: the base class of a group of sidebar pages
 - `pages_apps.py`, `apps_core.py`, `release_pins.py`: Maprisma apps (pinned AppImage releases) and System apps pages and their backend
+- `pages_wallpaper.py` and `wallpaper/` implement the wallpaper gallery and Theme Manager integration.
 - `pages_theme.py`, `theme_core.py`: Theme page and its backend (thumbnails decoded in a limited child process)
 - `pages_presets.py`, `presets_core.py`: Presets page (Workspace Presets & App Presets) and its backend
 - `pages_shortcuts.py`, `shortcuts_core.py`: Shortcuts page, resizable Shortcut Overlay Dialog, key capture, target discovery, Lua rendering and rollback backend

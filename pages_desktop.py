@@ -1500,6 +1500,11 @@ class DesktopPages:
 
         row.add_suffix(suffix)
         group.add(row)
+        wallpaper = Adw.ActionRow(title=_("Wallpaper"), subtitle=_("Change the wallpaper"), activatable=True)
+        wallpaper.add_prefix(Gtk.Image(icon_name="preferences-desktop-wallpaper-symbolic"))
+        wallpaper.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        wallpaper.connect("activated", lambda *_: self.app.show_page("wallpaper", return_to="appearance"))
+        group.add(wallpaper)
         self._theme_container.append(group)
 
     def _theme_manager_installed(self) -> bool:

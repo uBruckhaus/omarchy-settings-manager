@@ -568,6 +568,9 @@ def list_wallpapers(slug: str, theme_dirs: list[Path], roots: list[str] | None =
     """The wallpapers Omarchy cycles for a theme (videos left out): ~/.config/omarchy/backgrounds/
     <slug>/ and each theme folder's backgrounds/ (user copy first); one per file name."""
     roots = trusted_roots() if roots is None else roots
+    hidden = _read_json(THEME_MANAGER_DIR / "hidden-wallpapers.json", {}).get(slug)
+    hidden = {n for n in hidden if isinstance(n, str)} if isinstance(hidden, list) else set()
+    added = USER_BACKGROUNDS / slug
     found: dict[str, str] = {}
     for directory in [USER_BACKGROUNDS / slug, *(d / "backgrounds" for d in theme_dirs)]:
         if len(found) >= MAX_WALLPAPERS:
@@ -575,6 +578,8 @@ def list_wallpapers(slug: str, theme_dirs: list[Path], roots: list[str] | None =
         for entry in sorted(_entries(directory), key=lambda e: e.name):
             name = entry.name
             if name.startswith(".") or not name.lower().endswith(IMAGE_EXTS) or _has_control(name):
+                continue
+            if directory != added and (name in hidden or (added / ".hidden" / name).is_file()):
                 continue
             if name.casefold() in found or not _usable_image(Path(entry.path), roots):
                 continue
@@ -1153,7 +1158,7 @@ def _scaled(width: int, height: int, want_w: int, want_h: int) -> tuple[int, int
     return max(1, round(width * scale)), max(1, round(height * scale))
 
 
-def decode_thumbnail(path: str | Path, want_w: int, want_h: int) -> dict | None:
+def decode_thumbnail(path: str | Path, want_w: int, want_h: int, *, gallery=False) -> dict | None:
     """The image at path decoded and scaled in a child process: {"width", "height", "alpha",
     "pixels"} (tightly packed RGB or RGBA rows), or None. The child has its own address-space and
     CPU limits and a timeout, so a decoder that aborts, loops or balloons costs only this picture."""
@@ -1162,7 +1167,8 @@ def decode_thumbnail(path: str | Path, want_w: int, want_h: int) -> dict | None:
             or not 1 <= want_w <= THUMB_MAX_SIDE or not 1 <= want_h <= THUMB_MAX_SIDE):
         return None
     limit = 2 * want_w * 2 * want_h * 4 * 4 // 3 + 4096
-    result = core.run([sys.executable, "-E", "-s", str(Path(__file__).resolve()), "--thumbnail", "--",
+    mode = "--gallery-thumbnail" if gallery else "--thumbnail"
+    result = core.run([sys.executable, "-E", "-s", str(Path(__file__).resolve()), mode, "--",
                        path, str(want_w), str(want_h)], timeout=THUMB_TIMEOUT, max_bytes=limit)
     if not result.ok:
         return None
@@ -1189,6 +1195,12 @@ def _thumbnail_main(args: list[str]) -> int:
         path, want_w, want_h = args[0], int(args[1]), int(args[2])
     except (IndexError, ValueError):
         return 2
+    if sys.argv[1:2] == ["--gallery-thumbnail"]:
+        from wallpaper import theme_core as gallery, wallpaper_search, web_images
+        roots = trusted_roots() + [str(wallpaper_search.cache_dir()), str(web_images.cache_dir())]
+        if not inside_roots(Path(path), roots) or Path(path).is_symlink():
+            return 3
+        return _send_pixels(gallery.scaled_pixbuf(path, want_w, want_h))
     checked = load_image(path)
     if checked is None:
         return 3
@@ -1215,6 +1227,12 @@ def _thumbnail_main(args: list[str]) -> int:
         return 4
     if pixbuf is None or agreed != [True]:
         return 4
+    return _send_pixels(pixbuf)
+
+
+def _send_pixels(pixbuf) -> int:
+    if pixbuf is None:
+        return 4
     w, h, n, stride = pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_n_channels(), pixbuf.get_rowstride()
     if n not in (3, 4) or pixbuf.get_bits_per_sample() != 8:
         return 4
@@ -1227,6 +1245,6 @@ def _thumbnail_main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:3] == ["--thumbnail", "--"]:
+    if sys.argv[1:3] in (["--thumbnail", "--"], ["--gallery-thumbnail", "--"]):
         sys.exit(_thumbnail_main(sys.argv[3:]))
     sys.exit(2)

@@ -248,7 +248,7 @@ class VersionWindowSearchAndThemeTests(unittest.TestCase):
         self.assertEqual(sm.search_pages("DNS", all_keys)[0]["key"], "optimize")
         self.assertEqual(sm.search_pages("BBR", all_keys)[0]["key"], "optimize")
         self.assertEqual(sm.search_pages("HDR", all_keys)[0]["key"], "displays")
-        self.assertEqual(sm.search_pages("wallpapers", all_keys)[0]["key"], "theme")
+        self.assertEqual(sm.search_pages("wallpapers", all_keys)[0]["key"], "wallpaper")
         self.assertEqual(sm.search_pages("shortcuts", all_keys)[0]["key"], "shortcuts")
         self.assertEqual(sm.search_pages("voice", all_keys)[0]["key"], "voice")
         # Hidden pages are excluded when not in visible_keys

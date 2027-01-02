@@ -55,6 +55,7 @@ from pages_presets import PresetsPages  # noqa: E402
 from pages_services import ServicesPages  # noqa: E402
 from pages_shortcuts import ShortcutsPages  # noqa: E402
 from pages_system import SystemPages  # noqa: E402
+from pages_wallpaper import WallpaperPages  # noqa: E402
 from pages_theme import ThemePages  # noqa: E402
 from pages_tune import TunePages  # noqa: E402
 from sidebar_view import SidebarView  # noqa: E402
@@ -99,6 +100,7 @@ PAGES = (
     ("bluetooth", N_("Bluetooth"), "bluetooth-active-symbolic"),
     ("appearance", N_("Appearance"), "preferences-desktop-appearance-symbolic"),
     ("theme", N_("Theme"), "applications-graphics-symbolic"),
+    ("wallpaper", N_("Wallpaper"), "preferences-desktop-wallpaper-symbolic"),
     ("presets", N_("Presets"), "view-paged-symbolic"),
     ("bar", N_("Bar"), "view-dual-symbolic"),
     ("displays", N_("Displays"), "preferences-desktop-display-symbolic"),
@@ -119,6 +121,7 @@ PAGES = (
 PAGE_MAP = {key: (key, title, icon) for key, title, icon in PAGES}
 PAGE_KEYS = tuple(key for key, _title, _icon in PAGES)
 PAGE_ALIASES = {
+    "wallpapers": "wallpaper",
     "updates": "plugins",
     "system-apps": "system_apps",
     "installed-apps": "system_apps",
@@ -183,8 +186,13 @@ PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
          "pointer", "colour", "color"),
     ),
     "theme": (
-        N_("Themes, wallpapers, dark & light mode, colors, favorites"),
-        ("theme", "themes", "wallpaper", "wallpapers", "dark", "light", "colors", "favorites", "favourites"),
+        N_("Dark & light theme"),
+        ("theme", "themes", "dark", "light", "colors", "favorites", "favourites"),
+    ),
+    "wallpaper": (
+        N_("A wallpaper for each workspace"),
+        ("wallpaper", "wallpapers", "background", "backgrounds", "pictures", "slideshow", "wallhaven",
+         "workspace", "rotation", "desktop", "images", "photo"),
     ),
     "presets": (
         N_("Workspace presets, window limits, tiling layouts, app presets"),
@@ -302,7 +310,9 @@ SETTING_SEARCH_ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("displays", N_("Display scaling & refresh rate"), N_("Displays"), ("hidpi", "fractional", "hz", "120hz", "144hz", "zoom")),
     ("displays", N_("HDR & VRR (Adaptive Sync)"), N_("Displays"), ("hdr", "vrr", "freesync", "gsync", "gaming")),
     ("theme", N_("Dark & light theme"), N_("Theme"), ("dark mode", "light mode", "colorscheme", "palette")),
-    ("theme", N_("Wallpapers & favorites"), N_("Theme"), ("background", "wallpaper", "picture", "star")),
+    ("theme", N_("Favorites"), N_("Theme"), ("star",)),
+    ("wallpaper", N_("Change the wallpaper"), N_("Wallpaper"), ("slideshow", "rotation")),
+    ("wallpaper", N_("Search the web"), N_("Wallpaper"), ("wallhaven", "pictures")),
     ("appearance", N_("System & terminal fonts"), N_("Fonts"), ("nerd font", "monospace", "font size", "text size", "dpi")),
     ("appearance", N_("Window & workspace animations"), N_("Animations"), ("speed", "popin", "slide", "motion", "reduced")),
     ("appearance", N_("Window spacing"), N_("Appearance"), ("gaps", "rounding", "radius", "borders")),
@@ -825,10 +835,11 @@ class SettingsManager(Adw.Application):
         self.system_pages = SystemPages(self)
         self.desktop_pages = DesktopPages(self)
         self.theme_pages = ThemePages(self)
+        self.wallpaper_pages = WallpaperPages(self)
         self.presets_pages = PresetsPages(self)
         self.shortcuts_pages = ShortcutsPages(self)
         self.apps_pages = AppsPages(self)
-        self.page_groups = [self.home_pages, self.system_pages, self.desktop_pages, self.theme_pages,
+        self.page_groups = [self.home_pages, self.system_pages, self.desktop_pages, self.theme_pages, self.wallpaper_pages,
                             self.presets_pages, self.shortcuts_pages, self.apps_pages, ServicesPages(self),
                             TunePages(self)]
         for group in self.page_groups:
@@ -1195,6 +1206,8 @@ class SettingsManager(Adw.Application):
         ctrl = state & Gdk.ModifierType.CONTROL_MASK
         focus = self.window.get_focus()
         typing = isinstance(focus, (Gtk.Text, Gtk.Entry, Gtk.TextView, Gtk.SearchEntry, Gtk.Editable))
+        if self.current_page() == "wallpaper" and self.wallpaper_pages.on_key(keyval, ctrl, typing):
+            return True
         if keyval == Gdk.KEY_Escape:
             if typing:
                 if isinstance(focus, Gtk.Text) and isinstance(focus.get_parent(), Gtk.SearchEntry) and focus.get_text():

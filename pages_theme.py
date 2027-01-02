@@ -45,10 +45,10 @@ DEFAULT_CORNER = 8
 
 # --- images ------------------------------------------------------------------------------------
 
-def _decode(path: str, size: tuple[int, int]) -> Gdk.Texture | None:
+def _decode(path: str, size: tuple[int, int], *, gallery=False) -> Gdk.Texture | None:
     """The image at path scaled down to cover size, or None. Runs off the GTK thread; the decoding
     itself happens in a limited child process (theme_core.decode_thumbnail)."""
-    image = theme_core.decode_thumbnail(path, size[0], size[1])
+    image = theme_core.decode_thumbnail(path, size[0], size[1], gallery=gallery)
     if image is None:
         return None
     fmt = Gdk.MemoryFormat.R8G8B8A8 if image["alpha"] else Gdk.MemoryFormat.R8G8B8
@@ -60,7 +60,8 @@ class Thumbnails:
     """Textures per (path, mtime, size, decode size); decoded by DECODERS worker threads (each runs
     one child process at a time), the big preview first."""
 
-    def __init__(self):
+    def __init__(self, *, gallery=False):
+        self.gallery = gallery
         self.cache: OrderedDict = OrderedDict()
         self.failed: set = set()
         self.waiting: dict = {}
@@ -114,7 +115,7 @@ class Thumbnails:
                         return
                 continue
             try:
-                texture = _decode(path, size)
+                texture = _decode(path, size, gallery=self.gallery)
             except Exception:  # noqa: BLE001
                 texture = None
             GLib.idle_add(self._deliver, key, texture)
@@ -996,7 +997,7 @@ class ThemePages(PageGroup):
             return
         if not self.data.get("can_apply"):
             return
-        prev_slug = self.current_slug
+        prev_slug = self.data.get("current", "")
         self.applying = slug
         self._cancel_auto()
         self._busy_changed()

@@ -20,7 +20,7 @@ from i18n import _
 
 SEPARATOR = "---"
 NAME_LIMIT = 40
-MAX_GROUPS = 24        # more groups than pages make no sense; keeps settings.json small
+MAX_GROUPS = 25        # more groups than pages make no sense; keeps settings.json small
 
 DEFAULT_WIDTH = 280      # the narrowest default (as Maprisma Settings); wider when a name needs it
 MIN_WIDTH = 180
@@ -31,7 +31,7 @@ PAGE_ROOM = 408          # what a page keeps next to the sidebar before the side
 TOPICS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("apps", ("home", "system_apps", "apps", "plugins", "applications", "notifications", "shortcuts")),
     ("network", ("network", "bluetooth")),
-    ("look", ("appearance", "theme", "presets", "bar")),
+    ("look", ("appearance", "theme", "wallpaper", "presets", "bar")),
     ("devices", ("displays", "sound", "input")),
     ("ai", ("ai", "voice")),
     ("system", ("power", "optimize", "time", "storage", "about")),
@@ -57,7 +57,7 @@ _ids = itertools.count(1)
 # Everyday preset keeps core daily and Day-1 Omarchy pages visible and hides power-user pages.
 EVERYDAY_PAGES: frozenset[str] = frozenset({
     "home", "system_apps", "apps", "applications", "shortcuts", "network", "bluetooth",
-    "appearance", "theme", "displays", "sound", "input", "power", "time", "storage", "about", "settings",
+    "appearance", "theme", "wallpaper", "displays", "sound", "input", "power", "time", "storage", "about", "settings",
 })
 
 

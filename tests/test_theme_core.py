@@ -1036,6 +1036,32 @@ class ApplyTests(ThemeTestCase):
         self.assertIsNotNone(tc.safe_image(head + scan * tc.MAX_JPEG_SCANS + tail))
         self.assertIsNone(tc.safe_image(head + scan * (tc.MAX_JPEG_SCANS + 1) + tail))
 
+    def test_apply_and_undo_use_the_current_theme_from_the_page(self):
+        import pages_theme
+
+        app = mock.Mock()
+        page = pages_theme.ThemePages(app)
+        page.data = {"current": "nord", "can_apply": True}
+        page.themes = {"nord": {"name": "Nord"}, "ocean": {"name": "Ocean"}}
+        page.big_slug = "ocean"
+        page.big_sources = page.themes["ocean"]["wallpapers"] = ["/ocean/blue.png"]
+        page._busy_changed = mock.Mock()
+        page._refresh_current = mock.Mock()
+
+        def run_now(_app, worker, done, **kwargs):
+            done(worker())
+
+        with mock.patch.object(pages_theme, "run_async", run_now), \
+                mock.patch.object(tc, "apply_theme", return_value={"ok": True}) as switch, \
+                mock.patch.object(pages_theme.Adw, "Toast") as toast:
+            page.apply("ocean")
+            switch.assert_called_once_with("ocean", "/ocean/blue.png")
+            self.assertEqual(page.applying, "")
+            app.toasts.add_toast.assert_called_once_with(toast.return_value)
+            toast.return_value.connect.call_args.args[1]()
+            switch.assert_called_with("nord", None)
+            self.assertEqual(page._refresh_current.call_count, 2)
+
     def test_pages_theme_set_current_updates_pinned_wallpaper(self):
         import pages_theme
 
