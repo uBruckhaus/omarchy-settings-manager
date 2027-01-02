@@ -1,0 +1,19 @@
+{
+  "Check plugins on startup": "Controlla i plugin all’avvio",
+  "Could not restore the previous version.": "Impossibile ripristinare la versione precedente.",
+  "Daily": "Ogni giorno",
+  "Install automatically": "Installa automaticamente",
+  "Installation changed. Check for updates again.": "Installazione modificata. Cerca di nuovo gli aggiornamenti.",
+  "Installed Omarchy plugins": "Plugin Omarchy installati",
+  "Last checked {0}": "Ultimo controllo il {0}",
+  "Local build or changes. Updates paused.": "Versione locale o modificata. Aggiornamenti sospesi.",
+  "On startup": "All’avvio",
+  "Only Settings Manager, while this window is open.": "Solo per Settings Manager, mentre questa finestra è aperta.",
+  "Reopen Settings Manager to use {0}.": "Riapri Settings Manager per usare {0}.",
+  "Review updates": "Esamina aggiornamenti",
+  "The old AppImage and existing shortcuts stay unchanged.": "La vecchia AppImage e i collegamenti esistenti non cambiano.",
+  "Up to date": "Aggiornato",
+  "Update check failed": "Ricerca aggiornamenti non riuscita",
+  "Update failed": "Aggiornamento non riuscito",
+  "Weekly": "Ogni settimana"
+}

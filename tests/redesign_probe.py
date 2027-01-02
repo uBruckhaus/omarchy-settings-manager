@@ -42,7 +42,7 @@ import hypr_core
 import system_core as sc
 import pages_wallpaper as wallpaper
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 app.settings["welcome_seen"] = True
 app._plugins_found = True
@@ -133,11 +133,60 @@ def check():
     side = app.sidebar_view
     side.rebuild()
     assert "time" not in side.rows
+    assert "sound" in side.pins and "sound" not in side.rows
+    assert side.footer.get_visible()
+    app.show_page("settings")
+    app.previous_btn.emit("clicked")
+    assert app.current_page() == "home"
+    app.next_btn.emit("clicked")
+    assert app.current_page() == "settings"
+    app.pin_button.emit("clicked")
+    assert "settings" in side.pins and "settings" not in side.rows
+    app.pin_button.emit("clicked")
+    assert "settings" not in side.pins and side.footer.get_visible()
+    app.update_button.emit("clicked")
+    yield 450
+    assert app._found_widget is app.updates.row
+    assert not app.updates.auto.get_active()
+    app.updates.auto.set_active(True)
+    assert app.settings["self_auto_update"]
+    app.updates.schedule.set_selected(0)
+    assert not app.settings["self_auto_update"] and not app.updates.auto.is_sensitive()
+    app.updates.schedule.set_selected(2)
+    assert app.updates.auto.is_sensitive() and not app.updates.auto.get_active()
+    app.updates.action.emit("clicked")
+    yield 150
+    assert not app.updates.checking and not app.updates.candidate
+    candidate = sm.self_update.Check("available", "old", "new", "2.0.0")
+    with patch.object(sm.self_update, "check", return_value=candidate), patch.object(app, "job") as job:
+        app.updates.check(scheduled=True)
+        yield 150
+        job.assert_not_called()
+        assert app.updates.candidate == candidate
+        app.updates.auto.set_active(True)
+        app.updates.check()
+        yield 150
+        job.assert_not_called()
+        app.busy = True
+        app.updates.check(scheduled=True)
+        yield 150
+        assert app.updates.pending
+        job.assert_not_called()
+        app.busy = False
+        with patch.object(sm.self_update, "install", return_value=sm.core.Result(0)) as install:
+            app.updates.resume()
+            job.assert_called_once()
+            result = job.call_args.args[1]()
+            install.assert_called_once_with(candidate)
+            job.call_args.kwargs["after"](result)
+        assert app.updates.installed
+    app.updates.auto.set_active(False)
     for _i in range(20):
         side.select("sound")
         assert sum(b.get_selected_row() is not None for b in side.lists) == 1
         side.select("home")
     side.toggle_edit()
+    assert "sound" in side.rows and not side.pins
     assert "time" in side.rows
     assert any(isinstance(c, Gtk.DragSource) for c in side.rows["home"].observe_controllers())
     side.toggle_edit()

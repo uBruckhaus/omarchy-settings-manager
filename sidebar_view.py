@@ -34,27 +34,26 @@ class SidebarView:
 
     def build(self) -> Gtk.Widget:
         app = self.app
-        header = Gtk.Box(spacing=6)
-        header.set_margin_top(8)
-        header.set_margin_bottom(2)
-        header.set_margin_start(14)
-        header.set_margin_end(8)
-        quick = Gtk.Button(tooltip_text=_("Quick search (Ctrl+K)"), hexpand=True)
-        content = Gtk.Box(spacing=6)
-        content.append(Gtk.Image(icon_name="system-search-symbolic"))
+        header = Gtk.Box(spacing=9, css_classes=["sm-brand"])
+        header.append(Gtk.Image(icon_name="preferences-system-symbolic", pixel_size=19,
+                                css_classes=["sm-brand-icon"], valign=Gtk.Align.CENTER))
+        header.append(caption(_("Settings Manager"), "heading"))
+        self.edit_button = Gtk.Button(icon_name="document-edit-symbolic", tooltip_text=_("Edit sidebar"),
+                                      css_classes=["flat", "sm-nav-tool"], valign=Gtk.Align.CENTER)
+        self.edit_button.connect("clicked", lambda *_: self.toggle_edit())
+        header.append(self.edit_button)
+
+        quick = Gtk.Button(tooltip_text=_("Quick search (Ctrl+K)"), css_classes=["sm-search"])
+        content = Gtk.Box(spacing=8)
+        content.append(Gtk.Image(icon_name="system-search-symbolic", pixel_size=15))
         content.append(caption(_("Search")))
-        self.shortcut = Gtk.Label(label="Ctrl+K", css_classes=["caption", "dim-label"])
+        self.shortcut = Gtk.Label(label="Ctrl K", css_classes=["sm-keycap"], valign=Gtk.Align.CENTER)
         content.append(self.shortcut)
         quick.set_child(content)
         quick.connect("clicked", lambda *_: app.open_quick_search())
-        header.append(quick)
-        self.edit_button = Gtk.Button(label=_("Edit"), tooltip_text=_("Edit sidebar"), css_classes=["flat"])
-        self.edit_button.connect("clicked", lambda *_: self.toggle_edit())
-        self.edit_button.get_child().set_ellipsize(3)
-        self.edit_button.get_child().set_max_width_chars(10)
-        header.append(self.edit_button)
 
-        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["sm-sidebar"])
+        self.footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sm-sidebar", "sm-footer"])
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["sm-sidebar"])
         self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
         self.scroll.set_child(self.box)
         background = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
@@ -63,7 +62,9 @@ class SidebarView:
 
         pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, css_classes=["sm-sidebar-scroll"])
         pane.append(header)
+        pane.append(quick)
         pane.append(self.scroll)
+        pane.append(self.footer)
 
         self.resizer = Gtk.Box(css_classes=["sm-resizer"], width_request=8,
                                tooltip_text=_("Drag to make the sidebar wider or narrower · double-click: default width"))
@@ -89,7 +90,13 @@ class SidebarView:
 
     def toggle_edit(self):
         self.editing = not self.editing
-        self.edit_button.set_label(_("Done") if self.editing else _("Edit"))
+        self.edit_button.set_icon_name("object-select-symbolic" if self.editing else "document-edit-symbolic")
+        if self.editing:
+            self.edit_button.add_css_class("suggested-action")
+            self.edit_button.remove_css_class("flat")
+        else:
+            self.edit_button.remove_css_class("suggested-action")
+            self.edit_button.add_css_class("flat")
         self.edit_button.set_tooltip_text(_("Done") if self.editing else _("Edit sidebar"))
         self.rebuild()
 
@@ -109,8 +116,7 @@ class SidebarView:
         if win_w <= 0 and window is not None:
             win_w = window.get_default_size()[0]
         width = self.wanted_width() if split.get_collapsed() else sc.effective_width(self.wanted_width(), win_w)
-        self.shortcut.set_visible(width >= 250 and self.edit_button.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
-                                  + 175 < width)
+        self.shortcut.set_visible(width >= 224)
         if split.get_min_sidebar_width() != width or split.get_max_sidebar_width() != width:
             split.set_min_sidebar_width(width)
             split.set_max_sidebar_width(width)
@@ -180,11 +186,13 @@ class SidebarView:
     def rebuild(self) -> None:
         self._close_popover()
         clear(self.box)
+        clear(self.footer)
+        self.footer.set_visible(False)
         self.rows = {}
         self.pins = {}
         self.folds = {}
         if self.editing:
-            presets = Gtk.Button(child=caption(_("Sidebar presets")), css_classes=["flat"])
+            presets = Gtk.Button(child=caption(_("Sidebar presets")), css_classes=["sm-presets"])
             presets.connect("clicked", lambda b: self._presets(b, 5, b.get_height()))
             self.box.append(presets)
             self.box.append(caption(_("Changes save automatically"), "caption", "dim-label"))
@@ -195,17 +203,22 @@ class SidebarView:
         groups = self.groups()
         pinned = [p for p in self.app.settings.get("sidebar_pinned", [])
                   if p in self.page_map and not self.app.page_hidden(p)]
-        if pinned:
+        # Browse has a single destination per page. Edit shows each original slot for dragging.
+        if pinned and not self.editing:
             self.box.append(self._pinned_card(pinned))
+            groups = [g.copy(pages=[p for p in g.pages if p not in pinned]) for g in groups]
         shown_cards = 0
         for gi in range(len(groups)):
             g = groups[gi]
-            # Hide a group automatically if all its pages were user-hidden (unless Show Hidden is on or it contains settings).
-            if not g.pages and "settings" not in g.pages:
-                full_g = next((fg for fg in self.app.settings["sidebar_groups"] if fg.id == g.id), None)
-                if not self.editing and full_g and any(not self.app.system_page_hidden(p) for p in full_g.pages) and not getattr(self.app, "_show_hidden_sidebar", False):
-                    continue
-            self.box.append(self._card(groups, gi))
+            if not self.editing and not g.pages:
+                continue
+            if (not self.editing and gi == len(groups) - 1 and not g.shown
+                    and g.pages == ["settings"]):
+                # Respect custom placements while keeping the default Settings row in reach.
+                self.footer.append(self._card(groups, gi))
+                self.footer.set_visible(True)
+            else:
+                self.box.append(self._card(groups, gi))
             shown_cards += 1
         if shown_cards == 0 and not pinned:
             self.box.append(self._all_hidden_card())
@@ -216,29 +229,18 @@ class SidebarView:
             self.box.append(self._hidden_footer(hidden_count))
         self.select(self.current)
         self.apply_width()
+        self.app.sync_pin_button()
 
     def _pinned_card(self, pinned: list[str]) -> Gtk.Widget:
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sm-group"])
-        hdr = Gtk.Box(spacing=6)
-        hdr.set_margin_top(6)
-        hdr.set_margin_bottom(2)
-        hdr.set_margin_start(8)
-        hdr.set_margin_end(8)
-        hdr.append(Gtk.Image(icon_name="view-pin-symbolic", pixel_size=14, css_classes=["sm-dim"]))
-        title = label(_("Pinned"), ("sm-dim", "caption"))
-        title.set_hexpand(True)
-        hdr.append(title)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sm-group", "sm-pins"])
+        hdr = Gtk.Box(spacing=6, css_classes=["sm-group-head"])
+        hdr.append(Gtk.Image(icon_name="view-pin-symbolic", pixel_size=13))
+        hdr.append(caption(_("Pinned"), "sm-group-name"))
         card.append(hdr)
         box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["sm-sidebar-list"])
         box.connect("row-activated", self.app.on_sidebar)
         for key in pinned:
-            _key, name, icon = self.page_map[key]
-            row = Gtk.ListBoxRow()
-            row.page = key
-            rbox = Gtk.Box(spacing=8)
-            rbox.append(Gtk.Image(icon_name=icon, pixel_size=16))
-            rbox.append(caption(_(name)))
-            row.set_child(rbox)
+            row = self._nav_row(key)
             self.pins[key] = row
             self._right_click(row, lambda x, y, r=row, k=key: self._browse_menu(r, x, y, k))
             box.append(row)
@@ -279,6 +281,7 @@ class SidebarView:
         return row
 
     def select(self, key: str) -> None:
+        moved = self.current != key
         self.current = key
         for pages, reveal, current in self.folds.values():
             show = not reveal.get_reveal_child() and key in pages and key not in self.pins
@@ -292,6 +295,18 @@ class SidebarView:
                     box.select_row(row)
             else:
                 box.unselect_all()
+
+        if moved and row is not None:
+            GLib.idle_add(self._keep_visible, row)
+
+    def _keep_visible(self, row):
+        # A jump from Ctrl+K or history should not leave the active destination offscreen.
+        if row.page != self.current or not row.get_mapped() or not row.is_ancestor(self.box):
+            return False
+        ok, rect = row.compute_bounds(self.box)
+        if ok:
+            self.scroll.get_vadjustment().clamp_page(rect.get_y(), rect.get_y() + rect.get_height())
+        return False
 
     def _card(self, groups: list[sc.Group], gi: int) -> Gtk.Widget:
         g = groups[gi]
@@ -332,31 +347,35 @@ class SidebarView:
             (_("Done") if self.editing else _("Edit sidebar"), self.toggle_edit, True),
         ])
 
-    def _page_row(self, groups: list[sc.Group], gi: int, key: str) -> Gtk.ListBoxRow:
-        gid = groups[gi].id
+    def _nav_row(self, key: str) -> Gtk.ListBoxRow:
         _key, name, icon = self.page_map[key]
         row = Gtk.ListBoxRow()
         row.page = key
-        box = Gtk.Box(spacing=8)
-        box.append(Gtk.Image(icon_name=icon, pixel_size=16))
-        box.append(caption(_(name)))
-        if self.editing:
-            if key in self.app.settings.get("hidden_pages", []) or groups[gi].hidden:
-                box.append(Gtk.Image(icon_name="view-conceal-symbolic", tooltip_text=_("Hidden")))
-            more = Gtk.Button(icon_name="view-more-symbolic", css_classes=["flat"],
-                              tooltip_text=_("Edit sidebar"))
-            more.connect("clicked", lambda b: self._page_menu(b, 0, b.get_height(), gid, key))
-            box.prepend(Gtk.Image(icon_name="list-drag-handle-symbolic", css_classes=["dim-label"]))
-            box.append(more)
+        box = Gtk.Box(spacing=10)
+        box.append(Gtk.Image(icon_name=icon, pixel_size=16, css_classes=["sm-nav-icon"]))
+        box.append(caption(_(name), "sm-nav-title"))
         if key == "plugins":
             pending = self.app._pending_updates
             pill = label(str(pending) if pending else "", ("sm-pill",))
             pill.set_visible(pending > 0)
-            pill.set_hexpand(True)
             pill.set_halign(Gtk.Align.END)
             box.append(pill)
             self.app.updates_pill = pill
         row.set_child(box)
+        return row
+
+    def _page_row(self, groups: list[sc.Group], gi: int, key: str) -> Gtk.ListBoxRow:
+        gid = groups[gi].id
+        row = self._nav_row(key)
+        box = row.get_child()
+        if self.editing:
+            if key in self.app.settings.get("hidden_pages", []) or groups[gi].hidden:
+                box.append(Gtk.Image(icon_name="view-conceal-symbolic", tooltip_text=_("Hidden")))
+            more = Gtk.Button(icon_name="view-more-symbolic", css_classes=["flat", "sm-nav-tool"],
+                              tooltip_text=_("Edit sidebar"))
+            more.connect("clicked", lambda b: self._page_menu(b, 0, b.get_height(), gid, key))
+            box.prepend(Gtk.Image(icon_name="list-drag-handle-symbolic", css_classes=["dim-label"]))
+            box.append(more)
         self.rows[key] = row
 
         if not self.editing:
@@ -407,12 +426,9 @@ class SidebarView:
         gid = g.id
         named = bool(g.shown)
         if named:
-            head = Gtk.Box(spacing=10, css_classes=["sm-group-head"])
-            square = Gtk.Box(css_classes=["sm-group-icon"], valign=Gtk.Align.CENTER, halign=Gtk.Align.START,
-                             width_request=24, height_request=24)
-            square.append(Gtk.Image(icon_name=sc.group_icon(g), pixel_size=15, width_request=24,
-                                    halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
-            head.append(square)
+            head = Gtk.Box(spacing=7, css_classes=["sm-group-head"])
+            if self.editing:
+                head.append(Gtk.Image(icon_name="list-drag-handle-symbolic", pixel_size=14))
             name = caption(g.shown, "sm-group-name")
             name.set_hexpand(True)
             name.set_valign(Gtk.Align.CENTER)
@@ -430,7 +446,7 @@ class SidebarView:
                               tooltip_text=_("Group actions"), valign=Gtk.Align.CENTER)
             more.connect("clicked", lambda b: self._group_menu(b, b.get_width() / 2, b.get_height(), gid))
             head.append(tail)
-            head = Gtk.Button(child=head, css_classes=["flat"], hexpand=True)
+            head = Gtk.Button(child=head, css_classes=["flat", "sm-fold"], hexpand=True)
             head.update_state([Gtk.AccessibleState.EXPANDED], [int(not g.collapsed)])
             head.connect("clicked", lambda btn: self._toggle_group(gid, btn, arrow, count))
             if not self.editing:

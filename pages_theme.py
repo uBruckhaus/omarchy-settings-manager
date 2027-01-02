@@ -223,7 +223,7 @@ class SideBySide(Gtk.Widget):
         return first_w, max(1, width - first_w - self.spacing)
 
     def _first_width(self, width: int) -> int:
-        return max(1, min(width, self.first.measure(Gtk.Orientation.HORIZONTAL, -1)[1]))
+        return max(1, min(width, self.first.measure(Gtk.Orientation.HORIZONTAL, -1)[1], 280))
 
     def do_measure(self, orientation, for_size):
         first = self.first.measure(Gtk.Orientation.HORIZONTAL, -1)
@@ -530,7 +530,7 @@ class ThemePages(PageGroup):
         overlay.add_overlay(self.counter)
         self.big_spinner = Gtk.Spinner(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, width_request=36, height_request=36)
         overlay.add_overlay(self.big_spinner)
-        self.big_frame = RatioBin(overlay, min_width=240, natural_width=440)
+        self.big_frame = RatioBin(overlay, min_width=180, natural_width=410)
 
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True, valign=Gtk.Align.START)
         title = Gtk.Box(spacing=6)
@@ -932,9 +932,7 @@ class ThemePages(PageGroup):
             elif wallpaper_change:
                 self.apply_content.set_label(_("Apply"))
             else:
-                name = theme["name"]
-                short = name if len(name) <= 23 else name[:22] + "…"
-                self.apply_content.set_label(_("Apply {0}").format(short))
+                self.apply_content.set_label(_("Apply theme"))
             self.apply_btn.add_css_class("suggested-action")
         self.apply_btn.set_sensitive(((can and not current) or wallpaper_change) and not self.applying)
         self.apply_btn.set_tooltip_text(None if (can or wallpaper_change) else _("The omarchy command was not found."))

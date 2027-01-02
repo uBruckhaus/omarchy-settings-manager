@@ -46,6 +46,8 @@ import plugins_core as core  # noqa: E402
 import presets_core  # noqa: E402
 import screenshot  # noqa: E402
 import shortcuts_core  # noqa: E402
+import self_update  # noqa: E402
+from update_view import Updates  # noqa: E402
 import sidebar_core  # noqa: E402
 import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
@@ -209,6 +211,7 @@ SETTING_SEARCH_ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("storage", N_("Disks, LUKS encryption, Btrfs & RAM"), N_("Storage & System"), ("nvme", "ssd", "free space", "luks", "btrfs", "swap")),
     ("system_apps", N_("System updates & uninstall apps"), N_("Apps"), ("pacman", "aur", "flatpak", "remove", "uninstall", "upgrade")),
     ("time", N_("Time zone, NTP & system locale"), N_("Time & Language"), ("clock", "date", "24h", "timezone", "locale")),
+    ("settings", N_("Updates"), N_("Settings"), ("automatic", "auto-update", "autoupdate", "upgrade", "maprisma", "plugins", "apps")),
     ("settings", N_("Interface language & window corners"), N_("Settings"), ("deutsch", "english", "radius", "square", "rounded", "sidebar")),
 )
 
@@ -236,6 +239,7 @@ def walk_widgets(widget):
 
 
 _TARGETS = {
+    "Updates": "updates",
     "System & terminal fonts": "fonts", "Cursor theme & size": "cursor",
     "Pair & connect Bluetooth devices": "bt-scan", "Power profile": "power-profile",
     "Dark & light theme": "theme-mode", "Favorites": "favorites",
@@ -547,7 +551,8 @@ def load_sidebar_groups(data: dict) -> list:
 def load_settings() -> dict:
     data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
     data = data if isinstance(data, dict) else {}
-    return {"check_updates": data.get("check_updates", True) is not False,
+    return {**self_update.preferences(data),
+            "check_updates": data.get("check_updates", True) is not False,
             "show_builtin": data.get("show_builtin") is True,
             "corners": corners.choice(data.get("corners")),
             "screenshot_key": data.get("screenshot_key", True) is not False,
@@ -710,24 +715,35 @@ class SettingsManager(Adw.Application):
             transition_duration=160 if gtk_anim else 0,
             hexpand=True, vexpand=True, hhomogeneous=False, vhomogeneous=False,
         )
-        self.page_title = Gtk.Label(css_classes=["title"], ellipsize=3)
-        header = Adw.HeaderBar()
-        header.set_title_widget(self.page_title)
+        header = Adw.HeaderBar(css_classes=["sm-header"])
+        # Keep the page name aligned with the leading controls on a wide or tiled window.
+        header.set_title_widget(Gtk.Box())
         self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
-                                               tooltip_text=_("Toggle sidebar"), visible=False)
+                                               tooltip_text=_("Toggle sidebar"), css_classes=["flat"])
         header.pack_start(self.sidebar_toggle)
         quick = Gtk.Button(icon_name="system-search-symbolic", tooltip_text=_("Quick search (Ctrl+K)"), visible=False)
         quick.connect("clicked", lambda *_: self.open_quick_search())
         header.pack_start(quick)
-        self.back_button = Gtk.Button(tooltip_text=_("Back (Backspace)"), visible=False)
-        self._back_box = Gtk.Box(spacing=4)
-        self._back_box.append(Gtk.Image(icon_name="go-previous-symbolic", pixel_size=14))
-        self._back_label = Gtk.Label(label="", ellipsize=3, max_width_chars=14)
-        self._back_label.set_visible(False)
-        self._back_box.append(self._back_label)
-        self.back_button.set_child(self._back_box)
+        history = Gtk.Box(spacing=2)
+        self.previous_btn = Gtk.Button(icon_name="go-previous-symbolic", css_classes=["flat"],
+                                       tooltip_text=_("Previous page") + "  Alt+←")
+        self.next_btn = Gtk.Button(icon_name="go-next-symbolic", css_classes=["flat"],
+                                   tooltip_text=_("Next page") + "  Alt+→")
+        self.previous_btn.connect("clicked", lambda *_: self.nav_back())
+        self.next_btn.connect("clicked", lambda *_: self.nav_forward())
+        history.append(self.previous_btn)
+        history.append(self.next_btn)
+        self.history_box = history
+        header.pack_start(history)
+        self.back_button = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=_("Back (Backspace)"),
+                                      visible=False)
         self.back_button.connect("clicked", lambda *_: self.go_back())
         header.pack_start(self.back_button)
+        self.page_title = Gtk.Label(css_classes=["sm-page-title"], xalign=0, ellipsize=3)
+        header.pack_start(self.page_title)
+        self.pin_button = Gtk.Button(icon_name="view-pin-symbolic", css_classes=["flat"])
+        self.pin_button.connect("clicked", lambda *_: self.toggle_page_pinned(self.current_page()))
+        header.pack_end(self.pin_button)
         self.legend_button = Gtk.MenuButton(
             icon_name="help-about-symbolic",
             tooltip_text=_("Navigation & sidebar legend"),
@@ -735,6 +751,10 @@ class SettingsManager(Adw.Application):
         )
         self.legend_button.set_create_popup_func(lambda btn: btn.set_popover(self._build_legend_popover()))
         header.pack_end(self.legend_button)
+        self.update_button = Gtk.Button(icon_name="software-update-available-symbolic",
+                                        tooltip_text=_("Updates"), css_classes=["flat"])
+        self.update_button.connect("clicked", lambda *_: self.focus_setting("settings", "updates"))
+        header.pack_end(self.update_button)
         self.spinner = Gtk.Spinner(visible=False)
         self.job_label = label("", ("sm-dim",))
         self.job_label.set_ellipsize(3)
@@ -778,8 +798,7 @@ class SettingsManager(Adw.Application):
         cond = Adw.BreakpointCondition.parse(f"max-width: {COLLAPSE_BELOW_SP}sp")
         bp = Adw.Breakpoint.new(cond)
         bp.add_setter(self.split_view, "collapsed", True)
-        bp.add_setter(self.sidebar_toggle, "visible", True)
-        bp.add_setter(quick, "visible", True)
+        self.header_search = quick
         window.add_breakpoint(bp)
 
         window.set_content(self.split_view)
@@ -802,11 +821,15 @@ class SettingsManager(Adw.Application):
                             TunePages(self)]
         for group in self.page_groups:
             group.build_all(self.stack)
+        self.updates = Updates(self, VERSION)
         self.build_settings_page()
 
         gtk_settings = Gtk.Settings.get_default()
         gtk_settings.set_property("gtk-enable-primary-paste", False)
         self.split_view.connect("notify::collapsed", lambda *_: self._fit_sidebar())
+        self.split_view.connect("notify::collapsed", lambda *_: self.sync_navigation())
+        self.split_view.connect("notify::show-sidebar", lambda *_:
+                                quick.set_visible(self.split_view.get_collapsed() or not self.split_view.get_show_sidebar()))
         gtk_settings.connect("notify::gtk-enable-animations", self._on_animations_changed)
         if gtk_settings.find_property("gtk-interface-reduced-motion"):
             gtk_settings.connect("notify::gtk-interface-reduced-motion", self._on_animations_changed)
@@ -988,6 +1011,8 @@ class SettingsManager(Adw.Application):
         view = getattr(self, "sidebar_view", None)
         if view is not None:
             view.rebuild()
+        if hasattr(self, "updates"):
+            self.updates.sync_sources()
 
     def _fit_sidebar(self):
         view = getattr(self, "sidebar_view", None)
@@ -1064,8 +1089,12 @@ class SettingsManager(Adw.Application):
             self.set_setting("window_size", list(norm))
 
     def _on_window_close(self, *_args) -> bool:
+        if self.updates.installing:
+            self.toast(_("Wait until the running task is done."))
+            return True
         if getattr(self, "system_pages", None) is not None and self.system_pages.handle_close_during_display_change():
             return True
+        self.updates.stop()
         self._persist_window_size()
         shortcuts_core.leave_capture()
         return False
@@ -1107,12 +1136,18 @@ class SettingsManager(Adw.Application):
                     return False
                 sw = widget.get_ancestor(Gtk.ScrolledWindow)
                 if sw:
-                    ok, rect = widget.compute_bounds(sw.get_child())
+                    # Mapped pages may still be awaiting their first size allocation.
+                    if widget.get_height() <= 0 or sw.get_vadjustment().get_page_size() <= 0:
+                        return time.monotonic() < deadline
+                    viewport = sw.get_child()
+                    content = viewport.get_child() if isinstance(viewport, Gtk.Viewport) else viewport
+                    ok, rect = widget.compute_bounds(content)
                     if ok:
                         adj = sw.get_vadjustment()
-                        adj.set_value(rect.get_y() - max(0, (adj.get_page_size() - rect.get_height()) / 2))
+                        offset = 56 if target == "updates" else max(0, (adj.get_page_size() - rect.get_height()) / 2)
+                        adj.set_value(rect.get_y() - offset)
                 return False
-            GLib.timeout_add(220 if self._animations_enabled() else 1, center)
+            GLib.timeout_add(220 if self._animations_enabled() else 50, center)
             return False
         GLib.timeout_add(80, find)
 
@@ -1326,22 +1361,13 @@ class SettingsManager(Adw.Application):
         self.stack.set_visible_child_name(key)
         ret = getattr(self, "_return_page", "")
         self.back_button.set_visible(key == "detail" or bool(ret))
-        if hasattr(self, "_back_label"):
-            if ret and key != "detail" and ret in PAGE_MAP:
-                self._back_label.set_text(f"{_(PAGE_MAP[ret][1])} · ⌫")
-                self._back_label.set_visible(True)
-            else:
-                self._back_label.set_text("")
-                self._back_label.set_visible(False)
         if key == "detail":
             plugin = self.plugin(self.detail_id)
             self.page_title.set_text(plugin["name"] if plugin else _("Plugin"))
         else:
             page_name = _(PAGE_MAP[key][1])
-            if ret and ret in PAGE_MAP:
-                self.page_title.set_text(f"{_(PAGE_MAP[ret][1])} › {page_name}")
-            else:
-                self.page_title.set_text(page_name)
+            self.page_title.set_text(page_name)
+            self.back_button.set_tooltip_text(_(PAGE_MAP[ret][1]) if ret in PAGE_MAP else _("Back (Backspace)"))
             self.sidebar_view.select(key)
             recent = getattr(self, "_recent_pages", None)
             if isinstance(recent, list):
@@ -1357,13 +1383,33 @@ class SettingsManager(Adw.Application):
                     if len(self._nav_history) > 40:
                         self._nav_history.pop(0)
                     self._nav_index = len(self._nav_history) - 1
+        self.sync_navigation()
         if getattr(self, "split_view", None) is not None and self.split_view.get_collapsed():
             self.split_view.set_show_sidebar(False)
-        if key not in self.loaded_pages:
+        if key not in self.loaded_pages or (key == "home" and self.home_pages._snapshot is not None):
             group = self.page_group(key)
             if group is not None:
                 self.loaded_pages.add(key)
                 group.refresh(key)
+
+    def sync_pin_button(self) -> None:
+        key = self.current_page()
+        self.pin_button.set_visible(key in PAGE_MAP and not self.page_hidden(key))
+        pinned = key in self.settings.get("sidebar_pinned", [])
+        self.pin_button.set_tooltip_text(_("Unpin") if pinned else _("Pin to top"))
+        if pinned:
+            self.pin_button.add_css_class("sm-pinned")
+        else:
+            self.pin_button.remove_css_class("sm-pinned")
+
+    def sync_navigation(self) -> None:
+        compact = self.split_view.get_collapsed()
+        self.header_search.set_visible(compact or not self.split_view.get_show_sidebar())
+        self.history_box.set_visible(not compact and not self.back_button.get_visible())
+        self.previous_btn.set_sensitive(self._nav_index > 0)
+        self.next_btn.set_sensitive(self._nav_index + 1 < len(self._nav_history))
+        self.page_title.set_tooltip_text(self.page_title.get_text())
+        self.sync_pin_button()
 
     def nav_back(self) -> None:
         hist = getattr(self, "_nav_history", None)
@@ -1630,9 +1676,11 @@ class SettingsManager(Adw.Application):
                 self.show_page("system_apps")
         self.refresh_all()
         self.open_wanted_plugin()
+        if first:
+            self.updates.start()
         if self._check_updates_now or (first and self.settings["check_updates"]):
+            self.check_updates(fetch=True, include_self=self._check_updates_now)
             self._check_updates_now = False
-            self.check_updates(fetch=True)
         return False
 
     def shown(self, sections) -> dict:
@@ -1746,6 +1794,8 @@ class SettingsManager(Adw.Application):
             if after is not None:
                 after(result)
             self.reload()
+            if self.updates.pending:
+                self.updates.resume()
             return False
 
         threading.Thread(target=thread, daemon=True).start()
@@ -2044,6 +2094,11 @@ class SettingsManager(Adw.Application):
             else:
                 self.updates_status.set_text(_("All plugins are up to date."))
                 self.updates_status.set_visible(True)
+            missed = [p["name"] for p in git if p["id"] in self.behind and self.behind[p["id"]] is None]
+            if missed:
+                prefix = self.updates_status.get_text() + " " if pending else ""
+                self.updates_status.set_text(prefix + _("Not checked: {0}.").format(", ".join(missed)))
+                self.updates_status.set_visible(True)
 
         query = self.plugin_search.get_text().strip().casefold()
 
@@ -2200,10 +2255,11 @@ class SettingsManager(Adw.Application):
 
     # --- updates -------------------------------------------------------------------------------
 
-    def check_updates(self, fetch: bool = True):
+    def check_updates(self, fetch: bool = True, *, include_self: bool = True):
         if self.checking:
             return
-        targets = [p for p in self.data["plugins"] if p["installed"] and p.get("git") and p.get("remote")]
+        targets = [p for p in self.data["plugins"] if p["installed"] and p.get("git") and p.get("remote")
+                   and (include_self or p["id"] != core.OWN_ID)]
         if not targets:
             return
         self.checking = True
@@ -2533,11 +2589,6 @@ class SettingsManager(Adw.Application):
         language.set_name("sm-language")
         language.connect("notify::selected", on_language_selected)
         group.add(language)
-        check = Adw.SwitchRow(title=_("Check for updates when opened"),
-                              subtitle=_("Fetches each plugin's git remote (nothing is installed)."),
-                              active=self.settings["check_updates"])
-        check.connect("notify::active", lambda r, _p: self.set_setting("check_updates", r.get_active()))
-        group.add(check)
         builtin = Adw.SwitchRow(title=_("Show Omarchy's own plugins"),
                                 subtitle=_("The built-in widgets, panels and services in the Plugins list."),
                                 active=self.settings["show_builtin"])
@@ -2568,6 +2619,8 @@ class SettingsManager(Adw.Application):
         shot.connect("notify::active", lambda r, _p: self.set_setting("screenshot_key", r.get_active()))
         group.add(shot)
         box.append(group)
+
+        self.updates.build(box)
 
         sidebar = Adw.PreferencesGroup(title=_("Sidebar"))
         order = Adw.ActionRow(title=_("Groups and order of the pages"),

@@ -180,6 +180,12 @@ def offered_release(app: dict, releases: dict) -> dict | None:
     return answer if isinstance(answer, dict) else None
 
 
+def can_compare_release(app: dict, releases: dict) -> bool:
+    release = offered_release(app, releases)
+    return bool(release and app.get("how") in ("tarball", "appimage", "pacman")
+                and version_key(str(app.get("version") or "")) and version_key(str(release.get("version") or "")))
+
+
 def maprisma_update(app: dict, releases: dict) -> str:
     """The version an installed Maprisma app could update to ("" for none): the offered release
     when it is newer than the installed version."""
@@ -1235,7 +1241,8 @@ def read_maprisma_apps() -> dict:
             available.append({"key": entry["key"], "name": entry["name"], "repo": entry["repo"],
                               "icon": entry["icon"], "release": entry["release"],
                               "github_ready": entry["github_ready"]})
-    # Other com.maprisma.* apps (not in the catalog): listed as they are, without update checks.
+    # Other com.maprisma.* apps are local only unless we know their official release source.
+    # Do not derive a remote or a download URL from a desktop file.
     for e in entries:
         if not e["id"].startswith("com.maprisma.") or e["id"] in claimed or _VARIANT_RE.search(e["id"]):
             continue
@@ -1244,6 +1251,8 @@ def read_maprisma_apps() -> dict:
         app = {"key": "desktop:" + e["id"], "name": e["name"], "repo": "", "icon": e["icon"], "release": False,
                "id": e["id"], "desktop": e["path"], "how": "desktop", "version": "", "folder": "", "file": "",
                "program": program, "older": [], "running": False, "actions": list(e.get("actions") or [])}
+        if e["id"] == "com.maprisma.Mail.desktop":
+            app.update(repo="maprisma/mail", release=True)
         for base in (LOCAL_LIB, LOCAL_OPT):
             # only a real folder of this user's own (a link to elsewhere doesn't count)
             if not _private(base, stat.S_ISDIR) or not (base_real := _real(base)) or base_real == "/":

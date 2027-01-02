@@ -27,7 +27,6 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E4
 
 import apps_core  # noqa: E402
 import icons_core  # noqa: E402
-import plugins_core  # noqa: E402
 import release_pins  # noqa: E402
 import shortcuts_core  # noqa: E402
 import system_core  # noqa: E402
@@ -779,7 +778,14 @@ class AppsPages(PageGroup):
         if installed:
             update = self._maprisma_update(app)
             if update:
-                row.add_suffix(_pill("→ " + update, "sm-pill", _("Update available: {0}").format(update)))
+                action = self.update_action(app, data or {})
+                if action:
+                    button = Gtk.Button(label="→ " + update, tooltip_text=action[0],
+                                        css_classes=["suggested-action"], valign=Gtk.Align.CENTER)
+                    button.connect("clicked", lambda *_: action[1]())
+                    row.add_suffix(button)
+                else:
+                    row.add_suffix(_pill("→ " + update, "sm-pill", _("Update available: {0}").format(update)))
             if app.get("running"):
                 row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
             sc_chip = self._shortcut_chip(app_shortcuts)
@@ -957,6 +963,7 @@ class AppsPages(PageGroup):
 
         installed = [a for a in all_installed if _match_app(a)]
         available = [a for a in all_available if _match_app(a)]
+        unchecked = [a for a in all_installed if not apps_core.can_compare_release(a, self.releases)]
         if self.checking_releases:
             self._set_status("apps", self._checking_text())
         elif self.releases_at:
@@ -965,7 +972,7 @@ class AppsPages(PageGroup):
                      if a.get("release") and release_pins.pinned_tag(a.get("repo") or "") is None]
             unanswered = sum(1 for a in asked if self.releases.get(a["repo"]) is None)
             text = (ngettext("{0} app has an update.", "{0} apps have updates.", pending).format(pending)
-                    if pending else _("Everything is up to date."))
+                    if pending else _("No app in the list has an update.") if unchecked else _("Everything is up to date."))
             if unanswered:
                 text += " " + _("GitHub didn't answer for {0} of them (offline or rate limit).").format(unanswered)
             elif self.org_fetch_failed:
@@ -1009,7 +1016,18 @@ class AppsPages(PageGroup):
                 for app in updating:
                     group.add(self.maprisma_row(app, data))
                 box.append(group)
-            else:
+            unknown = [app for app in unchecked if _match_app(app)]
+            if unknown and not self.checking_releases:
+                group = Adw.PreferencesGroup(title=escape(_("Could not check for updates")))
+                for app in unknown:
+                    reason = _("Version") + " · " + _("unknown") if not app.get("version") else _("no release")
+                    if app.get("version") and app.get("release"):
+                        reason = _("Could not check for updates")
+                    row = Adw.ActionRow(title=escape(app["name"]), subtitle=escape(reason))
+                    row.add_suffix(self._menu(lambda a=app: self.maprisma_menu(a, data)))
+                    group.add(row)
+                box.append(group)
+            elif not updating:
                 empty_msg = _("No app matches") if words else (
                     self._checking_text() if self.checking_releases else _("Everything is up to date")
                 )
@@ -1198,12 +1216,12 @@ class AppsPages(PageGroup):
         items.append((_("Details…"), lambda: self.maprisma_details(app), ()))
         if app.get("folder"):
             items.append((_("Show folder"), lambda: self.app.open_folder(app["folder"]), ()))
-        settings = data.get("settings_program") or ""
         if self._maprisma_update(app):
-            if settings:
-                items.append((_("Update in Maprisma Settings"), lambda: self.open_maprisma_settings(settings), ()))
+            action = self.update_action(app, data)
+            if action:
+                items.append(action)
             release = self._release_of(app)
-            if release:
+            if release and release.get("page") and (not action or action[0] != _("Release page")):
                 items.append((_("Release page"), lambda: self.app.open_uri(release["page"]), ()))
         url = _github(app.get("repo", ""))
         if url:
@@ -1214,6 +1232,24 @@ class AppsPages(PageGroup):
         if uninstall_cb is not None:
             items.append((uninstall_cb[0], uninstall_cb[1], ("error",)))
         return items
+
+    def update_action(self, app: dict, data: dict):
+        """Use the package owner or a reviewed AppImage, never an arbitrary release asset."""
+        if app.get("how") == "pacman":
+            return _("Update the system…"), lambda: self.confirm_update_all("pacman"), ()
+        if app.get("repo") == "maprisma/mail" and app.get("how") == "tarball":
+            command = apps_core.open_argv(app, ("--page", "settings"))
+            if command:
+                return _("Settings"), lambda: self.launch(command, _("Starting {0}…").format(app["name"])), ()
+        settings = data.get("settings_program")
+        if settings:
+            return _("Update in Maprisma Settings"), lambda: self.open_maprisma_settings(settings), ()
+        if app.get("how") == "appimage" and apps_core.install_command(app.get("repo", "")):
+            return _("Update"), lambda: self.confirm_install(app, updating=True), ()
+        release = self._release_of(app)
+        if release and release.get("page"):
+            return _("Release page"), lambda: self.app.open_uri(release["page"]), ()
+        return None
 
     def open_maprisma_settings(self, program: str) -> None:
         self.launch(apps_core.maprisma_settings_argv(program), _("Opening Maprisma Settings…"))
@@ -1240,7 +1276,7 @@ class AppsPages(PageGroup):
             facts.append((_("Older copy"), f"{old['file']} ({format_bytes(old.get('size', 0))})"))
         self.show_facts(app["name"], [(k, v) for k, v in facts if v])
 
-    def confirm_install(self, app: dict) -> None:
+    def confirm_install(self, app: dict, *, updating: bool = False) -> None:
         command = apps_core.install_command(app.get("repo", ""))
         release = release_pins.pinned_release(app.get("repo", ""))
         if command is None or release is None:
@@ -1254,7 +1290,10 @@ class AppsPages(PageGroup):
                  "Manager and never replaces another file. Newer releases come with a Settings Manager update "
                  "or through Maprisma Launcher. Open it from here or from Maprisma Launcher afterwards.").format(
             image["name"], format_bytes(image["size"]), release["tag"])
-        self.confirm(_("Install {0}?").format(app["name"]), body, _("Install"),
+        if updating:
+            body += "\n\n" + _("The old AppImage and existing shortcuts stay unchanged.")
+        title = _("Update {0}?") if updating else _("Install {0}?")
+        self.confirm(title.format(app["name"]), body, _("Update") if updating else _("Install"),
                      lambda: self.terminal(command, _("A terminal installs {0}.").format(app["name"])))
 
     # ===== System apps =======================================================================
@@ -1316,7 +1355,8 @@ class AppsPages(PageGroup):
         if not self._sys_tab_buttons:
             return
         all_apps = self._all_system_apps()
-        updates = sum(1 for a in all_apps if self._update_of(a))
+        updates = self._package_updates() + sum(1 for a in all_apps
+                                                if a.get("source") == "flatpak" and self._update_of(a))
         running = sum(1 for a in all_apps if a.get("running"))
         autostart = sum(1 for a in all_apps if a.get("autostart"))
         labels = {
@@ -1354,18 +1394,27 @@ class AppsPages(PageGroup):
                 elif self._sys_tab == "autostart":
                     members = [a for a in members if a.get("autostart")]
                 pkg_updates = self._source_package_updates(source) if self._sys_tab in ("categories", "updates") else 0
-                if not members and not (self._sys_tab == "updates" and pkg_updates and not words):
+                # Libraries and command-line packages have no launcher. Still show what the
+                # system update includes, and let users filter by package name.
+                extra = []
+                if self._sys_tab == "updates" and pkg_updates:
+                    packages = (self.updates or {}).get(source) or {}
+                    listed = {app.get("package") for app in members}
+                    extra = [(pkg, pair) for pkg, pair in sorted(packages.items())
+                             if pkg not in listed and self._matches(words, pkg, *pair)]
+                if not members and not extra:
                     continue
-                shown += len(members) or (1 if pkg_updates else 0)
+                shown += len(members) + len(extra)
                 pending = [a for a in members if self._update_of(a)]
-                if members:
+                if extra:
+                    count = len(extra) + len(members)
+                    desc = ngettext("{0} package update", "{0} package updates", count).format(count)
+                else:
                     desc = ngettext("{0} app", "{0} apps", len(members)).format(len(members))
                     if pending:
                         desc += " · " + ngettext("{0} update", "{0} updates", len(pending)).format(len(pending))
                     elif pkg_updates:
                         desc += " · " + ngettext("{0} package update", "{0} package updates", pkg_updates).format(pkg_updates)
-                else:
-                    desc = ngettext("{0} package update", "{0} package updates", pkg_updates).format(pkg_updates)
                 expander = Adw.ExpanderRow(
                     title=escape(_(SECTION_TITLES[source])),
                     subtitle=escape(desc),
@@ -1377,6 +1426,15 @@ class AppsPages(PageGroup):
                     expander.add_suffix(button)
                 for app in members:
                     expander.add_row(self.system_row(app))
+                if extra:
+                    # A single selectable text block scales to large rolling-release updates.
+                    text = "\n".join(f"{pkg}   {old} → {new}" for pkg, (old, new) in extra)
+                    lines = label(text, ("sm-log",), wrap=True, selectable=True)
+                    lines.set_margin_start(14)
+                    lines.set_margin_end(14)
+                    lines.set_margin_top(10)
+                    lines.set_margin_bottom(10)
+                    expander.add_row(lines)
                 card_group.add(expander)
             if shown:
                 box.append(card_group)

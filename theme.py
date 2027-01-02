@@ -139,17 +139,25 @@ def is_light(background: str) -> bool:
 def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
     eff = effective_colors(colors)
     bg, fg, accent = eff["background"], eff["foreground"], eff["accent"]
-    red, green, yellow, muted = eff["red"], eff["green"], eff["yellow"], eff["muted"]
+    red, green, yellow = eff["red"], eff["green"], eff["yellow"]
     accent_fg = _on_color(accent)
     red_fg = _on_color(red)
     green_fg = _on_color(green)
     yellow_fg = _on_color(yellow)
-    card = f"color-mix(in srgb, {fg} 5%, {bg})"
+    # Use theme-relative surfaces. Secondary labels must still be legible on raised cards.
+    light = is_light(bg)
+    card = f"color-mix(in srgb, {bg} 40%, white)" if light else f"color-mix(in srgb, {fg} 5%, {bg})"
+    pane = f"color-mix(in srgb, {fg} 4%, {bg})"
+    line = f"color-mix(in srgb, {fg} 11%, transparent)"
+    secondary = f"color-mix(in srgb, {fg} 76%, {bg})"
+    ink = accent if _contrast_ratio(accent, bg) >= 5 else fg
+    selected = f"color-mix(in srgb, {accent} 17%, {pane})"
+    control = min(radius, 10)
     pairs = {
         "window-bg-color": bg, "window-fg-color": fg, "view-bg-color": bg, "view-fg-color": fg,
         "headerbar-bg-color": bg, "headerbar-fg-color": fg, "popover-bg-color": bg, "popover-fg-color": fg,
         "dialog-bg-color": bg, "dialog-fg-color": fg, "card-bg-color": card, "card-fg-color": fg,
-        "sidebar-bg-color": bg, "sidebar-fg-color": fg, "accent-color": accent, "accent-bg-color": accent,
+        "sidebar-bg-color": pane, "sidebar-fg-color": fg, "accent-color": accent, "accent-bg-color": accent,
         "accent-fg-color": accent_fg, "destructive-color": red, "destructive-bg-color": red, "destructive-fg-color": red_fg,
         "success-color": green, "success-bg-color": green, "success-fg-color": green_fg, "warning-color": yellow,
         "warning-bg-color": yellow, "warning-fg-color": yellow_fg, "error-color": red, "error-bg-color": red,
@@ -158,35 +166,52 @@ def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
     return (":root { " + " ".join(f"--{k}: {v};" for k, v in pairs.items()) + " }\n"
             # Hyprland rounds (or not) the window itself.
             "window#settingsmanager-window { border-radius: 0; }\n"
-            "window#settingsmanager-window button { font-weight: normal; }\n"
-            f".sm-sidebar-scroll {{ margin: 8px 0 8px 8px; border-radius: {radius}px; background: {card}; }}\n"
-            ".sm-sidebar { padding: 8px 4px; background: transparent; }\n"
+            f".sm-header {{ box-shadow: inset 0 -1px {line}; min-height: 54px; }}\n"
+            ".sm-page-title { font-size: 1.38em; font-weight: 720; letter-spacing: -0.5px; margin: 0 6px; }\n"
+            f"button.sm-tile {{ background: {card}; border: 1px solid {line}; padding: 14px; }}\n"
+            f"button.sm-tile:hover {{ background: {selected}; border-color: {ink}; }}\n"
+            f"button.sm-tile .sm-tile-icon {{ color: {ink}; }}\n"
+            f"button.sm-tile .sm-dim {{ color: {secondary}; opacity: 1; font-weight: 400; font-size: 0.92em; }}\n"
+            f".sm-sidebar-pane {{ background: {pane}; }}\n"
+            ".sm-brand { min-height: 54px; padding: 0 10px 0 16px; }\n"
+            ".sm-brand .heading { font-size: 0.91em; }\n"
+            f".sm-brand-icon {{ background: {accent}; color: {accent_fg}; padding: 5px; border-radius: {control}px; }}\n"
+            f"button.sm-search {{ margin: 4px 10px 8px 14px; padding: 5px 10px; min-height: 26px; "
+            f"background: {bg}; color: {secondary}; box-shadow: inset 0 0 0 1px {line}; }}\n"
+            f"button.sm-search:hover {{ box-shadow: inset 0 0 0 1px {accent}; color: {fg}; }}\n"
+            f".sm-keycap {{ font-family: monospace; font-size: 0.79em; font-weight: 500; "
+            f"background: {pane}; border: 1px solid {line}; padding: 1px 5px; border-radius: {min(radius, 5)}px; }}\n"
+            ".sm-sidebar { padding: 0 7px 10px 11px; background: transparent; }\n"
             ".sm-sidebar list { background: transparent; }\n"
-            # The sidebar's group cards (as Maprisma Settings'): a subtle card, a heading or a grab bar.
-            f".sm-group {{ background: color-mix(in srgb, {fg} 3.5%, transparent); border-radius: {min(radius, 16) + 2}px; padding-bottom: 4px; }}\n"
-            f".sm-group-head {{ min-height: 36px; padding: 0 2px 0 10px; border-radius: {min(radius, 16)}px; }}\n"
-            f".sm-group-head:hover {{ background: color-mix(in srgb, {fg} 5%, transparent); }}\n"
-            f".sm-group-icon {{ min-width: 24px; min-height: 24px; border-radius: {min(radius, 8)}px; background: color-mix(in srgb, {accent} 16%, transparent); color: {accent}; }}\n"
-            f".sm-group-name {{ color: {fg}; font-weight: 700; letter-spacing: 0.2px; }}\n"
-            f".sm-group-count {{ color: {muted}; background: color-mix(in srgb, {fg} 8%, transparent); border-radius: 10px; padding: 1px 5px; font-size: 0.8em; }}\n"
+            f".sm-footer {{ padding-top: 6px; padding-bottom: 6px; border-top: 1px solid {line}; }}\n"
+            f".sm-sidebar .sm-group + .sm-group {{ border-top: 1px solid {line}; padding-top: 4px; }}\n"
+            ".sm-group-head { min-height: 30px; padding: 0 8px; }\n"
+            f".sm-group-head, .sm-nav-icon {{ color: {secondary}; }}\n"
+            ".sm-group-name { font-weight: 700; }\n"
+            ".sm-group-head .sm-group-name { font-size: 0.82em; letter-spacing: 0.55px; text-transform: uppercase; }\n"
+            f".sm-group-count {{ color: {secondary}; font-size: 0.8em; font-feature-settings: 'tnum'; }}\n"
+            f".sm-pinned, .sm-pins .sm-group-head {{ color: {ink}; }}\n"
+            "button.sm-fold, button.sm-nav-tool.image-button { padding: 0; min-height: 30px; min-width: 30px; }\n"
+            f"button.sm-fold:hover .sm-group-head {{ color: {fg}; }}\n"
             "button.sm-group-menu.image-button { min-width: 24px; min-height: 28px; padding: 0; }\n"
             f".sm-group-grab {{ min-height: 12px; border-radius: {min(radius, 16)}px; }}\n"
             f".sm-grab-bar {{ min-height: 3px; min-width: 28px; border-radius: 2px; background: color-mix(in srgb, {fg} 30%, transparent); }}\n"
             f".sm-group-head.sm-drop-into, .sm-group-grab.sm-drop-into, .sm-new-group.sm-drop-into {{ background: color-mix(in srgb, {accent} 14%, transparent); }}\n"
             f".sm-group-empty {{ min-height: 32px; margin: 0 4px; border: 1px solid color-mix(in srgb, {fg} 22%, transparent); border-radius: {min(radius, 16)}px; }}\n"
             f".sm-group-empty.sm-drop-into {{ border-color: {accent}; }}\n"
-            f".sm-sidebar row {{ min-height: 32px; padding: 0 14px; margin: 0 4px 6px 4px; border-radius: {min(radius, 16)}px; }}\n"
-            ".sm-sidebar row:last-child { margin-bottom: 0; }\n"
-            f".sm-sidebar row:hover {{ background: color-mix(in srgb, {fg} 8%, transparent); }}\n"
-            f".sm-sidebar row:selected {{ background: color-mix(in srgb, {fg} 12%, transparent); color: {accent}; }}\n"
-            f".sm-sidebar row:selected label {{ color: {accent}; font-weight: 600; }}\n"
-            f".sm-sidebar row:selected image {{ color: {accent}; }}\n"
+            f".sm-sidebar row {{ min-height: 32px; padding: 1px 10px; margin: 1px 0; border-radius: {control}px; }}\n"
+            ".sm-nav-title { font-size: 0.96em; font-weight: 500; }\n"
+            f".sm-sidebar row:hover {{ background: color-mix(in srgb, {fg} 7%, transparent); }}\n"
+            f".sm-sidebar row:selected {{ background: {selected}; color: {fg}; box-shadow: inset 3px 0 {accent}; }}\n"
+            ".sm-sidebar row:selected .sm-nav-title { font-weight: 700; }\n"
+            f".sm-sidebar row:selected image {{ color: {ink}; }}\n"
             f".sm-sidebar row:selected label.sm-pill {{ color: {accent_fg}; }}\n"
             f".sm-sidebar row.sm-drop-before {{ box-shadow: inset 0 2px {accent}; }}\n"
             f".sm-sidebar row.sm-drop-after {{ box-shadow: inset 0 -2px {accent}; }}\n"
             f".sm-new-group {{ min-height: 32px; padding: 0 14px; border-radius: {min(radius, 16)}px; }}\n"
-            f".sm-resizer:hover {{ background: color-mix(in srgb, {accent} 25%, transparent); }}\n"
-            f".sm-dim {{ color: {muted}; }}\n"
+            f".sm-resizer {{ box-shadow: inset -1px 0 {line}; }}\n"
+            f".sm-resizer:hover {{ box-shadow: inset -3px 0 {accent}; }}\n"
+            f".sm-dim {{ color: {secondary}; }}\n"
             f".sm-pill {{ background: {accent}; color: {accent_fg}; border-radius: 999px; padding: 1px 8px; font-size: 0.85em; }}\n"
             f".sm-pill-dim {{ background: color-mix(in srgb, {fg} 12%, transparent); color: {fg}; border-radius: 999px; padding: 1px 8px; font-size: 0.85em; }}\n"
             f".sm-warn {{ color: {yellow}; }}\n"
@@ -210,6 +235,16 @@ def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
             f".sm-sidebar .sm-current {{ padding: 6px 12px; background-color: alpha({accent}, 0.18); }}\n"
             f".sm-found {{ outline: 2px solid {accent}; outline-offset: -3px; }}\n"
             f".sm-found-tint {{ background-color: alpha({accent}, 0.18); }}\n"
+            # Shared form hierarchy. Leave keyboard focus, checked and disabled states to Adwaita.
+            "preferencesgroup > box > box > box > label.title { font-size: 1.08em; font-weight: 700; }\n"
+            f"list.boxed-list {{ box-shadow: 0 0 0 1px {line}; }}\n"
+            "list.boxed-list > row .title { font-weight: 550; }\n"
+            f"list.boxed-list > row .subtitle {{ color: {secondary}; opacity: 1; font-size: 0.91em; }}\n"
+            "list.boxed-list > row spinbutton, scale value { font-feature-settings: 'tnum'; }\n"
+            f"list.boxed-list > row spinbutton button {{ color: {ink}; }}\n"
+            "list.boxed-list > row switch { min-height: 22px; min-width: 40px; }\n"
+            "scale.horizontal trough, scale.horizontal highlight { min-height: 5px; }\n"
+            "button.suggested-action label, button.destructive-action label { font-weight: 650; }\n"
             # The Corners setting: cards, lists, buttons and fields.
             f"list.boxed-list, .card {{ border-radius: {radius}px; }}\n"
             f"list.boxed-list > row:first-child {{ border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}\n"
@@ -218,11 +253,11 @@ def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
             f"{{ border-radius: {min(radius, 12)}px; }}\n"
             + (
                 ".sm-found { transition: background-color 140ms ease-out; }\n"
-                ".sm-sidebar row, .sm-group-head, .sm-bar-chip, .sm-icon-chip, .sm-icon-tile { "
+                ".sm-sidebar row, .sm-group-head, .sm-overview-tile, .sm-bar-chip, .sm-icon-chip, .sm-icon-tile { "
                 "transition: background-color 140ms cubic-bezier(0.25, 1, 0.5, 1), "
                 "border-color 140ms cubic-bezier(0.25, 1, 0.5, 1), "
                 "color 140ms cubic-bezier(0.25, 1, 0.5, 1), "
                 "transform 110ms cubic-bezier(0.25, 1, 0.5, 1); }\n"
-                ".sm-bar-chip:active, .sm-icon-chip:active { transform: scale(0.97); }\n"
+                ".sm-overview-tile:active, .sm-bar-chip:active, .sm-icon-chip:active { transform: scale(0.97); }\n"
                 if animate else ""
             ))

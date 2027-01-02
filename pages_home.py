@@ -18,7 +18,6 @@ from ui_helpers import (  # noqa: E402
     escape,
     format_bytes,
     label,
-    make_header_row,
     run_async,
 )
 
@@ -137,14 +136,7 @@ class HomePages(PageGroup):
         return _("System snapshot, quick links, and a first-run guide for new Omarchy users.")
 
     def build(self, stack: Gtk.Stack, key: str) -> None:
-        search_btn = Gtk.Button(
-            label=_("Quick search"),
-            tooltip_text=_("Search pages and settings (Ctrl+K)"),
-            valign=Gtk.Align.CENTER,
-        )
-        search_btn.connect("clicked", lambda *_: self.app.open_quick_search())
-        header = make_header_row(self.description(key), lambda k=key: self.refresh(k), (search_btn,))
-        self.add_page(stack, key, header)
+        self.add_page(stack, key, None)
 
     def load(self, key: str, gen: int) -> None:
         body = self.content[key]
@@ -188,6 +180,62 @@ class HomePages(PageGroup):
 
     def _render(self, body: Gtk.Box, snap: dict) -> None:
         clear(body)
+
+        status = Adw.PreferencesGroup(title=_("At a glance"))
+        refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Refresh"), css_classes=["flat"])
+        refresh.connect("clicked", lambda *_: self.refresh("home"))
+        status.set_header_suffix(refresh)
+        tiles = Gtk.Grid(column_homogeneous=True, column_spacing=12, row_spacing=12, row_homogeneous=True)
+        status.add(tiles)
+        body.append(status)
+
+        def tile(index: int, icon: str, title: str, subtitle: str, page_key: str, warn: bool = False):
+            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER)
+            head = Gtk.Box(spacing=8)
+            head.append(Gtk.Image(icon_name=icon, pixel_size=19, css_classes=["sm-tile-icon"]))
+            name = label(title, ("heading",), wrap=True)
+            name.set_hexpand(True)
+            head.append(name)
+            content.append(head)
+            content.append(label(subtitle, ("sm-dim",), wrap=True))
+            if warn:
+                content.append(label(_("Low space"), ("sm-warn",)))
+            button = Gtk.Button(child=content, css_classes=["sm-tile"], hexpand=True)
+            if page_key == "storage":
+                button.connect("clicked", lambda *_: self.app.focus_setting("storage", "space", return_to="home"))
+            else:
+                button.connect("clicked", lambda *_: self.app.show_page(page_key, return_to="home"))
+            tiles.attach(button, index % 2, index // 2, 1, 1)
+
+        theme_name = snap.get("theme") or _("Current theme")
+        tile(0, "applications-graphics-symbolic", _("Theme"), theme_name, "theme")
+
+        dcount = int(snap.get("displays_count") or 0)
+        dsub = snap.get("primary_display") or (_("{0} connected").format(dcount) if dcount else _("Configure monitors"))
+        tile(1, "preferences-desktop-display-symbolic", _("Displays"), dsub, "displays")
+
+        pwr = snap.get("power_profile") or _("Power profiles and idle timers")
+        tile(2, "system-shutdown-symbolic", _("Power"), pwr, "power")
+
+        disk_total = int(snap.get("disk_total") or 0)
+        disk_free = int(snap.get("disk_free") or 0)
+        disk_pct = float(snap.get("disk_pct") or 0.0)
+        if disk_total > 0:
+            disk_sub = _("{0} free of {1} ({2}% used)").format(
+                format_bytes(disk_free), format_bytes(disk_total), round(disk_pct)
+            )
+        else:
+            disk_sub = _("Drives, partitions, and memory")
+        tile(3, "drive-harddisk-symbolic", _("System filesystem"), disk_sub, "storage", warn=disk_pct >= 90.0)
+
+        updates = Adw.PreferencesGroup()
+        row = Adw.ActionRow(title=_("Updates"), subtitle=escape("Settings Manager · " + _("Plugins") + " · " + _("Apps")),
+                            activatable=True)
+        row.add_prefix(Gtk.Image(icon_name="software-update-available-symbolic"))
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        row.connect("activated", lambda *_: self.app.focus_setting("settings", "updates", return_to="home"))
+        updates.add(row)
+        body.append(updates)
 
         # 1. Quick Start checklist (collapsible via Gtk.Revealer, non-blocking)
         dismissed = bool(self.app.settings.get("quickstart_dismissed", False))
@@ -241,62 +289,6 @@ class HomePages(PageGroup):
             card.append(wrap)
             keys_group.add(card)
             body.append(keys_group)
-
-        # 2. System snapshot ("At a glance")
-        status_group = Adw.PreferencesGroup(title=_("At a glance"))
-
-        def _nav_row(icon: str, title: str, subtitle: str, page_key: str, warn: bool = False) -> None:
-            row = Adw.ActionRow(title=escape(title), subtitle=escape(subtitle), activatable=True)
-            row.add_prefix(Gtk.Image(icon_name=icon, pixel_size=18))
-            if warn:
-                badge = label(_("Low space"), ("sm-warn",))
-                badge.set_valign(Gtk.Align.CENTER)
-                row.add_suffix(badge)
-            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic", pixel_size=14))
-            if page_key == "storage":
-                row.connect("activated", lambda *_: self.app.focus_setting("storage", "space", return_to="home"))
-            else:
-                row.connect("activated", lambda *_a, pk=page_key: self.app.show_page(pk, return_to="home"))
-            if warn:
-                alert = Adw.PreferencesGroup()
-                alert.add(row)
-                body.append(alert)
-            else:
-                status_group.add(row)
-
-        theme_name = snap.get("theme") or _("Current theme")
-        _nav_row("applications-graphics-symbolic", _("Theme"), theme_name, "theme")
-
-        dcount = int(snap.get("displays_count") or 0)
-        dsub = snap.get("primary_display") or (_("{0} connected").format(dcount) if dcount else _("Configure monitors"))
-        _nav_row("preferences-desktop-display-symbolic", _("Displays"), dsub, "displays")
-
-        pwr = snap.get("power_profile") or _("Power profiles and idle timers")
-        _nav_row("system-shutdown-symbolic", _("Power"), pwr, "power")
-
-        disk_total = int(snap.get("disk_total") or 0)
-        disk_free = int(snap.get("disk_free") or 0)
-        disk_pct = float(snap.get("disk_pct") or 0.0)
-        if disk_total > 0:
-            disk_sub = _("{0} free of {1} ({2}% used)").format(
-                format_bytes(disk_free), format_bytes(disk_total), round(disk_pct)
-            )
-        else:
-            disk_sub = _("Drives, partitions, and memory")
-        _nav_row("drive-harddisk-symbolic", _("System filesystem"), disk_sub, "storage", warn=disk_pct >= 90.0)
-
-        pending_plugins = int(getattr(self.app, "_pending_updates", 0) or 0)
-        if pending_plugins > 0 and not self.app.system_page_hidden("plugins"):
-            _nav_row(
-                "system-software-install-symbolic",
-                _("Plugins"),
-                _("{0} plugin updates available").format(pending_plugins),
-                "plugins",
-            )
-        else:
-            _nav_row("view-app-grid-symbolic", _("Apps"), _("Packages, updates, and uninstall"), "system_apps")
-
-        body.append(status_group)
 
         if dismissed:
             restore_group = Adw.PreferencesGroup()

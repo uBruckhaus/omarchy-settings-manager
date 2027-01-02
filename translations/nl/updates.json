@@ -1,0 +1,19 @@
+{
+  "Check plugins on startup": "Plug-ins controleren bij opstarten",
+  "Could not restore the previous version.": "De vorige versie kon niet worden hersteld.",
+  "Daily": "Dagelijks",
+  "Install automatically": "Automatisch installeren",
+  "Installation changed. Check for updates again.": "Installatie gewijzigd. Controleer opnieuw op updates.",
+  "Installed Omarchy plugins": "Geïnstalleerde Omarchy-plug-ins",
+  "Last checked {0}": "Laatst gecontroleerd op {0}",
+  "Local build or changes. Updates paused.": "Lokale versie of wijzigingen. Updates gepauzeerd.",
+  "On startup": "Bij opstarten",
+  "Only Settings Manager, while this window is open.": "Alleen voor Settings Manager, zolang dit venster open is.",
+  "Reopen Settings Manager to use {0}.": "Open Settings Manager opnieuw om {0} te gebruiken.",
+  "Review updates": "Updates bekijken",
+  "The old AppImage and existing shortcuts stay unchanged.": "De oude AppImage en bestaande snelkoppelingen blijven ongewijzigd.",
+  "Up to date": "Bijgewerkt",
+  "Update check failed": "Controleren op updates mislukt",
+  "Update failed": "Bijwerken mislukt",
+  "Weekly": "Wekelijks"
+}

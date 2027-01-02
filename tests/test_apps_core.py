@@ -778,6 +778,22 @@ class ReleaseTests(Sandbox):
 
 
 class MaprismaAppsTests(Sandbox):
+    def test_mail_release_is_comparable_but_not_an_install_source(self):
+        lib = self.local_lib / "maprisma-mail"
+        self.write(lib / "maprisma-mail", b"ELF", 0o755)
+        self.write(lib / "data/flutter_assets/version.json", json.dumps({"version": "0.11.9"}))
+        self.write(self.user_apps / "com.maprisma.Mail.desktop", desktop("Mail", f"{lib}/maprisma-mail"))
+        mail, = ac.read_maprisma_apps()["installed"]
+        self.assertEqual(mail["repo"], "maprisma/mail")
+        releases = {"maprisma/mail": {"version": "0.11.15"}}
+        self.assertFalse(ac.can_compare_release(mail, {}))
+        self.assertFalse(ac.can_compare_release(dict(mail, version=""), releases))
+        self.assertTrue(ac.can_compare_release(mail, releases))
+        self.assertEqual(ac.maprisma_update(mail, releases), "0.11.15")
+        self.assertIsNone(ac.install_command(mail["repo"]))
+        self.assertEqual(ac.open_argv(mail, ("--page", "settings"))[-2:], ["--page", "settings"])
+
+
     def test_detection(self):
         # Maprisma Settings: a release archive in ~/.local/lib with version.json, running.
         lib = self.local_lib / "maprisma-settings"

@@ -48,6 +48,11 @@ and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
 
 ## Pages
 
+Overview opens with four shortcuts showing theme, display, power and disk status.
+The header offers Back and Forward, Updates and a pin for the current page. Pinned pages
+appear once at the top. Edit mode shows their original positions for rearranging.
+Settings stays at the bottom of the default sidebar and can still be moved.
+
 The sidebar groups 25 pages by topic. Click a heading to fold the group. The open page
 stays visible, with one active highlight even when the page is pinned. Press **Ctrl+K**
 to find a page or a setting. Try “slideshow”, “HDR”, “disk usage” or “low space”.
@@ -95,8 +100,10 @@ automatically when at least one other user plugin is installed besides Settings 
   mark when the release **pinned in this version** is newer than the installed one (an app without a pin
   would ask GitHub for its latest release instead: on page load / Refresh only, unauthenticated, cached
   10 min). ⋮ menu: Open, Details, Show folder, GitHub/release page, remove older AppImage copies (to the
-  trash). Updates and uninstalls of installed apps open **Maprisma Settings** at its Apps page (it swaps
-  running apps safely). Catalog apps that aren't installed get **Install** for the release **pinned in
+  trash). Installed apps can use **Maprisma Settings** at its Apps page. Mail opens its own
+  updater in Settings. Without Maprisma Settings, a reviewed AppImage can be installed alongside
+  the previous file. Existing launchers stay unchanged. For other releases the button opens the
+  release page. Packages use the system updater. Catalog apps that aren't installed get **Install** for the release **pinned in
   this version** (`release_pins.py`: exact tag, AppImage file and SHA-256, reviewed with the plugin, as
   the Maprisma plugin pins its build): a visible terminal downloads that file into `~/Applications`,
   checks the pinned SHA-256 and never replaces a file. The update mark, Details and Release page name
@@ -391,8 +398,25 @@ are checked again inside the script. Nothing runs as root in the background.
   (see "Shell restart"). For Omarchy bar widgets that expose an
   `icon` setting in `shell.json`, edits go through `omarchy-shell shell setBarWidget`.
 
-The update check runs `git fetch origin HEAD` in each plugin checkout (as `omarchy plugin update` does)
-and counts the new commits; nothing is merged until you press Update.
+## Updates
+
+Open **Overview → Updates**, the header shortcut or **Settings → Updates**. Settings Manager
+can check on startup, daily or weekly while open. Choose **Off** to use **Check now** only.
+The first schedule follows your previous startup-check preference. **Install automatically**
+is off by default and applies only to Settings Manager. A manual check always leaves you in
+control. Profiles cannot enable automatic installation. There is no background service.
+
+The self-updater checks the official HTTPS origin and main branch in the installed plugin folder.
+It requires a clean checkout and a higher three-part manifest version for the same plugin.
+It fast-forwards to the checked commit, runs `omarchy-plugin-validate` and attempts to restore
+the previous commit if validation fails. Local builds ahead of the published branch are skipped.
+Reopen Settings Manager to load new code.
+
+**Review updates** takes you to the relevant list. Plugins use Omarchy's manual per-plugin
+or bulk update. The separate plugin startup switch checks other plugins without installing.
+Apps shows pending package versions, including packages without a launcher. Omarchy upgrades
+the whole system and Flatpaks can be updated separately. Maprisma Apps lists versions that
+could not be compared separately from available updates.
 
 All commands run with an argument list (no shell), a timeout and an output cap; one that hangs is ended
 with its process group. Text from manifests and system tools is cleaned before it is shown.
@@ -400,9 +424,10 @@ with its process group. Text from manifests and system tools is cleaned before i
 ## Network and capabilities
 
 - **Network:** the update check runs `git fetch` against each plugin checkout's `origin`, only when that
-  is an https URL (you can turn the check off in Settings). When you open or refresh a page:
+  is an https URL (you can turn the check off in Settings). The separate self-check fetches
+  the official main branch and can install a newer version if enabled. When you open or refresh a page:
   Maprisma Apps asks GitHub's releases API for the latest release of an app that has no pin (`curl`,
-  unauthenticated, cached 10 min; every catalog app with a release is pinned now) and Apps asks the update tools (`checkupdates`, `yay`/`paru -Qua`,
+  unauthenticated, cached 10 min; including installed Maprisma Mail) and Apps asks the update tools (`checkupdates`, `yay`/`paru -Qua`,
   `flatpak remote-ls --updates`). Everything else only when you click it: Update (Omarchy's `git pull`),
   the Maprisma Apps **Refresh** button (GitHub API: `orgs/maprisma/repos` and `users/uBruckhaus/repos`,
   2 MiB cap each), the **New Omarchy Plugins** Refresh button (the marketplace `registry.json` from
