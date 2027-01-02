@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -121,13 +118,7 @@ def collect_overview_snapshot() -> dict:
     except Exception:  # noqa: BLE001
         pass
     try:
-        st = os.statvfs(str(Path.home()))
-        total = int(st.f_frsize * st.f_blocks)
-        free = int(st.f_frsize * st.f_bavail)
-        if total > 0:
-            out["disk_total"] = total
-            out["disk_free"] = free
-            out["disk_pct"] = max(0.0, min(100.0, (1.0 - free / total) * 100.0))
+        out["disk_total"], out["disk_free"], out["disk_pct"] = system_core.system_space()
     except OSError:
         pass
     return out
@@ -262,8 +253,16 @@ class HomePages(PageGroup):
                 badge.set_valign(Gtk.Align.CENTER)
                 row.add_suffix(badge)
             row.add_suffix(Gtk.Image(icon_name="go-next-symbolic", pixel_size=14))
-            row.connect("activated", lambda *_a, pk=page_key: self.app.show_page(pk, return_to="home"))
-            status_group.add(row)
+            if page_key == "storage":
+                row.connect("activated", lambda *_: self.app.focus_setting("storage", "space", return_to="home"))
+            else:
+                row.connect("activated", lambda *_a, pk=page_key: self.app.show_page(pk, return_to="home"))
+            if warn:
+                alert = Adw.PreferencesGroup()
+                alert.add(row)
+                body.append(alert)
+            else:
+                status_group.add(row)
 
         theme_name = snap.get("theme") or _("Current theme")
         _nav_row("applications-graphics-symbolic", _("Theme"), theme_name, "theme")
@@ -284,7 +283,7 @@ class HomePages(PageGroup):
             )
         else:
             disk_sub = _("Drives, partitions, and memory")
-        _nav_row("drive-harddisk-symbolic", _("Storage & System"), disk_sub, "storage", warn=disk_pct >= 85.0)
+        _nav_row("drive-harddisk-symbolic", _("System filesystem"), disk_sub, "storage", warn=disk_pct >= 90.0)
 
         pending_plugins = int(getattr(self.app, "_pending_updates", 0) or 0)
         if pending_plugins > 0 and not self.app.system_page_hidden("plugins"):

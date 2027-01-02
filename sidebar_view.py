@@ -1,27 +1,21 @@
-"""Settings Manager: the sidebar, as Maprisma Settings' (flutter_app/lib/home.dart, `Sidebar`).
-
-The pages sit in group cards. A group with a name has a heading (its symbol in a small tinted
-square, the name, a count when folded or empty, the fold arrow, a ⋮ menu); one without a name a
-thin grab bar. Groups are dragged by their heading into another order, pages into another place or
-group (a line shows where it lands) or onto a heading (to that group's end). "New group" at the
-bottom: a click asks a name (may stay empty), a page dropped on it starts a group with it. A
-folded group still shows the page that is open. Right-click: group, page and background menus.
-
-The right edge is dragged to make the sidebar wider or narrower (saved; double-click: default),
-and the list scrolls sideways when the sidebar is narrower than its longest name, so no name is
-ever cut. The group logic itself is in sidebar_core (no GTK)."""
+"""Settings Manager sidebar. Browse and fold groups, or explicitly edit the saved layout."""
 
 from __future__ import annotations
 
-from gi.repository import Adw, Gdk, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 import sidebar_core as sc
 from i18n import _
-from ui_helpers import clear, guard_text_fields, label
+from ui_helpers import clear, disclosure, guard_text_fields, label
 
 PAGE_DRAG = "sbpage:"
 GROUP_DRAG = "sbgroup:"
-SIDE_EXTRA = 8 + 8 + 2      # the pane's left margin, the resize edge, a little room
+
+
+def caption(text, *classes):
+    return Gtk.Label(label=text, xalign=0, hexpand=True, wrap=True,
+                     wrap_mode=Pango.WrapMode.WORD_CHAR, lines=2, ellipsize=Pango.EllipsizeMode.END,
+                     tooltip_text=text, css_classes=list(classes))
 
 
 class SidebarView:
@@ -32,6 +26,7 @@ class SidebarView:
         self.rows: dict[str, Gtk.ListBoxRow] = {}
         self.lists: list[Gtk.ListBox] = []
         self.current = ""
+        self.editing = False
         self._drag_start = 0
         self._rebuild_pending = False
 
@@ -44,21 +39,24 @@ class SidebarView:
         header.set_margin_bottom(2)
         header.set_margin_start(14)
         header.set_margin_end(8)
-        title = label(_("Pages"), ("sm-dim", "caption"))
-        title.set_hexpand(True)
-        title.set_valign(Gtk.Align.CENTER)
-        header.append(title)
-        quick = Gtk.Button(icon_name="system-search-symbolic", tooltip_text=_("Quick search (Ctrl+K)"),
-                           css_classes=["flat"], valign=Gtk.Align.CENTER)
+        quick = Gtk.Button(tooltip_text=_("Quick search (Ctrl+K)"), hexpand=True)
+        content = Gtk.Box(spacing=6)
+        content.append(Gtk.Image(icon_name="system-search-symbolic"))
+        content.append(caption(_("Search")))
+        self.shortcut = Gtk.Label(label="Ctrl+K", css_classes=["caption", "dim-label"])
+        content.append(self.shortcut)
+        quick.set_child(content)
         quick.connect("clicked", lambda *_: app.open_quick_search())
         header.append(quick)
+        self.edit_button = Gtk.Button(label=_("Edit"), tooltip_text=_("Edit sidebar"), css_classes=["flat"])
+        self.edit_button.connect("clicked", lambda *_: self.toggle_edit())
+        self.edit_button.get_child().set_ellipsize(3)
+        self.edit_button.get_child().set_max_width_chars(10)
+        header.append(self.edit_button)
 
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["sm-sidebar"])
-        # Sideways only when a name is longer than the sidebar is wide (labels are never cut).
-        self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC, vexpand=True)
+        self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
         self.scroll.set_child(self.box)
-        # The sideways scrollbar stays visible while there is something to scroll to (as Maprisma's).
-        self.scroll.get_hadjustment().connect("changed", self._sideways_changed)
         background = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         background.connect("pressed", self._background_pressed)
         self.scroll.add_controller(background)
@@ -89,21 +87,18 @@ class SidebarView:
         outer.connect("map", lambda *_: self.apply_width())
         return outer
 
-    def _sideways_changed(self, adj) -> None:
-        wider = adj.get_upper() - adj.get_page_size() > 1
-        if self.scroll.get_overlay_scrolling() == wider:
-            self.scroll.set_overlay_scrolling(not wider)
-
-    # --- width ------------------------------------------------------------------------------
+    def toggle_edit(self):
+        self.editing = not self.editing
+        self.edit_button.set_label(_("Done") if self.editing else _("Edit"))
+        self.edit_button.set_tooltip_text(_("Done") if self.editing else _("Edit sidebar"))
+        self.rebuild()
 
     def wanted_width(self) -> int:
-        """The width the user dragged, else one wide enough that every name fits."""
         saved = self.app.settings.get("sidebar_width")
         if saved is not None:
             return sc.clamp_width(saved)
-        # the list's own width plus what is around it (the card's margin, the resize edge)
-        need = self.box.measure(Gtk.Orientation.HORIZONTAL, -1)[0] + SIDE_EXTRA
-        return sc.fitting_width(need)
+        width = self.app.window.get_width() or self.app.window.get_default_size()[0]
+        return min(300, max(240, round(0.30 * width)))
 
     def apply_width(self) -> None:
         split = getattr(self.app, "split_view", None)
@@ -113,7 +108,9 @@ class SidebarView:
         win_w = window.get_width() if window is not None else 0
         if win_w <= 0 and window is not None:
             win_w = window.get_default_size()[0]
-        width = sc.effective_width(self.wanted_width(), win_w)
+        width = self.wanted_width() if split.get_collapsed() else sc.effective_width(self.wanted_width(), win_w)
+        self.shortcut.set_visible(width >= 250 and self.edit_button.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+                                  + 175 < width)
         if split.get_min_sidebar_width() != width or split.get_max_sidebar_width() != width:
             split.set_min_sidebar_width(width)
             split.set_max_sidebar_width(width)
@@ -147,6 +144,8 @@ class SidebarView:
     def groups(self) -> list[sc.Group]:
         """The groups as shown (hidden pages and hidden groups left out unless Show Hidden is on)."""
         show_all = getattr(self.app, "_show_hidden_sidebar", False)
+        if self.editing:
+            return sc.visible(self.app.settings["sidebar_groups"], self.app.system_page_hidden, True)
         return sc.visible(self.app.settings["sidebar_groups"], self.app.page_hidden,
                           include_hidden_groups=show_all)
 
@@ -182,6 +181,13 @@ class SidebarView:
         self._close_popover()
         clear(self.box)
         self.rows = {}
+        self.pins = {}
+        self.folds = {}
+        if self.editing:
+            presets = Gtk.Button(child=caption(_("Sidebar presets")), css_classes=["flat"])
+            presets.connect("clicked", lambda b: self._presets(b, 5, b.get_height()))
+            self.box.append(presets)
+            self.box.append(caption(_("Changes save automatically"), "caption", "dim-label"))
         self.lists = []
         self.app.updates_pill = None
         stack = getattr(self.app, "stack", None)
@@ -197,15 +203,16 @@ class SidebarView:
             # Hide a group automatically if all its pages were user-hidden (unless Show Hidden is on or it contains settings).
             if not g.pages and "settings" not in g.pages:
                 full_g = next((fg for fg in self.app.settings["sidebar_groups"] if fg.id == g.id), None)
-                if full_g and any(not self.app.system_page_hidden(p) for p in full_g.pages) and not getattr(self.app, "_show_hidden_sidebar", False):
+                if not self.editing and full_g and any(not self.app.system_page_hidden(p) for p in full_g.pages) and not getattr(self.app, "_show_hidden_sidebar", False):
                     continue
             self.box.append(self._card(groups, gi))
             shown_cards += 1
         if shown_cards == 0 and not pinned:
             self.box.append(self._all_hidden_card())
-        self.box.append(self._new_group_button())
+        if self.editing:
+            self.box.append(self._new_group_button())
         hidden_count = self.app.user_hidden_count()
-        if hidden_count > 0 or getattr(self.app, "_show_hidden_sidebar", False):
+        if not self.editing and (hidden_count > 0 or getattr(self.app, "_show_hidden_sidebar", False)):
             self.box.append(self._hidden_footer(hidden_count))
         self.select(self.current)
         self.apply_width()
@@ -230,13 +237,10 @@ class SidebarView:
             row.page = key
             rbox = Gtk.Box(spacing=8)
             rbox.append(Gtk.Image(icon_name=icon, pixel_size=16))
-            rbox.append(label(_(name)))
+            rbox.append(caption(_(name)))
             row.set_child(rbox)
-            click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-            click.connect("pressed", lambda _g, _n, x, y, r=row, k=key: self._menu(
-                r, x, y, [(_("Unpin"), lambda p=k: self.app.toggle_page_pinned(p), True)]
-            ))
-            row.add_controller(click)
+            self.pins[key] = row
+            self._right_click(row, lambda x, y, r=row, k=key: self._browse_menu(r, x, y, k))
             box.append(row)
         self.lists.append(box)
         card.append(box)
@@ -264,21 +268,24 @@ class SidebarView:
         toggle_lbl = _("Hide hidden") if show_all else _("{0} hidden").format(hidden_count)
         toggle_btn = Gtk.Button(label=toggle_lbl, css_classes=["flat", "caption"], hexpand=True)
         toggle_btn.get_child().set_xalign(0)
+        toggle_btn.get_child().set_ellipsize(3)
         toggle_btn.connect("clicked", lambda *_: self.app.toggle_show_hidden_sidebar())
         restore_btn = Gtk.Button(label=_("Restore"), css_classes=["flat", "caption"])
+        restore_btn.get_child().set_ellipsize(3)
+        restore_btn.set_tooltip_text(_("Restore"))
         restore_btn.connect("clicked", lambda *_: self.app.restore_hidden_sidebar())
         row.append(toggle_btn)
         row.append(restore_btn)
         return row
 
     def select(self, key: str) -> None:
-        """Mark the open page; a folded group shows the open page, so it is drawn again."""
-        if key != self.current and key and any(g.collapsed for g in self.groups()):
-            self.current = key
-            self.rebuild_later()
-            return
         self.current = key
-        row = self.rows.get(key)
+        for pages, reveal, current in self.folds.values():
+            show = not reveal.get_reveal_child() and key in pages and key not in self.pins
+            if show:
+                current.set_label(_(self.page_map[key][1]))
+            current.set_visible(show)
+        row = self.pins.get(key) or self.rows.get(key)
         for box in self.lists:
             if row is not None and row.get_parent() is box:
                 if box.get_selected_row() is not row:
@@ -290,19 +297,40 @@ class SidebarView:
         g = groups[gi]
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["sm-group"])
         card.append(self._heading(groups, gi))
-        shown = [p for p in g.pages if not g.collapsed or p == self.current]
-        if shown:
-            box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["sm-sidebar-list"])
-            # Navigation on activation (click, Enter), not selection: GTK selects the focused row
-            # again when the window gets the focus, which would jump back from any other page.
-            box.connect("row-activated", self.app.on_sidebar)
-            for page in shown:
-                box.append(self._page_row(groups, gi, page))
-            self.lists.append(box)
-            card.append(box)
-        if not g.pages and not g.collapsed:
-            card.append(self._empty_zone(g.id))
+        box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["sm-sidebar-list"])
+        box.connect("row-activated", self.app.on_sidebar)
+        for page in g.pages:
+            box.append(self._page_row(groups, gi, page))
+        self.lists.append(box)
+        if not g.pages and self.editing:
+            box.append(self._empty_zone(g.id))
+        reveal = disclosure(self.app, box, not g.collapsed or not g.shown)
+        card.append(reveal)
+        current = caption("", "sm-current", "heading")
+        card.append(current)
+        self.folds[g.id] = (g.pages, reveal, current)
         return card
+
+    def _toggle_group(self, gid, head, arrow, count):
+        groups = self.app.settings["sidebar_groups"]
+        idx = sc.index_of(groups, gid)
+        if idx is None:
+            return
+        changed = sc.toggled(groups, idx)
+        self.app.set_groups(changed, rebuild=False)
+        active = not changed[idx].collapsed
+        arrow.set_from_icon_name("pan-down-symbolic" if active else "pan-end-symbolic")
+        count.set_visible(not active or not changed[idx].pages)
+        head.update_state([Gtk.AccessibleState.EXPANDED], [active])
+        self.folds[gid][1].set_reveal_child(active)
+        self.select(self.current)
+
+    def _browse_menu(self, parent, x, y, key):
+        pinned = key in self.app.settings.get("sidebar_pinned", [])
+        self._menu(parent, x, y, [
+            (_("Unpin") if pinned else _("Pin to top"), lambda: self.app.toggle_page_pinned(key), True),
+            (_("Done") if self.editing else _("Edit sidebar"), self.toggle_edit, True),
+        ])
 
     def _page_row(self, groups: list[sc.Group], gi: int, key: str) -> Gtk.ListBoxRow:
         gid = groups[gi].id
@@ -311,7 +339,15 @@ class SidebarView:
         row.page = key
         box = Gtk.Box(spacing=8)
         box.append(Gtk.Image(icon_name=icon, pixel_size=16))
-        box.append(label(_(name)))
+        box.append(caption(_(name)))
+        if self.editing:
+            if key in self.app.settings.get("hidden_pages", []) or groups[gi].hidden:
+                box.append(Gtk.Image(icon_name="view-conceal-symbolic", tooltip_text=_("Hidden")))
+            more = Gtk.Button(icon_name="view-more-symbolic", css_classes=["flat"],
+                              tooltip_text=_("Edit sidebar"))
+            more.connect("clicked", lambda b: self._page_menu(b, 0, b.get_height(), gid, key))
+            box.prepend(Gtk.Image(icon_name="list-drag-handle-symbolic", css_classes=["dim-label"]))
+            box.append(more)
         if key == "plugins":
             pending = self.app._pending_updates
             pill = label(str(pending) if pending else "", ("sm-pill",))
@@ -323,6 +359,9 @@ class SidebarView:
         row.set_child(box)
         self.rows[key] = row
 
+        if not self.editing:
+            self._right_click(row, lambda x, y: self._browse_menu(row, x, y, key))
+            return row
         self._drag_source(row, PAGE_DRAG + key)
         target = self._drop_target(row)
 
@@ -374,29 +413,44 @@ class SidebarView:
             square.append(Gtk.Image(icon_name=sc.group_icon(g), pixel_size=15, width_request=24,
                                     halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER))
             head.append(square)
-            name = label(g.shown, ("sm-group-name",))
+            name = caption(g.shown, "sm-group-name")
             name.set_hexpand(True)
             name.set_valign(Gtk.Align.CENTER)
             head.append(name)
             tail = Gtk.Box(spacing=2, valign=Gtk.Align.CENTER)
-            if g.collapsed or not g.pages:
-                tail.append(label(str(len(g.pages)), ("sm-group-count",)))
-            tail.append(Gtk.Image(icon_name="pan-end-symbolic" if g.collapsed else "pan-down-symbolic",
-                                  pixel_size=16, css_classes=["sm-dim"]))
+            count = label(str(len(g.pages)), ("sm-group-count",))
+            count.set_visible(g.collapsed or not g.pages)
+            tail.append(count)
+            arrow = Gtk.Image(icon_name="pan-end-symbolic" if g.collapsed else "pan-down-symbolic",
+                              pixel_size=16, css_classes=["sm-dim"])
+            tail.append(arrow)
+            if g.hidden:
+                tail.append(Gtk.Image(icon_name="view-conceal-symbolic", tooltip_text=_("Hidden")))
             more = Gtk.Button(icon_name="view-more-symbolic", css_classes=["flat", "sm-group-menu"],
                               tooltip_text=_("Group actions"), valign=Gtk.Align.CENTER)
             more.connect("clicked", lambda b: self._group_menu(b, b.get_width() / 2, b.get_height(), gid))
-            tail.append(more)
             head.append(tail)
-            head.set_tooltip_text(_("Click to fold · drag to move the group · right-click for its menu"))
-            click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
-            click.connect("released", lambda _g, n, _x, _y: self.act(gid, sc.toggled) if n == 1 else None)
-            head.add_controller(click)
+            head = Gtk.Button(child=head, css_classes=["flat"], hexpand=True)
+            head.update_state([Gtk.AccessibleState.EXPANDED], [not g.collapsed])
+            head.connect("clicked", lambda btn: self._toggle_group(gid, btn, arrow, count))
+            if not self.editing:
+                self._right_click(head, lambda x, y: self._menu(head, x, y, [
+                    (_("Edit sidebar"), self.toggle_edit, True)]))
+                return head
+            wrapper = Gtk.Box()
+            wrapper.append(head)
+            wrapper.append(more)
+            head = wrapper
         else:
             head = Gtk.Box(css_classes=["sm-group-grab"], height_request=12)
             head.append(Gtk.Box(css_classes=["sm-grab-bar"], hexpand=True, halign=Gtk.Align.CENTER,
                                 valign=Gtk.Align.CENTER, width_request=28, height_request=3))
-            head.set_tooltip_text(_("Drag to move the group · right-click for its menu"))
+            if not self.editing:
+                head.set_visible(False)
+                return head
+            more = Gtk.Button(icon_name="view-more-symbolic", tooltip_text=_("Group actions"), css_classes=["flat"])
+            more.connect("clicked", lambda b: self._group_menu(b, 0, b.get_height(), gid))
+            head.append(more)
         head.set_cursor(Gdk.Cursor.new_from_name("grab"))
         self._drag_source(head, GROUP_DRAG + str(gid))
         target = self._drop_target(head)
@@ -446,7 +500,7 @@ class SidebarView:
                             tooltip_text=_("New group (or drop a page here to start one with it)"))
         inner = Gtk.Box(spacing=8)
         inner.append(Gtk.Image(icon_name=sc.NEW_GROUP_ICON, pixel_size=16))
-        inner.append(label(_("New group")))
+        inner.append(caption(_("New group")))
         button.set_child(inner)
         button.connect("clicked", lambda *_: self.new_group())
         button.set_sensitive(sc.can_add(self.app.settings["sidebar_groups"]))
@@ -499,9 +553,25 @@ class SidebarView:
         click.connect("pressed", pressed)
         widget.add_controller(click)
 
+        keys = Gtk.EventControllerKey()
+
+        def menu_key(_ctrl, key, _code, state):
+            if key == Gdk.KEY_Menu or (key == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK):
+                show(widget.get_width() / 2, widget.get_height() / 2)
+                return True
+            return False
+        keys.connect("key-pressed", menu_key)
+        widget.add_controller(keys)
+
     def _background_pressed(self, gesture, _n, x, y):
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        self._menu(self.scroll, x, y, [
+        if self.editing:
+            self._presets(self.scroll, x, y)
+        else:
+            self._menu(self.scroll, x, y, [(_("Edit sidebar"), self.toggle_edit, True)])
+
+    def _presets(self, parent, x, y):
+        self._menu(parent, x, y, [
             (_("New group…"), lambda: self.new_group(), sc.can_add(self.app.settings["sidebar_groups"])),
             (_("Everyday sidebar"), lambda: self.app.apply_sidebar_preset("everyday"), True),
             (_("Power User sidebar"), lambda: self.app.apply_sidebar_preset("power"), True),
@@ -548,6 +618,11 @@ class SidebarView:
                 items.append((_("Move to “{0}”").format(sc.label(groups, i)),
                               lambda tid=other.id: self.move_page_to(page, tid), True))
         index = groups[gi].pages.index(page)
+        items[2:2] = [
+            (_("Move up"), lambda: self.act(gid, lambda gs, i: sc.moved_page(gs, page, i, index - 1), page), index > 0),
+            (_("Move down"), lambda: self.act(gid, lambda gs, i: sc.moved_page(gs, page, i, index + 2), page),
+             index < len(groups[gi].pages) - 1),
+        ]
         can_add_group = sc.can_add(self.app.settings["sidebar_groups"])
         items += [
             (_("Start a new group below"),
@@ -599,7 +674,10 @@ class SidebarView:
             btn.get_child().set_xalign(0)
             btn.connect("clicked", lambda _b, cb=callback: choose(cb))
             box.append(btn)
-        popover.set_child(box)
+        scroll = Gtk.ScrolledWindow(max_content_height=400, propagate_natural_height=True,
+                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.set_child(box)
+        popover.set_child(scroll)
         self.popover = popover
 
         def cleanup(p):

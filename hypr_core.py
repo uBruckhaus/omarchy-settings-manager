@@ -1276,7 +1276,71 @@ def _parse_kb_options_string(raw: str) -> tuple[str, str]:
     return caps, compose
 
 
-def read_input() -> dict:
+def _live_monitor(entry):
+    """Only fields explicitly reported by the compositor. Never guess HDR or VRR policy."""
+    result = {}
+    if isinstance(entry.get("disabled"), bool):
+        result["enabled"] = not entry["disabled"]
+    for field in ("scale", "transform"):
+        if _is_finite_number(entry.get(field)):
+            result[field] = entry[field]
+    if all(_is_real_int(entry.get(k)) for k in ("x", "y")):
+        result["position"] = f"{entry['x']}x{entry['y']}"
+    if all(_is_real_int(entry.get(k)) for k in ("width", "height")) and _is_finite_number(entry.get("refreshRate")):
+        result["mode"] = f"{entry['width']}x{entry['height']}@{entry['refreshRate']:.2f}"
+    if isinstance(entry.get("mirrorOf"), str):
+        result["mirror"] = "" if entry["mirrorOf"] == "none" else entry["mirrorOf"]
+    if isinstance(entry.get("hdr"), bool):
+        result["hdr"] = entry["hdr"]
+    if _is_real_int(entry.get("vrr")):
+        result["vrr"] = entry["vrr"]
+    return result
+
+
+def compare_overrides(*, cancelled=lambda: False):
+    """Compare only managed keys. A missing live reading is distinct from a default value."""
+    state = read_managed_state()
+    changes = []
+
+    def add(page, key, saved, live, output=""):
+        if isinstance(saved, (dict, list)) or saved is None:
+            return
+        if key == "mode" and isinstance(saved, str) and "@" in saved and live:
+            try:
+                resolution, rate = saved.split("@")
+                saved = f"{resolution}@{float(rate):.2f}"
+            except ValueError:
+                live = None
+        if key in ("position", "scale", "mode") and str(saved).startswith(("auto", "preferred", "high")):
+            live = None
+        matches = None if live is None else saved == live
+        if type(saved) is float and _is_finite_number(live):
+            matches = math.isclose(saved, live, abs_tol=0.0001)
+        changes.append(dict(page=page, output=output, key=key, saved=saved, live=live, matches=matches))
+
+    if state.get("monitors"):
+        ok, data, _err = _hyprctl_json(["monitors", "all"], timeout=5)
+        monitors = {m["name"]: _live_monitor(m) for m in data if isinstance(m, dict) and valid_output(m.get("name"))} \
+            if ok and isinstance(data, list) else {}
+        for output, config in state["monitors"].items():
+            if valid_output(output) and isinstance(config, dict):
+                for key, saved in config.items():
+                    if key in _MONITOR_ALLOWED_KEYS:
+                        add("displays", key, saved, monitors.get(output, {}).get(key), output)
+    if state.get("input") and not cancelled():
+        live = read_input(live_only=True, cancelled=cancelled)
+        for key, saved in state["input"].items():
+            if key in _INPUT_ALLOWED_KEYS:
+                add("input", key, saved, live.get(key))
+    for key, saved in state.get("effects", {}).items():
+        if cancelled():
+            break
+        live = _live_effect(key)
+        add("appearance", key, saved, live if effects.OPTIONS[key].accepts(live) else None)
+    return changes
+
+
+def read_input(*, live_only=False, cancelled=lambda: False) -> dict:
     """Combine live `hyprctl devices -j` + `hyprctl getoption` with saved input overrides."""
     result = {
         "kb_layout": "us",
@@ -1301,7 +1365,9 @@ def read_input() -> dict:
         "tp_natural_scroll": True,
     }
 
-    ok_dev, devices, _err = _hyprctl_json(["devices"], timeout=5.0)
+    if live_only:
+        result = {}
+    ok_dev, devices, _err = (False, None, "") if live_only else _hyprctl_json(["devices"], timeout=5.0)
     if ok_dev and isinstance(devices, dict):
         mice = devices.get("mice") if isinstance(devices.get("mice"), list) else []
         for mouse in mice:
@@ -1358,6 +1424,8 @@ def read_input() -> dict:
         ("input:touchpad:natural_scroll", "tp_natural_scroll", "bool"),
     )
     for hypr_key, out_key, kind in opt_map:
+        if cancelled():
+            break
         val = _hyprctl_option(hypr_key)
         if val is None:
             continue
@@ -1365,13 +1433,15 @@ def read_input() -> dict:
             result[out_key] = val
         elif kind == "float" and _is_finite_number(val):
             result[out_key] = round(float(val), 4)
-        elif kind == "bool" and isinstance(val, bool):
-            result[out_key] = val
+        elif kind == "bool" and val in (0, 1):
+            result[out_key] = bool(val)
         elif kind == "boolish" and (isinstance(val, bool) or _is_real_int(val)):
             result[out_key] = bool(val)
         elif kind == "accel" and isinstance(val, str) and val in ACCEL_PROFILES:
             result[out_key] = val
 
+    if live_only:
+        return result
     saved = read_managed_state().get("input", {})
     if isinstance(saved, dict):
         for key, value in saved.items():

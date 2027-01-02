@@ -289,7 +289,7 @@ class DesktopPages:
 
         switcher = Adw.ViewSwitcher(
             stack=view_stack,
-            policy=Adw.ViewSwitcherPolicy.WIDE,
+            policy=Adw.ViewSwitcherPolicy.NARROW,
             halign=Gtk.Align.CENTER,
         )
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.CENTER)
@@ -390,6 +390,7 @@ class DesktopPages:
             "notify::active",
             lambda r, _p, prev=wifi_enabled: self._act_wifi_toggle(r, r.get_active(), prev),
         )
+        wifi_row.set_name("sm-wifi")
         radio_group.add(wifi_row)
         self._conn_groups.append(radio_group)
 
@@ -457,6 +458,7 @@ class DesktopPages:
                     lambda _b, n=name, up=not active: self._act_connection_toggle(n, up, is_wifi=False),
                 )
                 row.add_suffix(btn)
+                btn.set_name("sm-vpn")
                 vpn_group.add(row)
             self._conn_groups.append(vpn_group)
 
@@ -466,7 +468,7 @@ class DesktopPages:
         if not known_wifi:
             known_group.add(Adw.ActionRow(title=_("No saved Wi-Fi networks")))
         else:
-            for item in known_wifi:
+            for item in sorted(known_wifi, key=lambda it: not (isinstance(it, dict) and it.get("active"))):
                 if not isinstance(item, dict):
                     continue
                 name = str(item.get("name") or "")
@@ -486,8 +488,6 @@ class DesktopPages:
                     subtitle=escape(" · ".join(sub_parts)) if sub_parts else _("Saved"),
                 )
                 row.add_prefix(Gtk.Image(icon_name=_wifi_signal_icon(signal if isinstance(signal, int) else None)))
-                if active:
-                    row.add_suffix(label(_("Connected"), ("sm-pill",)))
                 act_btn = Gtk.Button(
                     label=_("Disconnect") if active else _("Connect"),
                     valign=Gtk.Align.CENTER,
@@ -505,14 +505,15 @@ class DesktopPages:
                     )
                 row.add_suffix(act_btn)
 
-                forget_btn = Gtk.Button(
-                    icon_name="user-trash-symbolic",
-                    css_classes=["flat"],
-                    valign=Gtk.Align.CENTER,
-                    tooltip_text=_("Forget network"),
-                )
-                forget_btn.connect("clicked", lambda _b, n=name, s=ssid: self._confirm_forget_wifi(n, s))
-                row.add_suffix(forget_btn)
+                menu = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text=_("Actions"),
+                                      css_classes=["flat"], valign=Gtk.Align.CENTER)
+                popover = Gtk.Popover()
+                forget = Gtk.Button(label=_("Forget network"), css_classes=["flat"])
+                forget.connect("clicked", lambda _b, p=popover, n=name, s=ssid:
+                               (p.popdown(), self._confirm_forget_wifi(n, s)))
+                popover.set_child(forget)
+                menu.set_popover(popover)
+                row.add_suffix(menu)
                 known_group.add(row)
         self._conn_groups.append(known_group)
 
@@ -1238,7 +1239,7 @@ class DesktopPages:
             title=_("Animation preset"),
             subtitle=_("Fill recommended speeds, then click Apply."),
         )
-        preset_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        preset_box = action_wrap()
         for pkey, plabel in (
             ("snappy", _("Snappy")),
             ("balanced", _("Balanced")),
@@ -1253,6 +1254,7 @@ class DesktopPages:
 
         self._anim_master = Adw.SwitchRow(title=_("Enable animations"), active=True)
         self._anim_master.connect("notify::active", lambda *_: self._update_anim_sensitivity())
+        self._anim_master.set_name("sm-animations")
         anim_group.add(self._anim_master)
 
         self._anim_win_en = Adw.SwitchRow(title=_("Window animations"), active=True)
@@ -1311,7 +1313,7 @@ class DesktopPages:
 
         box.append(anim_group)
 
-        apply_row = Gtk.Box(halign=Gtk.Align.END, spacing=8)
+        apply_row = action_wrap(8)
         reset_btn = Gtk.Button(label=_("Reset animations"))
         reset_btn.connect("clicked", lambda *_: self._confirm_reset_animations())
         apply_row.append(reset_btn)
@@ -1444,6 +1446,7 @@ class DesktopPages:
                 spin.connect("activate", commit)
                 apply.connect("clicked", commit)
                 row.add_suffix(apply)
+            row.set_name("sm-effect-" + key)
             if saved:
                 reset = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=_("Reset"),
                                    valign=Gtk.Align.CENTER)
@@ -1675,6 +1678,9 @@ class DesktopPages:
         """A group plus its inline error line (the last error of this group, if any)."""
         section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         group = Adw.PreferencesGroup(title=title, description=description)
+        if key in ("fonts", "cursor", "text_size"):
+            group.set_name("sm-" + key)
+            group.set_focusable(True)
         section.append(group)
         err = label(self._ap_errors.get(key, ""), ("error",), wrap=True)
         err.set_visible(bool(self._ap_errors.get(key)))
@@ -2251,6 +2257,8 @@ class DesktopPages:
         box = page_box()
 
         reset_btn = Gtk.Button(label=_("Reset to defaults"), valign=Gtk.Align.CENTER)
+        reset_btn.get_child().set_wrap(True)
+        reset_btn.get_child().set_max_width_chars(21)
         reset_btn.connect("clicked", lambda *_: self._confirm_reset_input())
         box.append(make_header_row(
             _("Configure keyboard layouts, mouse pointer, and touchpad behavior."),
@@ -2389,6 +2397,30 @@ class DesktopPages:
         tp_group.add(self._inp_tp_natural)
 
         box.append(tp_group)
+        self._inp_kb1.set_name("sm-kb_layout")
+        self._inp_kb2.set_name("sm-kb_layout2")
+        self._inp_caps.set_name("sm-caps_option")
+        self._inp_compose.set_name("sm-compose_option")
+        self._inp_delay.set_name("sm-repeat_delay")
+        self._inp_rate.set_name("sm-repeat_rate")
+        self._inp_numlock.set_name("sm-numlock_by_default")
+        self._inp_left_handed.set_name("sm-left_handed")
+        self._inp_sensitivity.set_name("sm-sensitivity")
+        self._inp_accel.set_name("sm-accel_profile")
+        self._inp_mouse_scroll.set_name("sm-mouse_scroll_factor")
+        self._inp_mouse_natural.set_name("sm-mouse_natural_scroll")
+        self._inp_tp_dwt.set_name("sm-tp_disable_while_typing")
+        self._inp_tp_tap.set_name("sm-tp_tap_to_click")
+        self._inp_tp_drag.set_name("sm-tp_tap_and_drag")
+        self._inp_tp_drag_lock.set_name("sm-tp_drag_lock")
+        self._inp_tp_clickfinger.set_name("sm-tp_clickfinger")
+        self._inp_tp_scroll.set_name("sm-tp_scroll_factor")
+        self._inp_tp_natural.set_name("sm-tp_natural_scroll")
+
+        test = Gtk.Entry(placeholder_text=_("Test typing here"), secondary_icon_name="edit-clear-symbolic")
+        test.connect("icon-release", lambda *_: test.set_text(""))
+        test.connect("unmap", lambda *_: test.set_text(""))
+        box.append(test)
 
         apply_row = Gtk.Box(halign=Gtk.Align.END)
         apply_btn = Gtk.Button(label=_("Apply"), css_classes=["suggested-action"])
@@ -2659,6 +2691,8 @@ class DesktopPages:
                 self._act_set_default_app(ck, chosen_id, row, st, prev_idx)
 
             combo.connect("notify::selected", on_selected)
+            if cat_key == system_core.DEFAULT_CATEGORIES[0][0]:
+                combo.set_name("sm-defaults")
             def_group.add(combo)
 
         self._apps_groups.append(def_group)
@@ -2666,6 +2700,7 @@ class DesktopPages:
         # Startup applications group
         autostart = data.get("autostart") if isinstance(data.get("autostart"), list) else []
         add_btn = Gtk.Button(label=_("Add…"), valign=Gtk.Align.CENTER)
+        add_btn.set_name("sm-startup")
         add_btn.connect("clicked", lambda *_: self._open_add_autostart_dialog())
         start_group = Adw.PreferencesGroup(
             title=_("Startup applications"),

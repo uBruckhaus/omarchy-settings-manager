@@ -207,6 +207,9 @@ def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
             ".sm-log { font-family: monospace; font-size: 0.85em; }\n"
             f".sm-drop {{ box-shadow: inset 0 2px {accent}; }}\n"
             ".sm-dragging { opacity: 0.4; }\n"
+            f".sm-sidebar .sm-current {{ padding: 6px 12px; background-color: alpha({accent}, 0.18); }}\n"
+            f".sm-found {{ outline: 2px solid {accent}; outline-offset: -3px; }}\n"
+            f".sm-found-tint {{ background-color: alpha({accent}, 0.18); }}\n"
             # The Corners setting: cards, lists, buttons and fields.
             f"list.boxed-list, .card {{ border-radius: {radius}px; }}\n"
             f"list.boxed-list > row:first-child {{ border-top-left-radius: {radius}px; border-top-right-radius: {radius}px; }}\n"
@@ -214,6 +217,7 @@ def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
             f"window#settingsmanager-window button:not(.circular), window#settingsmanager-window entry "
             f"{{ border-radius: {min(radius, 12)}px; }}\n"
             + (
+                ".sm-found { transition: background-color 140ms ease-out; }\n"
                 ".sm-sidebar row, .sm-group-head, .sm-bar-chip, .sm-icon-chip, .sm-icon-tile { "
                 "transition: background-color 140ms cubic-bezier(0.25, 1, 0.5, 1), "
                 "border-color 140ms cubic-bezier(0.25, 1, 0.5, 1), "

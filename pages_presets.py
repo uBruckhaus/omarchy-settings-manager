@@ -479,7 +479,17 @@ class PresetsPages(PageGroup):
             else:
                 desc = _("Following the All Workspaces default.")
 
-        grp = Adw.PreferencesGroup(title=title, description=desc)
+        counts = self.live.get("window_counts") or {}
+        affected = [w for w in counts if (w == ws if ws else not presets_core.is_manual(self.store, w)
+                    and not presets_core.has_custom_cap(self.store, w)
+                    and not presets_core.has_custom_preset(self.store, w))]
+        if self.live.get("ok") and affected:
+            preview = " · ".join(_("Workspace {0}").format(w) + " · " +
+                                ngettext("{0} window", "{0} windows", counts[w]).format(counts[w])
+                                for w in sorted(affected) if counts[w])
+            if preview:
+                desc += "\n" + preview
+        grp = Adw.PreferencesGroup(title=title, description=escape(desc))
 
         # Window limit 1-4 row
         cap_row = Adw.ActionRow(

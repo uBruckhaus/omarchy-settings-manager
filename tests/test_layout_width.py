@@ -27,7 +27,7 @@ def _no_core():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def probe(width: int, scale: float) -> dict:
+def probe(width: int, scale: float, *, populated=False, language="en") -> dict:
     with tempfile.TemporaryDirectory(prefix="sm-layout-") as tmp:
         runtime = os.path.join(tmp, "run")
         home = os.path.join(tmp, "home")
@@ -39,7 +39,7 @@ def probe(width: int, scale: float) -> dict:
                    XDG_DATA_HOME=os.path.join(home, ".local/share"), XDG_STATE_HOME=os.path.join(home, ".local/state"),
                    XDG_CACHE_HOME=os.path.join(home, ".cache"), LANG="C.UTF-8", GSETTINGS_BACKEND="memory",
                    GDK_BACKEND="broadway", BROADWAY_DISPLAY=display, GSK_RENDERER="cairo", GTK_A11Y="none",
-                   PROBE_WIDTH=str(width), PROBE_SCALE=str(scale))
+                   PROBE_WIDTH=str(width), PROBE_SCALE=str(scale), TEST_LANG=language)
         server = subprocess.Popen([BROADWAYD, "--unixsocket", os.path.join(runtime, "broadway-http.sock"), display],
                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=_no_core)
         try:
@@ -48,7 +48,7 @@ def probe(width: int, scale: float) -> dict:
                 if server.poll() is not None or time.monotonic() > deadline:
                     raise AssertionError("gtk4-broadwayd did not start")
                 time.sleep(0.05)
-            out = subprocess.run([sys.executable, os.path.join(HERE, "layout_probe.py")], env=env,
+            out = subprocess.run([sys.executable, os.path.join(HERE, "redesign_probe.py" if populated else "layout_probe.py")], env=env,
                                  capture_output=True, text=True, timeout=60, preexec_fn=_no_core)
         finally:
             server.terminate()
@@ -57,6 +57,8 @@ def probe(width: int, scale: float) -> dict:
             except subprocess.TimeoutExpired:
                 server.kill()
                 server.wait(5)
+    if out.returncode or "Traceback" in out.stderr or "CRITICAL" in out.stderr or "Failed to set text" in out.stderr:
+        raise AssertionError(out.stderr[-2000:])
     for line in out.stdout.splitlines():
         if line.startswith("PROBE "):
             return json.loads(line[6:])
@@ -83,6 +85,9 @@ class PageWidthTest(unittest.TestCase):
         self.assertLess(header["row"], header["widest"] + 160)
         self.assertLess(header["widest"] + 160, header["sum"])
         self.assertTrue(header["first_is_description"])
+
+    def test_populated_navigation_and_storage(self):
+        self.assertEqual(probe(917, 1.36, populated=True, language="de"), {})
 
     def test_narrow_window_collapses_the_sidebar(self):
         self.check(560, 1.3636, collapsed=True)

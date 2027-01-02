@@ -30,6 +30,7 @@ from pathlib import Path
 
 import hypr_core
 import plugins_core as core
+from page_registry import PAGES
 
 HYPR_DIR = Path.home() / ".config/hypr"
 STATE_FILE = Path.home() / ".config/omarchy/settings-manager/shortcuts.json"
@@ -2471,26 +2472,7 @@ def leave_capture() -> None:
 
 # --- Installed applications & Omarchy plugins (for the "Application" target picker) --------------
 
-_SETTINGS_MANAGER_PAGES: tuple[tuple[str, str], ...] = (
-    ("system_apps", "Apps"),
-    ("shortcuts", "Shortcuts"),
-    ("network", "Network & Wireless"),
-    ("bluetooth", "Bluetooth"),
-    ("appearance", "Appearance"),
-    ("theme", "Theme"),
-    ("wallpaper", "Wallpaper"),
-    ("presets", "Presets"),
-    ("bar", "Bar"),
-    ("displays", "Displays"),
-    ("sound", "Sound"),
-    ("notifications", "Notifications"),
-    ("power", "Power"),
-    ("optimize", "Optimize"),
-    ("input", "Input devices"),
-    ("applications", "Applications"),
-    ("time", "Time & Language"),
-    ("settings", "Settings"),
-)
+_SETTINGS_MANAGER_PAGES = tuple((key, name) for key, name, _icon in PAGES)
 
 
 def _desktop_files_in(folder: Path) -> list[Path]:

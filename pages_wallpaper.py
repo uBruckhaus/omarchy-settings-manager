@@ -91,11 +91,13 @@ class WallpaperPages(PageGroup):
         self.hidden = Gtk.ToggleButton(icon_name="view-reveal-symbolic", tooltip_text=_("Show hidden"))
         self.hidden.connect("toggled", lambda *_: self.render_local())
         self.online = Gtk.ToggleButton(label=_("Search the web"))
+        self.online.set_name("sm-web")
+        self.online.set_tooltip_text(_("Search the web") + " · Ctrl+F")
         self.online.connect("toggled", self.toggle_web)
         for widget in (self.add, self.paste, self.hidden, self.online):
             row.append(widget)
         box.append(row)
-        self.filter = Gtk.SearchEntry(placeholder_text=_("Wallpaper"))
+        self.filter = Gtk.SearchEntry(placeholder_text=_("Filter local wallpapers"))
         self.filter.connect("search-changed", lambda *_: self.render_local())
         box.append(self.filter)
         self.build_search(box)
@@ -193,6 +195,7 @@ class WallpaperPages(PageGroup):
         self.options.set_subtitle(labels[index] if self.data["running"] else
                                   _("Add Theme Manager to the bar for automatic changes."))
         interval = Adw.ComboRow(title=_("Change the wallpaper"), model=Gtk.StringList.new(labels), selected=index)
+        interval.set_name("sm-slideshow")
         interval.connect("notify::selected", lambda w, _p: self.save(slideshow_minutes=auto.SLIDESHOW_CHOICES[w.get_selected()]))
         self.rows.append(interval)
         for title, key in ((_("A wallpaper for each workspace"), "workspace_wallpapers"),
@@ -609,8 +612,8 @@ class WallpaperPages(PageGroup):
             self.helper_note(helpers[idx])
 
     def helper_note(self, helper):
-        self.ask_note.set_text(_("On this PC: no tokens, nothing leaves it. Enter asks.") if helper.get("local")
-                               else _("Uses your {0} plan or tokens, only when you click Ask. Enter asks.").format(helper["name"]))
+        self.ask_note.set_text(_("Shared with Theme Manager") + " · " + (_("On this PC: no tokens, nothing leaves it. Enter asks.") if helper.get("local")
+                               else _("Uses your {0} plan or tokens, only when you click Ask. Enter asks.").format(helper["name"])))
         self.ask_btn.set_tooltip_text(_("Ask {0} for search words: it gets your words and this theme's name and colors; the search itself uses no tokens").format(helper["name"]))
 
     def set_helper(self, field, _param):

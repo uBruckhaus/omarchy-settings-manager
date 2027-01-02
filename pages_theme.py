@@ -1,7 +1,6 @@
 """Settings Manager: the Theme page (Omarchy themes; a port of Maprisma Settings' Theme page).
 
-A grid of the themes in small under a big preview of the selected one (a pointer resting on a
-card, a click or the arrow keys; else the one in use): its picture with ‹ › through its
+A grid of the themes in small under a big preview of the selected one (a click or the arrow keys; else the one in use): its picture with ‹ › through its
 wallpapers, name, dark/light mode, colours and Apply. Double-click or Enter applies too
 (`omarchy theme set`, through theme_core). Dark/Light/All narrows the grid; the theme in use is
 framed with a check, Theme Manager's favourites carry a star and its hidden themes stay out
@@ -37,7 +36,6 @@ from ui_helpers import clear, escape, guard_text_fields, label, make_header_row,
 
 CARD_SIZE = (320, 180)          # decode size of a card's picture
 BIG_SIZE = (960, 540)           # decode size of the big preview
-HOVER_SELECT_MS = 220           # a pointer resting this long on a card shows it in the big preview
 CACHE_TEXTURES = 160
 DECODERS = 2                    # decoder child processes at a time
 DEFAULT_CORNER = 8
@@ -217,9 +215,11 @@ class SideBySide(Gtk.Widget):
         """(first, second) widths side by side, or None when they go one above the other."""
         if width < self.wide_from:
             return None
-        first_nat = self.first.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+        first_min, first_nat = self.first.measure(Gtk.Orientation.HORIZONTAL, -1)[:2]
         second_min = self.second.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
         first_w = max(1, min(first_nat, width - self.spacing - second_min))
+        if first_w < first_min:
+            return None
         return first_w, max(1, width - first_w - self.spacing)
 
     def _first_width(self, width: int) -> int:
@@ -274,11 +274,6 @@ def _picture() -> Gtk.Picture:
     return picture
 
 
-def _animations() -> bool:
-    settings = Gtk.Settings.get_default()
-    return bool(settings.get_property("gtk-enable-animations")) if settings else False
-
-
 def _mode_icon(mode: str) -> str:
     return "weather-clear-symbolic" if mode == "light" else "weather-clear-night-symbolic"
 
@@ -301,7 +296,6 @@ class ThemeCard:
         self.picture_path = theme.get("preview") or (walls[0] if walls else None)
         self.wall_path = walls[0] if theme.get("preview") and walls else None
         self.flip_timer = 0
-        self.select_timer = 0
         self.hovered = False
 
         self.child = Gtk.FlowBoxChild()
@@ -378,9 +372,8 @@ class ThemeCard:
     def on_enter(self):
         self.cancel()
         self.hovered = True
-        self.select_timer = GLib.timeout_add(HOVER_SELECT_MS, self._hover_select)
         page = self.page
-        if self.wall_path and page.flip and page.delay > 0 and _animations():
+        if self.wall_path and page.flip and page.delay > 0 and page.app._animations_enabled():
             self.flip_timer = GLib.timeout_add(int(page.delay * 1000), self._flip)
 
     def on_leave(self):
@@ -390,19 +383,14 @@ class ThemeCard:
             self.stack.set_visible_child_name("preview")
 
     def cancel(self):
-        for name in ("select_timer", "flip_timer"):
-            source = getattr(self, name)
-            if source:
-                GLib.source_remove(source)
-                setattr(self, name, 0)
-
-    def _hover_select(self):
-        self.select_timer = 0
-        self.page.select(self.slug)
-        return False
+        if self.flip_timer:
+            GLib.source_remove(self.flip_timer)
+            self.flip_timer = 0
 
     def _flip(self):
         self.flip_timer = 0
+        if not self.page.app._animations_enabled():
+            return False
         texture = self.page.thumbs.get(self.wall_path, CARD_SIZE, self._got_wall)
         if texture is not None:
             self._got_wall(texture)
@@ -454,6 +442,7 @@ class ThemePages(PageGroup):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
 
         self.all_btn = Gtk.ToggleButton(label=_("All"), active=True)
+        self.all_btn.set_name("sm-theme-mode")
         self.dark_btn = Gtk.ToggleButton(label=_("Dark"), group=self.all_btn)
         self.light_btn = Gtk.ToggleButton(label=_("Light"), group=self.all_btn)
         self.mode_box = Gtk.Box(valign=Gtk.Align.CENTER, visible=False)
@@ -469,6 +458,7 @@ class ThemePages(PageGroup):
         fav_box.append(fav_icon)
         fav_box.append(Gtk.Label(label=_("Favorites")))
         self.fav_btn.set_child(fav_box)
+        self.fav_btn.set_name("sm-favorites")
         self.fav_btn.connect("toggled", lambda b: self._set_only_favorites(b.get_active()))
         self.hidden_btn = Gtk.ToggleButton(icon_name="view-reveal-symbolic", valign=Gtk.Align.CENTER, visible=False)
         self.hidden_btn.connect("toggled", lambda b: self._set_show_hidden(b.get_active()))
@@ -564,10 +554,22 @@ class ThemePages(PageGroup):
         self.apply_btn.set_child(self.apply_content)
         self.apply_btn.connect("clicked", lambda *_a: self.apply(self.big_slug))
         info.append(self.apply_btn)
+        gallery = Gtk.Button(label=_("Wallpaper"), halign=Gtk.Align.START)
+        gallery.connect("clicked", self._open_gallery)
+        info.append(gallery)
         big = SideBySide(self.big_frame, info)
         big.add_css_class("sm-theme-big")
         self.big_box = big
         return big
+
+    def _open_gallery(self, *_args):
+        page = self.app.wallpaper_pages
+        page.slug = self.big_slug
+        page.filter.set_text("")
+        was_loaded = "wallpaper" in self.app.loaded_pages
+        self.app.show_page("wallpaper", return_to="theme")
+        if was_loaded and not page.theme:
+            page.reload()
 
     def _install_css(self):
         radius = DEFAULT_CORNER
@@ -828,7 +830,7 @@ class ThemePages(PageGroup):
             self.big_index = 0
             self._show_source(new_theme=True)
             if (self.auto_rotate and self.delay > 0 and len(self.big_sources) > 1 and theme.get("preview")
-                    and _animations()):
+                    and self.app._animations_enabled()):
                 self.auto_timer = GLib.timeout_add(int(self.delay * 1000), self._auto_step)
         self._update_big()
 
@@ -886,7 +888,9 @@ class ThemePages(PageGroup):
             elif wallpaper_change:
                 self.apply_content.set_label(_("Apply"))
             else:
-                self.apply_content.set_label(_("Apply theme"))
+                name = theme["name"]
+                short = name if len(name) <= 23 else name[:22] + "…"
+                self.apply_content.set_label(_("Apply {0}").format(short))
             self.apply_btn.add_css_class("suggested-action")
         self.apply_btn.set_sensitive(((can and not current) or wallpaper_change) and not self.applying)
         self.apply_btn.set_tooltip_text(None if (can or wallpaper_change) else _("The omarchy command was not found."))
@@ -908,7 +912,7 @@ class ThemePages(PageGroup):
             back = "b" if self.big_front == "a" else "a"
             self.big_pics[back].set_paintable(texture)
             self.big_front = back
-            self.big_stack.set_visible_child_full(back, transition)
+            self.big_stack.set_visible_child_full(back, transition if self.app._animations_enabled() else Gtk.StackTransitionType.NONE)
 
         texture = self.thumbs.get(path, BIG_SIZE, show, priority=0)
         if texture is not None:
@@ -931,7 +935,8 @@ class ThemePages(PageGroup):
 
     def _auto_step(self):
         self.auto_timer = 0
-        self._step(1)
+        if self.app._animations_enabled():
+            self._step(1)
         return False
 
     def _cancel_auto(self):

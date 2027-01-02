@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 
 import gi
 
@@ -18,12 +19,14 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 import hypr_core  # noqa: E402
+import plugins_core as core
 import system_core  # noqa: E402
 import theme  # noqa: E402
 from i18n import _  # noqa: E402
 from ui_helpers import (  # noqa: E402
     clear,
     copy_to_clipboard,
+    disclosure,
     escape,
     guard_text_fields,
     label,
@@ -634,6 +637,11 @@ class SystemPages:
 
         # HDR
         hdr_row = Adw.SwitchRow(title=_("HDR"), active=bool(mon.get("hdr", False)))
+        hdr_row.add_css_class("sm-hdr")
+        for field, row in (("enabled", enabled_row), ("mode", mode_row), ("scale", scale_row),
+                           ("transform", orient_row), ("position", pos_row), ("vrr", vrr_row),
+                           ("mirror", mirror_row), ("hdr", hdr_row)):
+            row.set_name(f"sm-{output}-{field}")
         group.add(hdr_row)
 
         dependent_rows = (mode_row, scale_row, orient_row, pos_row, vrr_row, mirror_row, hdr_row)
@@ -917,7 +925,7 @@ class SystemPages:
 
     def _build_sound_output_group(self, data: dict) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title=_("Output"))
-        sinks = data.get("sinks") or []
+        sinks = sorted(data.get("sinks") or [], key=lambda d: not d.get("active"))
         if not sinks:
             row = Adw.ActionRow(title=_("No output devices found."))
             row.add_css_class("sm-dim")
@@ -934,6 +942,22 @@ class SystemPages:
             active_idx,
             use_subtitle=True,
         )
+
+        dev_row.set_name("sm-output")
+        sample = "/usr/share/sounds/freedesktop/stereo/audio-test-signal.oga"
+        if shutil.which("pw-play") and os.path.isfile(sample):
+            test = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text=_("Test speakers"))
+
+            def play(*_args):
+                test.set_sensitive(False)
+
+                def done(result):
+                    test.set_sensitive(True)
+                    if not getattr(result, "ok", False):
+                        self.app.toast(_("Unavailable"))
+                run_async(self.app, lambda: core.run(["pw-play", "--target", sink_name, sample], timeout=8), done)
+            test.connect("clicked", play)
+            group.set_header_suffix(test)
 
         def _on_sink_selected(row: Adw.ComboRow, _pspec) -> None:
             idx = row.get_selected()
@@ -1003,7 +1027,7 @@ class SystemPages:
 
     def _build_sound_input_group(self, data: dict) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title=_("Input"))
-        sources = data.get("sources") or []
+        sources = sorted(data.get("sources") or [], key=lambda d: not d.get("active"))
         if not sources:
             row = Adw.ActionRow(title=_("No input devices found."))
             row.add_css_class("sm-dim")
@@ -1159,6 +1183,7 @@ class SystemPages:
         scan_box.append(self._bt_scan_label)
 
         self._bt_scan_btn = Gtk.Button(child=scan_box, valign=Gtk.Align.CENTER, sensitive=False)
+        self._bt_scan_btn.set_name("sm-bt-scan")
         self._bt_scan_btn.connect("clicked", lambda *_: self._start_bt_scan())
 
         header = make_header_row(
@@ -1185,6 +1210,7 @@ class SystemPages:
     def _start_bt_scan(self) -> None:
         if self._bt_scanning or not self._bt_powered:
             return
+        return_focus = self._bt_scan_btn.has_focus()
         self._bt_scanning = True
         self._sync_bt_scan_button()
         self._render_bt_nearby()
@@ -1193,6 +1219,8 @@ class SystemPages:
             self._bt_scanning = False
             self._bt_scanned_once = True
             self._sync_bt_scan_button()
+            if return_focus and self.app.current_page() == "bluetooth" and not self.app.window.get_focus():
+                self._bt_scan_btn.grab_focus()
             if not isinstance(res, dict) or not res.get("ok"):
                 err = res.get("error") if isinstance(res, dict) else ""
                 self.app.toast(err or _("Bluetooth scan failed."))
@@ -1270,7 +1298,7 @@ class SystemPages:
 
             # Paired devices group
             paired_group = Adw.PreferencesGroup(title=_("Paired devices"))
-            paired = data.get("paired") or []
+            paired = sorted(data.get("paired") or [], key=lambda d: not d.get("connected"))
             if not paired:
                 row = Adw.ActionRow(title=_("No paired devices."))
                 row.add_css_class("sm-dim")
@@ -1333,14 +1361,14 @@ class SystemPages:
         toggle_btn.connect("clicked", _on_toggle)
         row.add_suffix(toggle_btn)
 
-        forget_btn = Gtk.Button(
-            icon_name="user-trash-symbolic",
-            tooltip_text=_("Forget device"),
-            css_classes=["flat"],
-            valign=Gtk.Align.CENTER,
-        )
-        forget_btn.connect("clicked", lambda *_: self._confirm_bt_forget(mac, name))
-        row.add_suffix(forget_btn)
+        menu = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text=_("Actions"),
+                              css_classes=["flat"], valign=Gtk.Align.CENTER)
+        popover = Gtk.Popover()
+        forget = Gtk.Button(label=_("Forget device"), css_classes=["flat"])
+        forget.connect("clicked", lambda *_: (popover.popdown(), self._confirm_bt_forget(mac, name)))
+        popover.set_child(forget)
+        menu.set_popover(popover)
+        row.add_suffix(menu)
         return row
 
     def _confirm_bt_forget(self, mac: str, name: str) -> None:
@@ -1529,6 +1557,8 @@ class SystemPages:
                 )
 
             radio.connect("toggled", _on_toggled)
+            if key == active:
+                row.set_name("sm-power-profile")
             group.add(row)
 
         return group
@@ -1571,6 +1601,7 @@ class SystemPages:
             run_async(self.app, lambda: system_core.set_stay_awake(want), _after)
 
         awake_row.connect("notify::active", _on_awake)
+        awake_row.set_name("sm-idle")
         group.add(awake_row)
 
         def _make_spin(title: str, seconds) -> Adw.SpinRow:
@@ -1596,6 +1627,19 @@ class SystemPages:
         lock_row = _make_spin(_("Lock screen after (seconds)"), idle.get("lock"))
         group.add(screensaver_row)
         group.add(lock_row)
+
+        def next_action(*args):
+            events = [(int(r.get_value()), title) for r, title in
+                      ((screensaver_row, _("Screensaver")), (lock_row, _("Lock screen"))) if r.get_value()]
+            if awake_row.get_active() or not events:
+                group.set_description(escape(_("Stay awake") if awake_row.get_active() else _("Disabled")))
+            else:
+                delay, action = min(events)
+                group.set_description(escape(f"{action} · {_describe_idle_seconds(delay)}"))
+        for row in (screensaver_row, lock_row):
+            row.connect("notify::value", next_action)
+        awake_row.connect("notify::active", next_action)
+        next_action()
 
         apply_row = Adw.ActionRow(
             title=_("Save idle timers"),
@@ -1636,7 +1680,7 @@ class SystemPages:
     # --- 5. About --------------------------------------------------------------------------------
 
     def _build_about_page(self, stack: Gtk.Stack) -> None:
-        copy_btn = Gtk.Button(label=_("Copy all"), valign=Gtk.Align.CENTER)
+        copy_btn = Gtk.Button(label=_("Copy details…"), valign=Gtk.Align.CENTER)
         copy_btn.connect("clicked", lambda *_: self._copy_all_about())
         header = make_header_row(
             _("Hardware and software details for this machine. Click any row to copy its value."),
@@ -1649,11 +1693,12 @@ class SystemPages:
         if not self._about_rows:
             self.app.toast(_("Nothing to copy."))
             return
-        text = "\n".join(f"{lbl}: {val}" for lbl, val in self._about_rows)
-        if copy_to_clipboard(text):
-            self.app.toast(_("Copied system details."))
-        else:
-            self.app.toast(_("Could not access clipboard."))
+        text = "\n".join(f"{lbl}: {val}" for lbl, val in self._about_rows if lbl != _("Hostname"))
+
+        def copy():
+            self.app.toast(_("Copied system details.") if copy_to_clipboard(text)
+                           else _("Could not access clipboard."))
+        self.app.confirm(_("System details without hostname"), text, _("Copy"), copy)
 
     def _about_label_map(self) -> dict[str, str]:
         return {
@@ -1662,7 +1707,7 @@ class SystemPages:
             "cpu": _("Processor"),
             "memory": _("Memory"),
             "graphics": _("Graphics"),
-            "disk": _("Disk capacity"),
+            "disk": _("System filesystem"),
             "os": _("Operating system"),
             "omarchy": _("Omarchy"),
             "hyprland": _("Hyprland"),
@@ -1765,9 +1810,8 @@ class SystemPages:
     .partition-row-selected {
         background-color: alpha(@accent_bg_color, 0.13);
     }
-    .partition-row-sibling {
-        background-color: alpha(@accent_bg_color, 0.05);
-    }
+    .sm-drive, .sm-pool { padding: 14px 16px; }
+    .sm-drive:checked { background-color: alpha(@accent_bg_color, 0.06); }
     """
 
     def _ensure_storage_css(self) -> None:
@@ -1782,14 +1826,7 @@ class SystemPages:
         self._storage_css_provider = provider
         self._storage_css_loaded = True
 
-    @staticmethod
-    def _fmt_bytes(num: int) -> str:
-        val = float(max(0, num))
-        for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-            if val < 1024.0 or unit == "TiB":
-                return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
-            val /= 1024.0
-        return f"{val:.1f} TiB"
+    _fmt_bytes = staticmethod(system_core._format_disk_size)
 
     @classmethod
     def _segment_color(cls, seg: dict, idx: int) -> tuple[float, float, float]:
@@ -1967,7 +2004,7 @@ class SystemPages:
                     by_id[seg_id]["fstab"] = True
         return [by_id[sid] for sid in order]
 
-    def _default_segment_id(self, drive_key: str, segments: list[dict]) -> str:
+    def _default_segment_id(self, drive_key: object, segments: list[dict]) -> str:
         if not segments:
             return ""
         sel_map = getattr(self, "_storage_selected_segments", {})
@@ -2011,8 +2048,8 @@ class SystemPages:
         return dot
 
     def _build_storage_page(self, stack: Gtk.Stack) -> None:
-        self._storage_selected_segments: dict[str, str] = {}
-        self._storage_selected_mounts: dict[str, str] = {}
+        self._storage_selected_segments: dict[object, str] = {}
+        self._storage_selected_mounts: dict[object, str] = {}
         header = make_header_row(
             _("Hardware and software overview with graphical drive partitions, configuration, and free space."),
             lambda: self.refresh("storage"),
@@ -2232,6 +2269,13 @@ class SystemPages:
         fstype = str(meta_src.get("fstype") or seg.get("fstype") or "").strip()
 
         badges: list[str] = []
+        if active_vol and active_vol.get("measured") and current_mp:
+            used = active_vol["used_bytes"]
+            avail = active_vol["avail_bytes"]
+            pct = active_vol["use_pct"]
+        if meta_src.get("shared"):
+            badges.append(_("Shared pool"))
+            pct = None
         if fstype:
             badges.append(fstype)
         if meta_src.get("encrypted"):
@@ -2253,7 +2297,7 @@ class SystemPages:
         name_lbl = Gtk.Label(label=display_name, xalign=0, css_classes=["heading"], ellipsize=3)
         top.append(name_lbl)
         if dev_name and display_name != f"/dev/{dev_name}":
-            dev_lbl = Gtk.Label(label=f"/dev/{dev_name}", xalign=0, css_classes=["dim-label", "caption"])
+            dev_lbl = Gtk.Label(label=f"/dev/{dev_name}", xalign=0, ellipsize=3, css_classes=["dim-label", "caption"])
             top.append(dev_lbl)
         spacer = Gtk.Box(hexpand=True)
         top.append(spacer)
@@ -2287,7 +2331,7 @@ class SystemPages:
                 status_text = self._clean_mount_display(current_mp)
             else:
                 status_text = _("Unmounted")
-            usage_row.append(Gtk.Label(label=status_text, xalign=0, css_classes=["dim-label", "caption"], hexpand=True))
+            usage_row.append(Gtk.Label(label=status_text, xalign=0, ellipsize=3, tooltip_text=status_text, css_classes=["dim-label", "caption"], hexpand=True))
             usage_row.append(Gtk.Label(label=_("Usage unavailable"), xalign=1, css_classes=["dim-label", "caption"]))
             container.append(usage_row)
 
@@ -2307,18 +2351,15 @@ class SystemPages:
                 for b in badges:
                     flow.append(Gtk.Label(label=b, css_classes=["partition-badge"]))
             if len(mps) > 1:
-                visible_mps = mps[:8]
-                if current_mp and current_mp not in visible_mps:
-                    visible_mps = [*visible_mps[:7], current_mp]
-                for mp in visible_mps:
+                for mp in mps:
                     chip = Gtk.Button(label=self._clean_mount_display(mp), css_classes=["partition-mount-chip"])
+                    chip.set_tooltip_text(self._clean_mount_display(mp))
+                    chip.get_child().set_ellipsize(2)
+                    chip.get_child().set_max_width_chars(20)
                     if mp == current_mp:
                         chip.add_css_class("active")
                     chip.connect("clicked", lambda _b, path=mp: on_pick_mount(path))
                     flow.append(chip)
-                extra_mps = len(mps) - len(visible_mps)
-                if extra_mps > 0:
-                    flow.append(Gtk.Label(label=f"+{extra_mps}", css_classes=["dim-label", "caption"]))
             elif len(mps) == 1 and self._clean_mount_display(mps[0]) != display_name:
                 flow.append(Gtk.Label(label=self._clean_mount_display(mps[0]), css_classes=["dim-label", "caption"]))
             meta_row.append(flow)
@@ -2337,35 +2378,129 @@ class SystemPages:
                     css_classes=["flat"],
                 )
 
+                record = active_vol.get("record") if active_vol else None
+
                 def _open_selected(_b, path=current_mp, dev=expected_dev):
-                    if system_core.verify_mount_path(path, dev):
+                    if system_core.verify_mount_path(path, dev, record):
                         self.app.open_folder(path)
                     else:
                         self.refresh("storage")
 
                 open_btn.connect("clicked", _open_selected)
+                analyzer = shutil.which("baobab") or shutil.which("filelight")
+                if analyzer:
+                    analyze = Gtk.Button(icon_name="system-search-symbolic", tooltip_text=_("Analyze folder"),
+                                         valign=Gtk.Align.CENTER, css_classes=["flat"])
+
+                    def analyze_mount(_btn):
+                        if system_core.verify_mount_path(current_mp, expected_dev, record):
+                            run_async(self.app, lambda: core.launch([analyzer, current_mp]),
+                                      lambda r: None if isinstance(r, tuple) and r[0] else self.app.toast(_("Usage unavailable")))
+                        else:
+                            self.refresh("storage")
+                    analyze.connect("clicked", analyze_mount)
+                    meta_row.append(analyze)
                 meta_row.append(open_btn)
             container.append(meta_row)
 
     def _load_storage(self, gen: int) -> None:
         self._ensure_storage_css()
-        box = self._content["storage"]
-        clear(box)
-        box.append(_loading_group(_("Scanning hardware, software, and partitions…")))
+        root = self._content["storage"]
+        if not hasattr(self, "_drive_box"):
+            self._drive_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self._details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self._scan_status = Adw.Banner()
+            self._scan_status.connect("button-clicked", lambda *_: self.refresh("storage"))
+            root.append(self._scan_status)
+            root.append(self._drive_box)
+            root.append(self._details_box)
+            self._drive_headers = {}
+            self._expanded = {}
+        box = self._drive_box
+        status = self._scan_status
+        status.set_title(escape(_("Scanning hardware, software, and partitions…")))
+        status.set_button_label(None)
+        status.set_revealed(True)
 
-        def _done(data):
+        def scanned(drives):
             if gen != self._gen["storage"]:
                 return
+            if not isinstance(drives, list):
+                box.set_sensitive(False)
+                status.set_title(escape(_("Refresh failed. Previous readings may be outdated.")))
+                status.set_button_label(_("Retry"))
+                return
+            status.set_revealed(False)
+            scroll = box.get_ancestor(Gtk.ScrolledWindow)
+            adjustment = scroll.get_vadjustment()
+            offset = adjustment.get_value()
+            focus = self.app.window.get_focus()
+            focused = next((key for key, btn in self._drive_headers.items()
+                            if focus and (focus == btn or focus.is_ancestor(btn.get_parent()))), None)
+            box.set_sensitive(True)
             clear(box)
-            if not isinstance(data, dict):
-                box.append(_note_group(_("Storage & System"), _("No storage information available.")))
+            self._drive_headers = {}
+            for mapping in (self._expanded, self._storage_selected_segments, self._storage_selected_mounts):
+                for key in list(mapping):
+                    if not any(d["identity"] == key for d in drives):
+                        del mapping[key]
+            if not drives:
+                box.append(_note_group(_("Drives & Partitions"), _("No physical drives reported.")))
                 return
 
+            pools = {}
+            for drv in drives:
+                for pool in drv["pools"]:
+                    if pool["key"] not in pools:
+                        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                                        focusable=True, css_classes=["card", "sm-pool"])
+                        title = _("Shared pool") + " · " + ", ".join(pool["names"])
+                        panel.append(Gtk.Label(label=title, xalign=0, wrap=True, css_classes=["heading"]))
+                        self._usage_meter(panel, pool)
+                        pools[pool["key"]] = panel
+            low = next((d for d in drives if d["usage"]["low"]), None)
+            low_pool = next((pool for drv in drives for pool in drv["pools"] if pool["low"]), None)
+            if not low and low_pool:
+                pools[low_pool["key"]].add_css_class("sm-low-target")
+            elif not low:
+                low = drives[0]
+            for drv in drives:
+                card, header = self._drive_card(drv, len(drives) <= 2 and drv["system"], pools)
+                if drv is drives[0]:
+                    header.set_name("sm-space")
+                if drv is low:
+                    header.add_css_class("sm-low-target")
+                box.append(card)
+            for panel in pools.values():
+                box.append(panel)
+
+            def restore(*_args):
+                if gen == self._gen["storage"] and self.app.current_page() == "storage":
+                    if focused in self._drive_headers:
+                        focus_box = self._drive_headers[focused]
+                        focus_box.grab_focus()
+                        if isinstance(focus, Gtk.DrawingArea):
+                            body = focus_box.get_parent().get_last_child().get_child()
+                            area = getattr(body.get_first_child(), "partition_bar", None)
+                            if area:
+                                area.grab_focus()
+                    if offset:
+                        adjustment.set_value(offset)
+                return False
+            box.add_tick_callback(restore)
+
+        def details(data):
+            if gen != self._gen["storage"]:
+                return
+            box = self._details_box
+            clear(box)
+            if not isinstance(data, dict) or "hardware" not in data:
+                box.append(_note_group(_("Hardware & Memory"), _("No storage information available.")))
+                return
             hw = data.get("hardware") if isinstance(data.get("hardware"), dict) else {}
             sw = data.get("software") if isinstance(data.get("software"), dict) else {}
-            drives = data.get("drives") if isinstance(data.get("drives"), list) else []
 
-            # 1. Hardware & Memory
+            # Hardware and memory
             hw_group = Adw.PreferencesGroup(title=escape(_("Hardware & Memory")))
             for title, val in (
                 (_("Hardware model"), hw.get("model")),
@@ -2375,26 +2510,27 @@ class SystemPages:
                 if val:
                     hw_group.add(Adw.ActionRow(title=escape(title), subtitle=escape(str(val))))
 
+            mem_group = Adw.PreferencesGroup()
             mem = hw.get("memory") if isinstance(hw.get("memory"), dict) else {}
             if mem.get("total_bytes"):
                 used_s = self._fmt_bytes(int(mem.get("used_bytes") or 0))
                 total_s = self._fmt_bytes(int(mem["total_bytes"]))
                 pct = int(mem.get("use_pct") or 0)
                 row = Adw.ActionRow(title=_("Memory (RAM)"), subtitle=f"{used_s} / {total_s} ({pct}%)")
-                bar = Gtk.ProgressBar(fraction=max(0.0, min(1.0, pct / 100.0)), valign=Gtk.Align.CENTER, width_request=140)
+                bar = Gtk.ProgressBar(fraction=max(0.0, min(1.0, pct / 100.0)), valign=Gtk.Align.CENTER, width_request=85)
                 row.add_suffix(bar)
-                hw_group.add(row)
+                mem_group.add(row)
             if mem.get("swap_total_bytes"):
                 s_used = self._fmt_bytes(int(mem.get("swap_used_bytes") or 0))
                 s_total = self._fmt_bytes(int(mem["swap_total_bytes"]))
                 s_pct = int(mem.get("swap_pct") or 0)
                 srow = Adw.ActionRow(title=_("Swap"), subtitle=f"{s_used} / {s_total} ({s_pct}%)")
-                sbar = Gtk.ProgressBar(fraction=max(0.0, min(1.0, s_pct / 100.0)), valign=Gtk.Align.CENTER, width_request=140)
+                sbar = Gtk.ProgressBar(fraction=max(0.0, min(1.0, s_pct / 100.0)), valign=Gtk.Align.CENTER, width_request=85)
                 srow.add_suffix(sbar)
-                hw_group.add(srow)
-            box.append(hw_group)
+                mem_group.add(srow)
 
-            # 2. Software Configuration
+
+            box.append(mem_group)
             sw_group = Adw.PreferencesGroup(title=_("Software Configuration"))
             sw_items = [
                 (_("Operating system"), sw.get("os")),
@@ -2409,178 +2545,220 @@ class SystemPages:
             for title, val in sw_items:
                 if val:
                     sw_group.add(Adw.ActionRow(title=escape(title), subtitle=escape(str(val))))
-            box.append(sw_group)
+            info = Adw.PreferencesGroup()
+            fold = Adw.ExpanderRow(title=escape(_("Hardware & Memory") + " · " + _("Software Configuration")))
+            fold.set_expanded(getattr(self, "_details_open", False))
+            fold.connect("notify::expanded", lambda row, *_: setattr(self, "_details_open", row.get_expanded()))
+            fold.add_row(hw_group)
+            fold.add_row(sw_group)
+            info.add(fold)
+            about = Adw.ActionRow(title=_("About"), activatable=True)
+            about.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+            about.connect("activated", lambda *_: self.app.show_page("about", return_to="storage"))
+            info.add(about)
+            box.append(info)
 
-            # 3. Drives & Partitions
-            if not drives:
-                box.append(_note_group(_("Drives & Partitions"), _("No physical drives reported.")))
-                return
+        run_async(self.app, system_core.read_drives, scanned)
+        run_async(self.app, system_core.read_system_details, details)
 
-            sel_segments = getattr(self, "_storage_selected_segments", {})
-            sel_mounts = getattr(self, "_storage_selected_mounts", {})
+    def _usage_meter(self, column, usage):
+        pct = usage["percent"]
+        if pct is None:
+            column.append(Gtk.Label(label=_("Usage unavailable"), xalign=0, wrap=True, css_classes=["dim-label"]))
+            return
+        meter = Gtk.Box(spacing=10)
+        bar = Gtk.ProgressBar(hexpand=True, fraction=pct / 100, valign=Gtk.Align.CENTER)
+        bar.update_property([Gtk.AccessibleProperty.LABEL], [_("Mounted space")])
+        if pct >= 90:
+            bar.add_css_class("error")
+        meter.append(bar)
+        meter.append(Gtk.Label(label=f"{pct}%", css_classes=["heading"]))
+        column.append(meter)
+        summary = (f"{_('Mounted space')} · {self._fmt_bytes(usage['used'])} {_('used')} · "
+                   f"{self._fmt_bytes(usage['available'])} {_('free')}")
+        column.append(Gtk.Label(label=summary, xalign=0, wrap=True, css_classes=["caption"]))
+        if usage["low"]:
+            text = _("Low space") + " · " + ", ".join(self._clean_mount_display(p) for p in usage["low"])
+            column.append(Gtk.Label(label=text, xalign=0, ellipsize=3, tooltip_text=text,
+                                    css_classes=["warning", "heading"]))
 
-            for drv in drives:
-                d_name = str(drv.get("name") or "disk")
-                d_model = str(drv.get("model") or d_name)
-                d_size_int = int(drv.get("size_bytes") or 0)
-                d_size = self._fmt_bytes(d_size_int)
-                d_tran = str(drv.get("transport") or "").upper()
-                header_title = f"{d_model} (/dev/{d_name})" if d_model != d_name else f"/dev/{d_name}"
-                desc = f"{d_size}" + (f" · {d_tran}" if d_tran else "") + (f" · {_('Removable')}" if drv.get("removable") else "")
-                d_group = Adw.PreferencesGroup(title=escape(header_title), description=escape(desc))
+    def _drive_card(self, drv, initially_open, pools):
+        key = drv["identity"] or object()
+        expanded = self._expanded.setdefault(key, initially_open)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["card"])
+        header = Gtk.ToggleButton(active=expanded, css_classes=["flat", "sm-drive"])
+        self._drive_headers[key] = header
+        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        title = Gtk.Box(spacing=8)
+        arrow = Gtk.Image()
+        title.append(arrow)
+        model = drv["model"] or "/dev/" + drv["name"]
+        title.append(Gtk.Label(label=model, tooltip_text=model, xalign=0, hexpand=True,
+                               ellipsize=3, css_classes=["heading"]))
+        title.append(Gtk.Label(label=self._fmt_bytes(drv["size_bytes"]), css_classes=["numeric"]))
+        column.append(title)
+        tags = ["/dev/" + drv["name"], drv["transport"].upper()]
+        if drv["system"]:
+            tags.append(_("System filesystem"))
+        if drv["removable"]:
+            tags.append(_("Removable"))
+        column.append(Gtk.Label(label=" · ".join(filter(None, tags)), xalign=0, wrap=True,
+                                css_classes=["caption", "dim-label"]))
+        if drv["usage"]["percent"] is not None or not drv["pools"]:
+            self._usage_meter(column, drv["usage"])
+        notes = []
+        if drv["partial"] and drv["usage"]["percent"] is not None:
+            notes.append(_("Partial"))
+        for seg in drv["segments"]:
+            if seg["locked"] or seg["kind"] == "unallocated":
+                notes.append(self._fmt_bytes(seg["size_bytes"]) + " " +
+                             (_("Locked") if seg["locked"] else _("Unallocated")))
+        if notes:
+            column.append(Gtk.Label(label=" · ".join(notes), xalign=0, wrap=True,
+                                    css_classes=["caption", "dim-label"]))
+        header.set_child(column)
+        card.append(header)
+        for pool in drv["pools"]:
+            link = Gtk.Button(label=_("Shared pool") + " · " + ", ".join(pool["names"]),
+                              css_classes=["flat", "link"])
+            link.get_child().set_ellipsize(3)
+            link.connect("clicked", lambda _, panel=pools[pool["key"]]: panel.grab_focus())
+            card.append(link)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        reveal = disclosure(self.app, inner, expanded)
+        card.append(reveal)
 
-                parts = drv.get("partitions") if isinstance(drv.get("partitions"), list) else []
-                segments = self._effective_segments(drv)
-                seg_index_by_id = {str(s.get("id") or ""): i for i, s in enumerate(segments)}
+        def toggle(btn):
+            active = btn.get_active()
+            self._expanded[key] = active
+            if active and not inner.get_first_child():
+                inner.append(self._drive_body(drv, key))
+            arrow.set_from_icon_name("pan-down-symbolic" if active else "pan-end-symbolic")
+            btn.update_state([Gtk.AccessibleState.EXPANDED], [active])
+            reveal.set_reveal_child(active)
+        toggle(header)
+        header.connect("toggled", toggle)
+        return card, header
 
-                state = {
-                    "seg_id": self._default_segment_id(d_name, segments),
-                    "mount": sel_mounts.get(d_name, ""),
-                }
-                row_refs: list[tuple[Adw.ActionRow, str, str]] = []
-                overview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["partition-overview"])
-                bar_area_ref: list[Gtk.DrawingArea] = []
+    def _drive_body(self, drv, key):
+        d_size_int = drv["size_bytes"]
+        d_group = Adw.PreferencesGroup()
+        sel_segments = self._storage_selected_segments
+        sel_mounts = self._storage_selected_mounts
+        parts = drv.get("partitions") if isinstance(drv.get("partitions"), list) else []
+        segments = self._effective_segments(drv)
+        seg_index_by_id = {str(s.get("id") or ""): i for i, s in enumerate(segments)}
 
-                def _make_drive_handlers(
-                    _d_name=d_name,
-                    _segments=segments,
-                    _parts=parts,
-                    _seg_index_by_id=seg_index_by_id,
-                    _state=state,
-                    _row_refs=row_refs,
-                    _overview_box=overview_box,
-                    _bar_area_ref=bar_area_ref,
-                ):
-                    def _get_sel_idx() -> int:
-                        return _seg_index_by_id.get(_state["seg_id"], 0)
+        state = {
+            "seg_id": self._default_segment_id(key, segments),
+            "mount": sel_mounts.get(key, ""),
+        }
+        row_refs = []
+        overview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["partition-overview"])
 
-                    def _sync_ui() -> None:
-                        idx = _get_sel_idx()
-                        if 0 <= idx < len(_segments):
-                            seg = _segments[idx]
-                            mps = self._segment_mountpoints(seg)
-                            if mps and _state["mount"] not in mps:
-                                _state["mount"] = mps[0]
-                            elif not mps:
-                                _state["mount"] = ""
-                            self._populate_selected_overview(
-                                _overview_box,
-                                seg,
-                                idx,
-                                _state["mount"],
-                                _parts,
-                                lambda path: _select_seg(idx, mountpoint=path),
-                            )
-                        for prow, r_seg_id, r_mp in _row_refs:
-                            prow.remove_css_class("partition-row-selected")
-                            prow.remove_css_class("partition-row-sibling")
-                            if r_seg_id == _state["seg_id"]:
-                                if not r_mp or not _state["mount"] or r_mp == _state["mount"]:
-                                    prow.add_css_class("partition-row-selected")
-                                else:
-                                    prow.add_css_class("partition-row-sibling")
-                        if _bar_area_ref:
-                            _bar_area_ref[0].queue_draw()
+        def get_sel_idx():
+            return seg_index_by_id.get(state["seg_id"], 0)
 
-                    def _select_seg(idx: int, mountpoint: str | None = None) -> None:
-                        if not (0 <= idx < len(_segments)):
-                            return
-                        seg = _segments[idx]
-                        seg_id = str(seg.get("id") or "")
-                        _state["seg_id"] = seg_id
-                        sel_segments[_d_name] = seg_id
-                        mps = self._segment_mountpoints(seg)
-                        if mountpoint:
-                            _state["mount"] = mountpoint
-                            sel_mounts[_d_name] = mountpoint
-                        elif mps:
-                            if _state["mount"] not in mps:
-                                _state["mount"] = mps[0]
-                            sel_mounts[_d_name] = _state["mount"]
-                        else:
-                            _state["mount"] = ""
-                            sel_mounts.pop(_d_name, None)
-                        _sync_ui()
+        def sync_ui():
+            idx = get_sel_idx()
+            seg = segments[idx]
+            mounts = self._segment_mountpoints(seg)
+            if state["mount"] not in mounts:
+                state["mount"] = mounts[0] if mounts else ""
+            sel_mounts[key] = state["mount"]
+            self._populate_selected_overview(overview_box, seg, idx, state["mount"], parts,
+                                             lambda path: select_seg(idx, path))
+            for row, segment_id, paths in row_refs:
+                active = segment_id == state["seg_id"] and (not state["mount"] or state["mount"] in paths)
+                if active:
+                    row.add_css_class("partition-row-selected")
+                else:
+                    row.remove_css_class("partition-row-selected")
+            bar_area.queue_draw()
 
-                    return _get_sel_idx, _select_seg, _sync_ui
+        def select_seg(idx, mountpoint=None):
+            if 0 <= idx < len(segments):
+                state["seg_id"] = sel_segments[key] = segments[idx]["id"]
+                if mountpoint:
+                    state["mount"] = mountpoint
+                sync_ui()
 
-                get_sel_idx, select_seg, sync_ui = _make_drive_handlers()
+        if segments:
+            bar_row = Gtk.ListBoxRow(activatable=False, selectable=False)
+            bar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            bar_area = self._partition_bar(d_size_int, segments, get_sel_idx, select_seg)
+            d_group.partition_bar = bar_area
+            bar_area.update_property([Gtk.AccessibleProperty.LABEL], [_("Drives & Partitions")])
+            bar_box.append(bar_area)
+            bar_box.append(overview_box)
+            bar_row.set_child(bar_box)
+            d_group.add(bar_row)
 
-                if segments:
-                    bar_row = Gtk.ListBoxRow(activatable=False, selectable=False)
-                    bar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-                    bar_area = self._partition_bar(d_size_int, segments, get_sel_idx, select_seg)
-                    bar_area_ref.append(bar_area)
-                    bar_box.append(bar_area)
-                    bar_box.append(overview_box)
-                    bar_row.set_child(bar_box)
-                    d_group.add(bar_row)
+        seen = set()
+        for part in sorted(parts, key=lambda p: p.get("mountpoint") != "/"):
+            if part["fs_key"] in seen:
+                continue
+            seen.add(part["fs_key"])
+            pname = str(part.get("name") or "")
+            seg_id = str(part.get("segment_id") or part.get("part_name") or pname)
+            seg_idx = seg_index_by_id.get(seg_id, 0)
+            mp = str(part.get("mountpoint") or "")
+            lbl = str(part.get("label") or "")
+            fstype = str(part.get("fstype") or "unknown")
+            sz_s = self._fmt_bytes(int(part.get("size_bytes") or 0))
+            pct = part.get("use_pct") if part["measured"] and not part["shared"] else None
+            flags = [fstype]
+            if part["shared"]:
+                flags.append(_("Shared pool"))
+            if part.get("encrypted"):
+                flags.append("LUKS")
+            if part.get("compress"):
+                flags.append(str(part["compress"]))
+            elif part.get("compressed"):
+                flags.append(_("Compressed"))
+            if part.get("fstab"):
+                flags.append("fstab")
+            if part.get("readonly"):
+                flags.append("RO")
 
-                for part in parts:
-                    pname = str(part.get("name") or "")
-                    seg_id = str(part.get("segment_id") or part.get("part_name") or pname)
-                    seg_idx = seg_index_by_id.get(seg_id, 0)
-                    mp = str(part.get("mountpoint") or "")
-                    lbl = str(part.get("label") or "")
-                    fstype = str(part.get("fstype") or "unknown")
-                    sz_s = self._fmt_bytes(int(part.get("size_bytes") or 0))
-                    pct = part.get("use_pct")
-                    flags = [fstype]
-                    if part.get("encrypted"):
-                        flags.append("LUKS")
-                    if part.get("compress"):
-                        flags.append(str(part["compress"]))
-                    elif part.get("compressed"):
-                        flags.append(_("Compressed"))
-                    if part.get("fstab"):
-                        flags.append("fstab")
-                    if part.get("readonly"):
-                        flags.append("RO")
+            title_str = self._clean_mount_display(mp) if mp else _("Unmounted")
+            if segments and segments[seg_idx].get("locked"):
+                title_str = _("Locked")
+            if lbl:
+                title_str = f"{title_str} ({lbl})"
+            if isinstance(pct, int):
+                used_s = self._fmt_bytes(int(part.get("used_bytes") or 0))
+                avail_s = self._fmt_bytes(int(part.get("avail_bytes") or 0))
+                sub_str = f"/dev/{pname} · {used_s} / {sz_s} ({pct}%, {avail_s} {_('free')}) · {' · '.join(flags)}"
+            else:
+                sub_str = f"/dev/{pname} · {sz_s} · {' · '.join(flags)}"
 
-                    title_str = self._clean_mount_display(mp) if mp else _("Unmounted")
-                    if lbl:
-                        title_str = f"{title_str} ({lbl})"
-                    if isinstance(pct, int):
-                        used_s = self._fmt_bytes(int(part.get("used_bytes") or 0))
-                        avail_s = self._fmt_bytes(int(part.get("avail_bytes") or 0))
-                        sub_str = f"/dev/{pname} · {used_s} / {sz_s} ({pct}%, {avail_s} {_('free')}) · {' · '.join(flags)}"
+            prow = Adw.ActionRow(title=escape(title_str), subtitle=escape(sub_str), activatable=True)
+            rgb = self._segment_color(segments[seg_idx], seg_idx) if seg_idx < len(segments) else self._SEGMENT_PALETTE[seg_idx % len(self._SEGMENT_PALETTE)]
+            prow.add_prefix(self._color_swatch(rgb, size=10, rounded=False))
+            prow.connect("activated", lambda _r, idx=seg_idx, path=mp, fn=select_seg: fn(idx, mountpoint=path or None))
+            paths = {v["mountpoint"] for v in parts if v["fs_key"] == part["fs_key"]}
+            row_refs.append((prow, seg_id, paths))
+
+            if mp and mp.startswith("/"):
+                expected_dev = part.get("mount_dev")
+                open_btn = Gtk.Button(
+                    icon_name="folder-open-symbolic",
+                    tooltip_text=_("Open folder"),
+                    valign=Gtk.Align.CENTER,
+                    css_classes=["flat"],
+                )
+
+                def _open_mount(_b, path=mp, dev=expected_dev, record=part.get("record")):
+                    if system_core.verify_mount_path(path, dev, record):
+                        self.app.open_folder(path)
                     else:
-                        sub_str = f"/dev/{pname} · {sz_s} · {' · '.join(flags)}"
+                        self.refresh("storage")
 
-                    prow = Adw.ActionRow(title=escape(title_str), subtitle=escape(sub_str), activatable=True)
-                    rgb = self._segment_color(segments[seg_idx], seg_idx) if seg_idx < len(segments) else self._SEGMENT_PALETTE[seg_idx % len(self._SEGMENT_PALETTE)]
-                    prow.add_prefix(self._color_swatch(rgb, size=10, rounded=False))
-                    prow.connect("activated", lambda _r, idx=seg_idx, path=mp, fn=select_seg: fn(idx, mountpoint=path or None))
-                    row_refs.append((prow, seg_id, mp))
+                open_btn.connect("clicked", _open_mount)
+                prow.add_suffix(open_btn)
+            d_group.add(prow)
 
-                    if isinstance(pct, int):
-                        pbar = Gtk.ProgressBar(
-                            fraction=max(0.0, min(1.0, pct / 100.0)),
-                            valign=Gtk.Align.CENTER,
-                            width_request=96,
-                        )
-                        prow.add_suffix(pbar)
-                    if mp and mp.startswith("/"):
-                        expected_dev = part.get("mount_dev")
-                        open_btn = Gtk.Button(
-                            icon_name="folder-open-symbolic",
-                            tooltip_text=_("Open folder"),
-                            valign=Gtk.Align.CENTER,
-                            css_classes=["flat"],
-                        )
-
-                        def _open_mount(_b, path=mp, dev=expected_dev):
-                            if system_core.verify_mount_path(path, dev):
-                                self.app.open_folder(path)
-                            else:
-                                self.refresh("storage")
-
-                        open_btn.connect("clicked", _open_mount)
-                        prow.add_suffix(open_btn)
-                    d_group.add(prow)
-
-                if segments:
-                    sync_ui()
-                box.append(d_group)
-
-        run_async(self.app, system_core.read_storage_overview, _done)
+        if segments:
+            sync_ui()
+        return d_group

@@ -1,0 +1,223 @@
+"""Child process of test_layout_width.py: builds Settings Manager on a private Broadway display at one
+window width and text scale, then prints the minimum width of every page as JSON. Nothing is saved."""
+
+import json
+import os
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+os.chdir(REPO)
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
+
+import settings_manager as sm  # noqa: E402
+
+WIDTH = int(os.environ["PROBE_WIDTH"])
+SCALE = float(os.environ.get("PROBE_SCALE", "1"))
+
+sm.APP_ID = "org.omarchy.settingsmanager.layoutprobe"
+sm.save_setting = lambda *a, **k: None
+sm.SettingsManager._persist_window_size = lambda self: None
+sm.SettingsManager._schedule_save_window_size = lambda self: None
+sm.SettingsManager.focus_window = lambda self: None
+sm.SettingsManager.reload = lambda self, *a, **k: None  # no plugin scan, no update check
+
+
+def min_width(widget) -> int:
+    return widget.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+
+
+sm.i18n._lang = os.environ.get("TEST_LANG", "en")
+app = sm.SettingsManager()
+app.set_flags(app.get_flags() | Gio.ApplicationFlags.NON_UNIQUE)  # never registers on any bus
+app.settings["window_size"] = [WIDTH, 760]
+Gtk.Settings.get_default().set_property("gtk-xft-dpi", int(96 * SCALE * 1024))
+
+import hypr_core
+import system_core as sc
+import pages_wallpaper as wallpaper
+from pathlib import Path
+from unittest.mock import Mock
+
+app.settings["welcome_seen"] = True
+app._plugins_found = True
+app._maprisma_found = True
+app.loaded_pages.update(("home", "system_apps"))
+app.settings["sidebar_pinned"] = ["sound"]
+app.settings["hidden_pages"] = ["time"]
+hypr_core.list_monitors = lambda: {
+    "ok": True,
+    "monitors": [
+        {
+            "name": "Monitor-A",
+            "width": 1920,
+            "height": 1080,
+            "enabled": True,
+            "mode": "1920x1080@60",
+            "available_modes": ["1920x1080@60"],
+            "scale": 1,
+            "hdr": False,
+        }
+    ],
+}
+hypr_core.compare_overrides = lambda **kwargs: [
+    dict(page="input", key="repeat_delay", saved=220, live=250, matches=False, output="")
+]
+demo = wallpaper.lib.core.ThemeInfo("nord", "Nord", Path.home(), "system", True, None)
+wallpaper.lib.load = lambda slug: dict(
+    choices=[demo],
+    theme=demo,
+    files=[],
+    current=None,
+    workspaces={},
+    assignments={},
+    settings={},
+    helpers=[],
+    running=False,
+)
+sc.read_system_details = lambda: dict(
+    hardware={
+        "model": "Demo PC",
+        "cpu": "8 cores",
+        "memory": dict(used_bytes=8 << 30, total_bytes=32 << 30, use_pct=25),
+    },
+    software={"os": "Omarchy"},
+)
+
+
+def drives():
+    disks = []
+    for i, (name, model, size, pct) in enumerate(
+        [("nvme0n1", "System NVMe", 1000, 40), ("sda", "Data SSD", 500, 60), ("sdb", "Archive SSD", 2000, 93)]
+    ):
+        n = size if i else 800
+        children = [
+            dict(
+                name=name + "1",
+                type="part",
+                size=n << 30,
+                fstype="btrfs" if not i else "ext4",
+                fsused=(n * pct // 100) << 30,
+                fsavail=(n * (100 - pct) // 100) << 30,
+                mountpoints=["/", "/home"] if not i else ["/mnt/" + model.split()[0]],
+            )
+        ]
+        if not i:
+            children.append(dict(name=name + "2", type="part", size=100 << 30, fstype="crypto_LUKS"))
+        disks.append(
+            dict(
+                name=name,
+                model=model,
+                type="disk",
+                size=size << 30,
+                children=children,
+                tran="usb" if i else "nvme",
+                **{"disk-seq": i + 1},
+            )
+        )
+    return sc._parse_lsblk_drives(json.dumps(dict(blockdevices=disks)), {}, set())
+
+
+sc.read_drives = drives
+
+
+def check():
+    app.wallpaper_pages.save = Mock()
+    if WIDTH > 1024:
+        app.window.set_size_request(WIDTH, 480)
+    side = app.sidebar_view
+    side.rebuild()
+    assert "time" not in side.rows
+    for _i in range(20):
+        side.select("sound")
+        assert sum(b.get_selected_row() is not None for b in side.lists) == 1
+        side.select("home")
+    side.toggle_edit()
+    assert "time" in side.rows
+    assert any(isinstance(c, Gtk.DragSource) for c in side.rows["home"].observe_controllers())
+    side.toggle_edit()
+    yield 150
+    assert all(not isinstance(c, Gtk.DragSource) for row in side.rows.values() for c in row.observe_controllers())
+    assert "time" not in side.rows
+    for key, target in [
+        ("storage", "space"),
+        ("wallpaper", "slideshow"),
+        ("displays", "hdr"),
+        ("settings", "changes"),
+    ]:
+        app.focus_setting(key, target)
+        for i in range(50):
+            yield 80
+            if getattr(app, "_found_widget", None):
+                break
+        assert getattr(app, "_found_widget", None), key
+        yield 260
+        page = app.stack.get_child_by_name(key)
+        assert app._found_widget.get_name().endswith(target)
+        if key == "storage":
+            pg = app.system_pages
+            assert len(pg._drive_headers) == 3
+            assert not any(b.get_active() for b in pg._drive_headers.values())
+            assert pg._drive_box.get_sensitive()
+            for btn in pg._drive_headers.values():
+                btn.set_active(True)
+            yield 250
+            assert min_width(page) <= WIDTH
+            pg.refresh("storage")
+            yield 300
+            assert all(b.get_active() for b in pg._drive_headers.values())
+            sc.read_drives = lambda: None
+            pg.refresh("storage")
+            yield 180
+            assert pg._scan_status.get_revealed() and not pg._drive_box.get_sensitive()
+        if key == "settings":
+            app._found_widget.set_expanded(True)
+            yield 200
+    app.wallpaper_pages.save.assert_not_called()
+    app.open_quick_search()
+    yield 180
+    dialog = app.window.get_visible_dialog()
+    entry = next(w for w in sm.walk_widgets(dialog) if isinstance(w, Gtk.SearchEntry))
+    entry.set_text("slideshow")
+    result = next(w for w in sm.walk_widgets(dialog) if getattr(w, "target", "") == "slideshow")
+    result.get_parent().emit("row-activated", result)
+    yield 640
+    assert app.current_page() == "wallpaper" and app.wallpaper_pages.options.get_expanded()
+    app.wallpaper_pages.save.assert_not_called()
+    app.focus_setting("wallpaper", "slideshow")
+    app.show_page("settings")
+    yield 180
+    assert not app._found_widget
+    Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+    assert app.stack.get_transition_duration() == 0
+    assert all(r.get_transition_duration() == 0 for _, r, _ in side.folds.values())
+    assert app.window.get_width() == WIDTH, (app.window.get_width(), WIDTH)
+    available = app.window.get_width() - (0 if app.split_view.get_collapsed() else side.outer.get_width())
+    widths = {p.get_name(): min_width(p.get_child()) for p in app.stack.get_pages()}
+    print("PROBE", json.dumps({k: v for k, v in widths.items() if v > available}))
+    app.quit()
+
+
+it = check()
+
+
+def nxt():
+    try:
+        GLib.timeout_add(next(it), nxt)
+    except StopIteration:
+        pass
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        app.quit()
+    return False
+
+
+GLib.timeout_add(260, nxt)
+app.run(["settings-manager"])

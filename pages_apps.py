@@ -750,7 +750,7 @@ class AppsPages(PageGroup):
         summary = _(summary_en)
 
         if installed:
-            meta = [p for p in (app.get("version"), _(HOW_NAMES.get(app.get("how"), "launcher only"))) if p]
+            meta = [p for p in (_(HOW_NAMES.get(app.get("how"), "launcher only")), app.get("version")) if p]
             if app.get("older"):
                 meta.append(ngettext("{0} older copy", "{0} older copies", len(app["older"])).format(len(app["older"])))
             subtitle = " · ".join([*meta, tagline]) if tagline else " · ".join(meta)
@@ -767,7 +767,7 @@ class AppsPages(PageGroup):
                 badge_info = _("Available on GitHub")
             else:
                 badge_info = _("Built from source")
-            subtitle = f"{tagline} · {badge_info}" if tagline else badge_info
+            subtitle = f"{badge_info} · {tagline}" if tagline else badge_info
 
         row = Adw.ExpanderRow(title=escape(app["name"]), subtitle=escape(subtitle))
         row.set_title_lines(1)
@@ -1619,7 +1619,7 @@ class AppsPages(PageGroup):
             facts.append((_("Remove"), _("A browser's web app is removed in the browser that made it.")))
         facts = [(k, v) for k, v in facts if v]
         if app["source"] not in ("pacman", "aur", "flatpak"):
-            self.show_facts(app["name"], facts)
+            self.show_facts(app["name"], facts, application=True)
             return
 
         def done(result):
@@ -1629,7 +1629,7 @@ class AppsPages(PageGroup):
                 facts.extend(more)
             elif isinstance(result, dict) and result.get("error"):
                 facts.append((_("Package details"), result["error"]))
-            self.show_facts(app["name"], facts)
+            self.show_facts(app["name"], facts, application=True)
 
         run_async(self.app, lambda: apps_core.package_info(app), done, busy_text=_("Reading the package details…"))
 
@@ -1814,7 +1814,7 @@ class AppsPages(PageGroup):
         dialog.connect("response", lambda _d, response: run() if response == "go" else None)
         dialog.present(self.app.window)
 
-    def show_facts(self, heading: str, facts: list) -> None:
+    def show_facts(self, heading: str, facts: list, *, application=False) -> None:
         dialog = Adw.AlertDialog(heading=heading)
         grid = Gtk.Grid(column_spacing=14, row_spacing=6)
         for i, (key, value) in enumerate(facts):
@@ -1832,7 +1832,16 @@ class AppsPages(PageGroup):
                                  hscrollbar_policy=Gtk.PolicyType.NEVER)
         box.set_child(grid)
         dialog.set_extra_child(box)
+        if application:
+            dialog.add_response("startup", _("Startup applications"))
+            dialog.add_response("defaults", _("Default applications"))
+
+            def open_settings(_dialog, response):
+                if response in ("startup", "defaults"):
+                    self.app.focus_setting("applications", response, return_to="system_apps")
+            dialog.connect("response", open_settings)
         dialog.add_response("close", _("Close"))
+        dialog.set_close_response("close")
         dialog.present(self.app.window)
 
     def _menu(self, items_func) -> Gtk.MenuButton:

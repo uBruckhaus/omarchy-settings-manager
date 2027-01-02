@@ -48,24 +48,22 @@ and `~/.local/state/omarchy/workspace-layouts/<n>.lua`.
 
 ## Pages
 
-All 25 pages live in a floating sidebar of group cards, as in Maprisma Settings. By default the pages
-are grouped by topic (as KDE's System Settings, macOS and Windows do): Apps & Windows, Network,
-Appearance & Style, Input & Output, AI & Voice, System, and Settings on its own at the end; the built-in
-names follow the interface language until you rename a group. A named group has a heading (its symbol,
-the name, a count when folded, a fold arrow, a ⋮ menu); a group without a name a thin grab bar. Click a
-heading to fold the group (the open page stays visible). Drag a group by its heading to reorder groups;
-drag a page within its group, into another group or onto a heading; drop a page on **New group** at the
-bottom to start a group with it. Right-click a group, a page or the empty area to rename, fold, move,
-delete, hide/unhide, pin/unpin to a top quick-access card, create a new group, switch between
-**Everyday** and **Power User** presets (also in Settings › Sidebar), or restore **Default groups by
-topic**. Hidden pages and groups show a `"N hidden · Restore"` bar at the bottom and remain findable
-via `Ctrl+K` quick search. A header **Navigation & sidebar legend** icon (`i`) explains all sidebar
-gestures and marks at a glance, page switches use a smooth 160 ms crossfade (respecting
-`gtk-enable-animations`), and first-time users see a dismissible quick-start hint bar. Drag
-the sidebar's right edge to make it wider or narrower (double-click: default width); it is as wide as
-its longest name by default and scrolls sideways when you make it narrower, so no name is cut. An
-older saved order with separators becomes groups (each separator starts one). No symbol appears twice
-in the sidebar. On narrow windows (under 648 sp), the sidebar automatically collapses into an overlay
+The sidebar groups 25 pages by topic. Click a heading to fold the group. The open page
+stays visible, with one active highlight even when the page is pinned. Press **Ctrl+K**
+to find a page or a setting. Try “slideshow”, “HDR”, “disk usage” or “low space”.
+Search opens the matching section and focuses the control without changing its value.
+An empty query shows the five most recent pages first, including available hidden pages.
+
+Choose **Edit** to see hidden pages, arrange groups, move pages or apply the Everyday
+and Power User presets. Drag a page onto **New group** to start a group with it.
+Right-click or press **Menu** or **Shift+F10** for keyboard-accessible actions. Changes
+save automatically. Resetting the sidebar offers **Undo**. Choose **Done** to browse
+without drag handles. Drag the right edge to resize it and double-click to return to automatic
+width. Automatic width is about 30% of the window, normally 240–300 logical pixels.
+Group and page names wrap to two lines. Page fades, group disclosures and search highlights
+follow GTK animation and reduced-motion preferences.
+
+On narrow windows (under 648 sp), the sidebar automatically collapses into an overlay
 drawer toggled from the header bar. Pages are checked to fit the window down to that width, also with large text (1.36×):
 rows of buttons (page headers, filters, workspace cards) wrap onto a second line instead of widening
 the page, and the page shown sets the width, not the widest page. **Maprisma Apps** and **AI** appear automatically when a Maprisma
@@ -159,10 +157,10 @@ automatically when at least one other user plugin is installed besides Settings 
     e.g. `[font] base-size`, is kept. A `text` line of your own there is kept as a
     `# settings-manager-saved:` comment and put back by **Reset**, which removes only the marked lines.
 - **Theme**: Omarchy's themes (yours in `~/.config/omarchy/themes` first, then the stock ones) in a
-  grid under a big preview of the selected one: rest the pointer on a card, click it or use the arrow
-  keys (else the theme in use is shown). The preview steps through the theme's wallpapers with ‹ ›
+  grid under a large preview. Click a card or use the arrow keys to select it. Moving the pointer
+  leaves the selection in place. **Wallpaper** opens the selected theme’s gallery. The preview steps through the theme's wallpapers with ‹ ›
   (and once by itself after Theme Manager's delay, when animations are on) beside its name, dark/light
-  mode, colours and **Apply theme**; double-click or Enter applies too (no password). Applying always
+  mode, colours and a named Apply button. Double-click or Enter also applies the theme. Applying always
   sets a checked wallpaper: the one scrolled to in the big preview, else the one Omarchy remembers for
   the theme or its first one that passes. The picture comes strictly from the theme's own wallpaper
   files and is read once, checked (the same image checks as the preview, at most 2 MiB of metadata,
@@ -264,10 +262,15 @@ automatically when at least one other user plugin is installed besides Settings 
   `timedatectl`, plus system language (`LANG`) and regional formats (`LC_TIME`, `LC_NUMERIC`,
   `LC_MONETARY`, `LC_MEASUREMENT`, `LC_PAPER`) via `localectl` (listing only generated locales).
   *Needs administrator password* (polkit, via `timedatectl`/`localectl`, only on explicit changes).
-- **Storage & System**: read-only hardware, Memory (RAM) and Swap usage bars, software stack overview
-  (OS, Omarchy, Hyprland, kernel, desktop/session, installed packages, audio and network stacks), and
-  graphical proportional drive partition bars (`lsblk`, `/proc/mounts`, `/etc/fstab`) with `LUKS`,
-  compression, `fstab`, and `RO` badges plus **Open folder** for mounted partitions.
+- **Storage & System** shows one collapsible card per drive, system first. With one or two
+  drives, the system drive starts open. The header shows physical capacity and **Mounted space**.
+  The percentage is total used bytes divided by used plus available bytes, counting each measured
+  filesystem once. A volume at 90% or more is flagged even if the drive average is low.
+  Locked, unmounted, unallocated or uncertain space is excluded. Shared pools have a separate
+  reading. Expand a card to select partitions, inspect mount points, open folders or launch an
+  installed disk analyzer. RAM, swap and folded system information follow the drives.
+  Refresh retains the selection while the kernel disk sequence remains the same. A failed
+  refresh disables previous readings until a successful retry.
 - **Input devices**: keyboard layout, Caps Lock behaviour, repeat rate/delay, mouse and touchpad
   sensitivity, natural scroll and tap-to-click for Hyprland.
 - **Shortcuts**: manage all live Hyprland and Omarchy keyboard shortcuts in collapsible subcategory
@@ -287,18 +290,23 @@ automatically when at least one other user plugin is installed besides Settings 
   only our own links are replaced); program paths are shell-quoted in the generated bindings.
 - **Applications**: default applications (`xdg-mime`) for web, files, mail, media and text, plus
   user autostart entries in `~/.config/autostart`.
-- **About**: hardware, OS, kernel, Omarchy version, compositor and session facts with one-click copy.
+- **About** lets you copy individual values or preview system details with the hostname removed.
+  Overview and About both show usage of the root filesystem.
 - **Settings**: language (8 built in), update check on opening, Omarchy's own plugins in the list,
   the Maprisma pages, the Plugins page, Corners (like the windows, slightly rounded, rounded, square), F12 screenshot key, and app details.
+  **My Omarchy changes** compares this plugin’s saved display, input and window effect overrides
+  against live Hyprland readings. Unknown means the current value could not be verified.
+  Select a row to review the setting. Profile import previews the changes to Settings Manager
+  preferences and sidebar layout. Display, input and effect overrides remain on the original machine.
 
 Keys: `Ctrl+K` quick search across all pages and settings · `Ctrl+1…9` first nine visible pages in current sidebar order · `Ctrl+B` Bar · `Ctrl+,` Settings · `Ctrl+F` filter
-(the open page's own filter, else Apps) · `F5` / `Ctrl+R` reload current page · `Backspace` back from plugin details · `Esc` unfocus input, close
+(local filter, Wallpaper web search or global search) · `F5` / `Ctrl+R` reload current page · `Backspace` back from plugin details · `Esc` unfocus input, close
 overlay sidebar, go back to Apps, or close window · `F12` save a screenshot of the window into
 `~/Pictures/Settings Manager/` (private folder, never over an older file) with an optional note
 beside it.
 
 The bar icon opens or closes the window; right-click opens the Plugins page. From a terminal:
-`settings-manager [--page system_apps|apps|plugins|network|bluetooth|appearance|theme|wallpaper|presets|bar|displays|sound|notifications|ai|voice|power|optimize|input|shortcuts|applications|time|about|settings] [--plugin <id>]` (`--page updates` is accepted as an alias for `plugins`; `--page keybindings|hotkeys|keys` for `shortcuts`).
+`settings-manager [--page home|system_apps|apps|plugins|network|bluetooth|appearance|theme|wallpaper|presets|bar|displays|sound|notifications|ai|voice|power|optimize|input|shortcuts|applications|time|storage|about|settings] [--plugin <id>]` (`--page updates` is accepted as an alias for `plugins`; `--page keybindings|hotkeys|keys` for `shortcuts`).
 
 ## How it changes things
 

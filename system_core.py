@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 import plugins_core as core
+import storage_usage
 
 # Configurable paths (overridable in tests)
 SHELL_JSON = Path.home() / ".config/omarchy/shell.json"
@@ -1173,16 +1174,12 @@ def remove_autostart(desktop_id: str) -> tuple[bool, str]:
 
 # --- 5. About (read-only) ------------------------------------------------------------------------
 
-def _format_bytes_si(num_bytes: int) -> str:
-    units = ("B", "kB", "MB", "GB", "TB", "PB")
-    val = float(max(0, num_bytes))
-    idx = 0
-    while val >= 1000.0 and idx < len(units) - 1:
-        val /= 1000.0
-        idx += 1
-    if val >= 100.0 or val == int(val):
-        return f"{round(val)} {units[idx]}"
-    return f"{val:.1f} {units[idx]}"
+def _format_disk_size(num_bytes: int) -> str:
+    value = float(max(0, num_bytes))
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
 
 
 def _gpu_name(line: str) -> str:
@@ -1285,6 +1282,16 @@ def _read_hyprland_version() -> str:
     return _clean_text(str(ver), 80)
 
 
+def system_space():
+    st = os.statvfs("/")
+    used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    total = used + free
+    if total <= 0 or min(used, free) < 0:
+        raise OSError("Invalid filesystem size")
+    return total, free, used * 100 / total
+
+
 def read_about() -> dict:
     """Collect read-only hardware and system facts as `{"rows": [{"key", "label", "value"}]}`."""
     hostname = _clean_text(_read_text_file(HOSTNAME_FILE, max_bytes=1024) or "", 120)
@@ -1295,7 +1302,8 @@ def read_about() -> dict:
             hostname = ""
 
     try:
-        disk_total = _format_bytes_si(shutil.disk_usage("/").total)
+        total, free, pct = system_space()
+        disk_total = f"{_format_disk_size(total - free)} / {_format_disk_size(total)} ({pct:.0f}%)"
     except OSError:
         disk_total = ""
 
@@ -1334,16 +1342,6 @@ def _parse_int(raw) -> int:
     if isinstance(raw, str) and raw.strip().isdigit():
         return int(raw.strip())
     return 0
-
-
-def _parse_pct(raw) -> int | None:
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        return max(0, min(100, int(round(raw))))
-    if isinstance(raw, str):
-        s = raw.strip().rstrip("%")
-        if s.isdigit():
-            return max(0, min(100, int(s)))
-    return None
 
 
 def _parse_meminfo(text: str) -> dict:
@@ -1420,23 +1418,39 @@ MAX_PARTITIONS_PER_DRIVE = 64
 MAX_MOUNTPOINTS_PER_PART = 32
 
 
-def _mount_st_dev(path: str) -> int | None:
+def _mount_ids() -> dict[str, tuple[int, str]]:
+    """Include bind mounts. Mount IDs change when a path or a device number is reused."""
+    text = _read_text_file(Path("/proc/self/mountinfo"), max_bytes=2 * 1024 * 1024)
+    result = {}
+    for line in (text or "").splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and fields[0].isdigit():
+            path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+            result[path] = (int(fields[0]), fields[2])
+    return result
+
+
+def _mount_st_dev(path: str, record=None) -> int | None:
     if not path or not path.startswith("/"):
         return None
     try:
-        if os.path.ismount(path):
-            return int(os.stat(path).st_dev)
+        if record or os.path.ismount(path):
+            dev = int(os.stat(path).st_dev)
+            if not record or record[1] == f"{os.major(dev)}:{os.minor(dev)}":
+                return dev
     except OSError:
         return None
     return None
 
 
-def verify_mount_path(path: str, expected_dev: int | None = None) -> bool:
+def verify_mount_path(path: str, expected_dev: int | None = None, record=None) -> bool:
     """Revalidate that *path* is still a mounted directory on the expected device before opening."""
     if not path or not path.startswith("/") or not isinstance(expected_dev, int) or isinstance(expected_dev, bool):
         return False
     try:
-        if not (os.path.isdir(path) and os.path.ismount(path)):
+        if record is not None and _mount_ids().get(path) != record:
+            return False
+        if not (os.path.isdir(path) and (record or os.path.ismount(path))):
             return False
         if int(os.stat(path).st_dev) != expected_dev:
             return False
@@ -1474,9 +1488,12 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
         leaf_size = _parse_int(leaf.get("size")) or phys_size
         used_b = _parse_int(leaf.get("fsused"))
         avail_b = _parse_int(leaf.get("fsavail"))
-        pct = _parse_pct(leaf.get("fsuse%"))
-        if pct is None and used_b > 0 and (used_b + avail_b) > 0:
+        measured = all(str(leaf.get(k)).isascii() and str(leaf.get(k)).isdigit()
+                       for k in ("fsused", "fsavail")) and used_b + avail_b > 0
+        if measured:
             pct = int(round(used_b * 100 / (used_b + avail_b)))
+        else:
+            pct = None
         # Support multi-mount filesystems (e.g. Btrfs subvolumes mounted at / and /home) via MOUNTPOINTS
         # while staying backward-compatible with singular mountpoint. Bounded to MAX_MOUNTPOINTS_PER_PART.
         mps_raw = leaf.get("mountpoints")
@@ -1516,7 +1533,7 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
             if mp_raw in mount_dev_cache:
                 mdev = mount_dev_cache[mp_raw]
             elif mp_raw and len(mount_dev_cache) < MAX_MOUNTPOINTS_PER_PART:
-                mdev = _mount_st_dev(mp_raw)
+                mdev = _mount_st_dev(mp_raw, minfo.get("record"))
                 mount_dev_cache[mp_raw] = mdev
             else:
                 mdev = None
@@ -1534,6 +1551,11 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
             if len(volumes) < MAX_PARTITIONS_PER_DRIVE:
                 volumes.append({
                     "name": vol_name,
+                    "device": str(leaf.get("maj:min") or leaf.get("kname") or vol_name),
+                    "uuid": str(leaf.get("uuid") or ""),
+                    "fs_size": _parse_int(leaf.get("fssize")),
+                    "logical": leaf.get("type") == "lvm",
+                    "measured": measured and fstype not in ("crypto_LUKS", "swap"),
                     "part_name": part_name,
                     "segment_id": part_name,
                     "label": label,
@@ -1545,6 +1567,7 @@ def _resolve_partition_volumes(node: dict, mounts_info: dict[str, dict], fstab_m
                     "use_pct": pct,
                     "mountpoint": mp_raw,
                     "mount_dev": mdev,
+                    "record": minfo.get("record"),
                     "encrypted": enc,
                     "compress": compress,
                     "readonly": ro,
@@ -1604,11 +1627,13 @@ def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mount
         children = dev.get("children") if isinstance(dev.get("children"), list) else []
         segments: list[dict] = []
         volumes: list[dict] = []
+        incomplete = len(children) > MAX_PARTITIONS_PER_DRIVE
         for c in children[:MAX_PARTITIONS_PER_DRIVE]:
             if isinstance(c, dict):
                 seg, vols = _resolve_partition_volumes(c, mounts_info, fstab_mounts)
                 segments.append(seg)
                 remaining = MAX_PARTITIONS_PER_DRIVE - len(volumes)
+                incomplete |= len(vols) > remaining
                 if remaining > 0:
                     volumes.extend(vols[:remaining])
         if not children and dev.get("fstype"):
@@ -1617,8 +1642,7 @@ def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mount
             segments.append(seg)
             volumes.extend(vols)
         drive_size = _parse_int(dev.get("size"))
-        dict_children = [c for c in children if isinstance(c, dict)]
-        all_physical_parts = bool(dict_children) and all(c.get("type") == "part" for c in dict_children)
+        all_physical_parts = storage_usage.complete_layout(children, MAX_PARTITIONS_PER_DRIVE, drive_size)
         allocated = sum(int(s.get("size_bytes") or 0) for s in segments)
         unallocated = drive_size - allocated
         if all_physical_parts and drive_size > 0 and unallocated >= 16 * 1024 * 1024:
@@ -1642,6 +1666,8 @@ def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mount
             })
         drives.append({
             "name": name,
+            "identity": (name, drive_size, _parse_int(dev.get("disk-seq"))) if _parse_int(dev.get("disk-seq")) else None,
+            "incomplete": incomplete or bool(children and not all_physical_parts),
             "model": _clean_text(str(dev.get("model") or ""), 80),
             "transport": _clean_text(str(dev.get("tran") or ""), 20),
             "removable": bool(dev.get("rm")),
@@ -1651,24 +1677,40 @@ def _parse_lsblk_drives(raw_json: str, mounts_info: dict[str, dict], fstab_mount
         })
         if len(drives) >= MAX_DRIVES:
             break
+    storage_usage.summarize(drives)
     return drives
 
 
 def read_storage_overview() -> dict:
-    """Collect hardware/software config summary and graphical partition/usage data."""
-    mem_text = _read_text_file(PROC_MEMINFO, max_bytes=64 * 1024) or ""
+    return {"drives": read_drives() or [], **read_system_details()}
+
+
+def read_drives() -> list[dict] | None:
     mounts_text = _read_text_file(PROC_MOUNTS, max_bytes=128 * 1024) or ""
     fstab_text = _read_text_file(ETC_FSTAB, max_bytes=64 * 1024) or ""
     mounts_info = _parse_mounts_options(mounts_text)
+    for path, record in _mount_ids().items():
+        mounts_info.setdefault(path, {})["record"] = record
     fstab_mounts = _parse_fstab_mounts(fstab_text)
 
-    res = core.run(
-        ["lsblk", "-J", "-b", "-o",
-         "NAME,KNAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINTS,LABEL,PARTLABEL,TYPE,RO,RM,TRAN,MODEL"],
-        timeout=8,
-    )
-    drives = _parse_lsblk_drives(res.out, mounts_info, fstab_mounts) if res.ok else []
+    columns = ("NAME,KNAME,SIZE,FSTYPE,FSUSED,FSAVAIL,FSUSE%,MOUNTPOINTS,LABEL,PARTLABEL,"
+               "TYPE,RO,RM,TRAN,MODEL,MAJ:MIN,UUID,FSSIZE,START")
+    res = core.run(["lsblk", "-J", "-b", "-o", columns + ",DISK-SEQ"], timeout=8)
+    if not res.ok and "DISK-SEQ" in str(res.err):
+        res = core.run(["lsblk", "-J", "-b", "-o", columns], timeout=8)
+    if not res.ok:
+        return None
+    try:
+        records = json.loads(res.out)
+        if not isinstance(records, dict) or not isinstance(records.get("blockdevices"), list):
+            return None
+    except (ValueError, RecursionError):
+        return None
+    return _parse_lsblk_drives(res.out, mounts_info, fstab_mounts)
 
+
+def read_system_details() -> dict:
+    mem_text = _read_text_file(PROC_MEMINFO, max_bytes=64 * 1024) or ""
     uname = os.uname()
     pkg_count = ""
     pac = core.run(["pacman", "-Qq"], timeout=6)
@@ -1697,5 +1739,4 @@ def read_storage_overview() -> dict:
             "audio": audio_srv,
             "network": net_srv,
         },
-        "drives": drives,
     }

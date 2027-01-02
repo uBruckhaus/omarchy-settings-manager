@@ -231,6 +231,7 @@ class ServicesPages(PageGroup):
             bool(data.get("dnd")),
             lambda want, finish: self._set_dnd(want, finish))
         dnd.set_sensitive(bool(data.get("shell")))
+        dnd.set_name("sm-dnd")
         quiet.add(dnd)
         if not data.get("shell"):
             quiet.add(_dim_row(_("The Omarchy shell does not answer"),
@@ -394,7 +395,8 @@ class ServicesPages(PageGroup):
         resolved = data.get("resolved")
         ready = [h for h in helpers if h.get("ready")]
 
-        group = Adw.PreferencesGroup(title=escape(_("Helper")))
+        group = Adw.PreferencesGroup(title=escape(_("Helper")),
+            description=escape(_("Wallpaper") + " · " + _("Shared with Theme Manager")))
         auto_label = _("Automatic ({0})").format(names.get(ready[0]["id"], ready[0]["id"])) if ready else _("Automatic")
         values, labels = ["auto"], [auto_label]
         for helper in ready:

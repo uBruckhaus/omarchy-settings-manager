@@ -376,6 +376,7 @@ class TunePages(PageGroup):
             )
 
         dns_row.connect("notify::selected", _on_dns_selected)
+        dns_row.set_name("sm-dns")
         group.add(dns_row)
 
         # Custom DNS in terminal
@@ -445,15 +446,14 @@ class TunePages(PageGroup):
                 else:
                     self.app.toast(msg or _("Could not update TCP congestion control."))
 
-            self._run_privileged(
-                "optimize",
-                _("Updating TCP congestion control…"),
-                lambda v=want: tc.set_bbr(v),
-                _after,
-                on_busy=_revert,
-            )
+            _revert()
+            change = f"{congestion} → " + ("BBR" if want else _("Default"))
+            self.app.confirm("TCP BBR", change + "\n" + bbr_sub, _("Apply"),
+                             lambda: self._run_privileged("optimize", _("Updating TCP congestion control…"),
+                                                          lambda: tc.set_bbr(want), _after))
 
         bbr_row.connect("notify::active", _on_bbr_toggled)
+        bbr_row.set_name("sm-bbr")
         group.add(bbr_row)
 
         # Wi-Fi power saving toggle (when an active Wi-Fi connection exists)
@@ -629,7 +629,7 @@ class TunePages(PageGroup):
                     sw.set_active(st["current"])
                     st["syncing"] = False
 
-                self._confirm_bt_change(k, want, t, _revert)
+                self._confirm_bt_change(k, want, t, _revert, st["current"])
 
             row.connect("notify::active", _on_toggled)
             group.add(row)
@@ -666,21 +666,25 @@ class TunePages(PageGroup):
                 row.set_selected(rec_state["idx"])
                 rec_state["syncing"] = False
 
-            self._confirm_bt_change("ReconnectAttempts", want, _("Reconnect attempts"), _revert)
+            self._confirm_bt_change("ReconnectAttempts", want, _("Reconnect attempts"), _revert, choices[rec_state["idx"]])
 
         rec_row.connect("notify::selected", _on_rec_selected)
         group.add(rec_row)
         self._register_mutating("optimize", group)
         return group
 
-    def _confirm_bt_change(self, key: str, value: object, label_text: str, on_cancel) -> None:
+    def _confirm_bt_change(self, key: str, value: object, label_text: str, on_cancel, previous) -> None:
         if self._action_busy or getattr(self.app, "busy", False):
             self.app.toast(_("Wait until the running task is done."))
             on_cancel()
             return
+        if isinstance(value, bool):
+            transition = f"{_('On') if previous else _('Off')} → {_('On') if value else _('Off')}"
+        else:
+            transition = f"{previous} → {value}"
         dialog = Adw.AlertDialog(
             heading=_("Save and restart Bluetooth?"),
-            body=_(
+            body=transition + "\n" + _(
                 "Updating {0} writes /etc/bluetooth/main.conf and restarts Bluetooth. "
                 "Connected devices will briefly disconnect."
             ).format(label_text),
@@ -794,6 +798,7 @@ class TunePages(PageGroup):
             )
 
         ntp_row.connect("notify::active", _on_ntp_toggled)
+        ntp_row.set_name("sm-ntp")
         group.add(ntp_row)
 
         tz = str(info.get("timezone") or "")
@@ -1006,5 +1011,14 @@ class TunePages(PageGroup):
 
         fmt_row.connect("notify::selected", _on_fmt_selected)
         group.add(fmt_row)
+        if tc.valid_locale(cur_formats or cur_lang):
+            def preview():
+                result = tc.core.run(["date", "+%x · %X"], env={"LC_ALL": cur_formats or cur_lang}, timeout=2)
+                return result.out.strip() if result.ok and not result.err else ""
+
+            def loaded(text):
+                if isinstance(text, str) and text:
+                    fmt_row.set_subtitle(escape(text))
+            run_async(self.app, preview, loaded)
 
         return group

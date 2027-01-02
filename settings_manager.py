@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import difflib
 import os
 import sys
 import threading
@@ -39,6 +40,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 import corners  # noqa: E402
+import hypr_core  # noqa: E402
 import i18n  # noqa: E402
 import plugins_core as core  # noqa: E402
 import presets_core  # noqa: E402
@@ -47,6 +49,7 @@ import shortcuts_core  # noqa: E402
 import sidebar_core  # noqa: E402
 import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
+from page_registry import PAGES, PAGE_MAP, PAGE_KEYS, PAGE_ALIASES, PAGE_SEARCH_META  # noqa: E402
 from pages_apps import AppsPages  # noqa: E402
 from pages_bar import BarView  # noqa: E402
 from pages_desktop import DesktopPages  # noqa: E402
@@ -63,10 +66,12 @@ from sidebar_view import SidebarView  # noqa: E402
 atexit.register(shortcuts_core.leave_capture)
 from ui_helpers import (  # noqa: E402, F401
     clear,
+    action_wrap,
     copy_to_clipboard,
     escape,
     guard_text,
     guard_text_fields,
+    run_async,
     label,
     page_box,
     scrolled,
@@ -91,45 +96,6 @@ CONFIG_DIR = Path.home() / ".config/omarchy/settings-manager"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 i18n.SETTINGS_FILE = SETTINGS_FILE
 
-PAGES = (
-    ("home", N_("Overview"), "go-home-symbolic"),
-    ("system_apps", N_("Apps"), "view-app-grid-symbolic"),
-    ("apps", N_("Maprisma Apps & Plugins"), "application-x-addon-symbolic"),
-    ("plugins", N_("Plugins"), "system-software-install-symbolic"),
-    ("network", N_("Network & Wireless"), "network-wireless-symbolic"),
-    ("bluetooth", N_("Bluetooth"), "bluetooth-active-symbolic"),
-    ("appearance", N_("Appearance"), "preferences-desktop-appearance-symbolic"),
-    ("theme", N_("Theme"), "applications-graphics-symbolic"),
-    ("wallpaper", N_("Wallpaper"), "preferences-desktop-wallpaper-symbolic"),
-    ("presets", N_("Presets"), "view-paged-symbolic"),
-    ("bar", N_("Bar"), "view-dual-symbolic"),
-    ("displays", N_("Displays"), "preferences-desktop-display-symbolic"),
-    ("sound", N_("Sound"), "audio-speakers-symbolic"),
-    ("notifications", N_("Notifications"), "preferences-system-notifications-symbolic"),
-    ("ai", N_("AI"), "starred-symbolic"),
-    ("voice", N_("Voice"), "audio-input-microphone-symbolic"),
-    ("power", N_("Power"), "system-shutdown-symbolic"),
-    ("optimize", N_("Optimize"), "power-profile-performance-symbolic"),
-    ("input", N_("Input devices"), "input-keyboard-symbolic"),
-    ("shortcuts", N_("Shortcuts"), "preferences-desktop-keyboard-shortcuts-symbolic"),
-    ("applications", N_("Default Apps & Autostart"), "preferences-desktop-apps-symbolic"),
-    ("time", N_("Time & Language"), "preferences-desktop-locale-symbolic"),
-    ("storage", N_("Storage & System"), "drive-harddisk-symbolic"),
-    ("about", N_("About"), "dialog-information-symbolic"),
-    ("settings", N_("Settings"), "preferences-system-symbolic"),
-)
-PAGE_MAP = {key: (key, title, icon) for key, title, icon in PAGES}
-PAGE_KEYS = tuple(key for key, _title, _icon in PAGES)
-PAGE_ALIASES = {
-    "wallpapers": "wallpaper",
-    "updates": "plugins",
-    "system-apps": "system_apps",
-    "installed-apps": "system_apps",
-    "systemApps": "system_apps",
-    "keybindings": "shortcuts",
-    "hotkeys": "shortcuts",
-    "keys": "shortcuts",
-}
 SEPARATOR = "---"
 MAPRISMA_PAGES = ("apps", "ai")     # the optional Maprisma section (Settings › "Show the Maprisma pages")
 PLUGINS_PAGES = ("plugins",)        # the optional Plugins page (Settings › "Show the Plugins page")
@@ -154,122 +120,16 @@ def other_plugins_installed() -> bool:
 
 DEFAULT_SIDEBAR_ORDER = [*(key for key, _t, _i in PAGES if key != "settings"), SEPARATOR, "settings"]
 
-PAGE_SEARCH_META: dict[str, tuple[str, tuple[str, ...]]] = {
-    "home": (
-        N_("System snapshot, quick links, and first-run checklist for new Omarchy users"),
-        ("home", "overview", "start", "quickstart", "welcome", "guide", "help", "checklist", "status"),
-    ),
-    "system_apps": (
-        N_("Packages, AUR, Flatpak, AppImages, web apps, updates, uninstall"),
-        ("pacman", "aur", "yay", "paru", "flatpak", "appimage", "webapp", "tui", "install", "remove"),
-    ),
-    "apps": (
-        N_("Maprisma apps, releases, updates, install"),
-        ("maprisma", "appimage", "github", "release"),
-    ),
-    "plugins": (
-        N_("Omarchy shell plugins, bar widgets, services, updates"),
-        ("plugin", "plugins", "widget", "marketplace", "git"),
-    ),
-    "network": (
-        N_("Wi-Fi, Ethernet, VPN, LAN devices, traffic monitor"),
-        ("wifi", "wi-fi", "wlan", "ethernet", "vpn", "lan", "ip", "sockets", "nmcli", "iwd"),
-    ),
-    "bluetooth": (
-        N_("Bluetooth adapter, scan, pair, connect, headphones"),
-        ("bt", "bluetooth", "pair", "headphones", "audio", "devices"),
-    ),
-    "appearance": (
-        N_("Fonts, text size, text rendering, cursor, animations, theme"),
-        ("animations", "popin", "slide", "fade", "look", "theme", "hyprland", "font", "fonts", "nerd",
-         "monospace", "text", "size", "scaling", "antialiasing", "hinting", "subpixel", "cjk", "cursor",
-         "pointer", "colour", "color"),
-    ),
-    "theme": (
-        N_("Dark & light theme"),
-        ("theme", "themes", "dark", "light", "colors", "favorites", "favourites"),
-    ),
-    "wallpaper": (
-        N_("A wallpaper for each workspace"),
-        ("wallpaper", "wallpapers", "background", "backgrounds", "pictures", "slideshow", "wallhaven",
-         "workspace", "rotation", "desktop", "images", "photo"),
-    ),
-    "presets": (
-        N_("Workspace presets, window limits, tiling layouts, app presets"),
-        ("presets", "tile", "tiling", "layout", "workspace", "split", "autostart"),
-    ),
-    "bar": (
-        N_("Top bar layout, tray, drag-and-drop widgets, icon picker"),
-        ("bar", "tray", "clock", "icon", "icons", "svg", "iconify", "panel"),
-    ),
-    "displays": (
-        N_("Monitors, resolution, refresh rate, HDR, VRR, scale, mirror"),
-        ("display", "displays", "monitor", "monitors", "hdr", "vrr", "hz", "scale", "resolution", "orientation"),
-    ),
-    "sound": (
-        N_("Audio output & input devices, volume, mute, microphone, apps"),
-        ("sound", "audio", "pipewire", "pulseaudio", "volume", "mute", "mic", "microphone", "speakers", "amplification"),
-    ),
-    "notifications": (
-        N_("Do not disturb, history, crash alerts, reminders"),
-        ("notifications", "dnd", "silencing", "crash", "reminders", "history"),
-    ),
-    "ai": (
-        N_("Maprisma AI helper, web search, model servers & coding agents"),
-        ("ai", "llm", "agent", "agents", "claude", "codex", "gemini", "ollama", "llama", "lmstudio", "search"),
-    ),
-    "voice": (
-        N_("Dictation, Superwhisper, Voxtype, speech to text, microphone"),
-        ("voice", "dictation", "superwhisper", "voxtype", "speech", "stt", "whisper"),
-    ),
-    "power": (
-        N_("Power profiles, screensaver, lock screen, stay awake, idle"),
-        ("power", "battery", "performance", "balanced", "screensaver", "lock", "idle", "awake"),
-    ),
-    "optimize": (
-        N_("DNS, TCP BBR, pacman mirrors, Wi-Fi power saving, BlueZ"),
-        ("optimize", "dns", "bbr", "tcp", "cloudflare", "google", "dhcp", "mirrors", "pacman", "bluez", "latency"),
-    ),
-    "input": (
-        N_("Keyboard layout, Caps Lock, Compose, mouse, touchpad, scroll"),
-        ("input", "keyboard", "layout", "caps", "compose", "mouse", "touchpad", "scroll", "sensitivity", "tap"),
-    ),
-    "shortcuts": (
-        N_("Keybindings, hotkeys, custom commands, conflicts, cheat sheet"),
-        ("shortcuts", "keybindings", "hotkeys", "keys", "submap", "conflicts", "markdown"),
-    ),
-    "applications": (
-        N_("Default browser, files, mail, media, text & autostart apps"),
-        ("applications", "default", "browser", "files", "mail", "editor", "mime", "xdg", "autostart"),
-    ),
-    "time": (
-        N_("Date & time, NTP, time zone, system language, regional formats"),
-        ("time", "timezone", "ntp", "clock", "date", "locale", "language", "formats"),
-    ),
-    "storage": (
-        N_("Drives, partitions, free space, LUKS encryption, Btrfs, RAM, hardware and software config"),
-        ("storage", "disk", "partition", "nvme", "ssd", "luks", "btrfs", "fstab", "ram", "memory", "cpu", "gpu"),
-    ),
-    "about": (
-        N_("Hardware, OS, kernel, Omarchy version, compositor, session"),
-        ("about", "hardware", "cpu", "gpu", "ram", "memory", "kernel", "os", "version", "hyprland"),
-    ),
-    "settings": (
-        N_("Interface language, corners, F12 screenshot, update checks"),
-        ("settings", "language", "corners", "screenshot", "f12", "sidebar", "updates"),
-    ),
-}
-
 SIDEBAR_LEGEND_ITEMS: tuple[tuple[str, str, str], ...] = (
     (
         "list-drag-handle-symbolic",
-        N_("Drag groups & pages"),
+        N_("Edit sidebar"),
         N_("Drag a group heading to reorder groups, or drag a page into another group."),
     ),
     (
         "view-more-symbolic",
         N_("Right-click menu"),
-        N_("Right-click a group, page, or sidebar background to hide, pin, rename, or switch presets."),
+        N_("Use Edit to arrange the sidebar or Ctrl+K to find a setting."),
     ),
     (
         "view-pin-symbolic",
@@ -311,7 +171,7 @@ SETTING_SEARCH_ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("displays", N_("HDR & VRR (Adaptive Sync)"), N_("Displays"), ("hdr", "vrr", "freesync", "gsync", "gaming")),
     ("theme", N_("Dark & light theme"), N_("Theme"), ("dark mode", "light mode", "colorscheme", "palette")),
     ("theme", N_("Favorites"), N_("Theme"), ("star",)),
-    ("wallpaper", N_("Change the wallpaper"), N_("Wallpaper"), ("slideshow", "rotation")),
+    ("wallpaper", N_("Change the wallpaper"), N_("Wallpaper"), ("slideshow", "rotation", "diashow", "diaporama", "presentación", "presentazione", "diavoorstelling", "pokaz slajdów", "apresentação")),
     ("wallpaper", N_("Search the web"), N_("Wallpaper"), ("wallhaven", "pictures")),
     ("appearance", N_("System & terminal fonts"), N_("Fonts"), ("nerd font", "monospace", "font size", "text size", "dpi")),
     ("appearance", N_("Window & workspace animations"), N_("Animations"), ("speed", "popin", "slide", "motion", "reduced")),
@@ -340,6 +200,10 @@ SETTING_SEARCH_ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("optimize", N_("DNS servers & TCP BBR"), N_("Optimize"), ("cloudflare", "quad9", "dns", "bbr", "latency", "speed")),
     ("optimize", N_("Pacman mirrors & Wi-Fi power saving"), N_("Optimize"), ("mirrors", "arch", "wifi", "bluez", "fastconnectable")),
     ("voice", N_("Dictation & speech-to-text"), N_("Voice"), ("superwhisper", "voxtype", "whisper", "microphone", "stt")),
+    ("settings", N_("My Omarchy changes"), N_("Settings"), ("overrides", "saved", "active")),
+    ("displays", N_("HDR"), N_("Displays"), ("hdr",)),
+    ("storage", N_("Mounted space"), N_("Storage & System"), ("disk usage", "free space", "festplatte", "speicherplatz", "espace libre", "espacio libre", "spazio libero", "espaço livre", "schijfruimte", "wolne miejsce")),
+    ("storage", N_("Low space"), N_("Storage & System"), ("low space", "disk full", "wenig speicherplatz")),
     ("storage", N_("Disks, LUKS encryption, Btrfs & RAM"), N_("Storage & System"), ("nvme", "ssd", "free space", "luks", "btrfs", "swap")),
     ("system_apps", N_("System updates & uninstall apps"), N_("Apps"), ("pacman", "aur", "flatpak", "remove", "uninstall", "upgrade")),
     ("time", N_("Time zone, NTP & system locale"), N_("Time & Language"), ("clock", "date", "24h", "timezone", "locale")),
@@ -361,14 +225,45 @@ _PAGE_TOPIC_MAP: dict[str, str] = {
 }
 
 
+def walk_widgets(widget):
+    yield widget
+    child = widget.get_first_child()
+    while child:
+        yield from walk_widgets(child)
+        child = child.get_next_sibling()
+
+
+_TARGETS = {
+    "System & terminal fonts": "fonts", "Cursor theme & size": "cursor",
+    "Pair & connect Bluetooth devices": "bt-scan", "Power profile": "power-profile",
+    "Dark & light theme": "theme-mode", "Favorites": "favorites",
+    "Change the wallpaper": "slideshow", "Search the web": "web",
+    "Mounted space": "space", "Low space": "low", "HDR": "hdr",
+    "Autostart apps at login": "startup", "Default browser, editor & file manager": "defaults",
+    "DNS servers & TCP BBR": "dns", "Time zone, NTP & system locale": "ntp",
+    "Window & workspace animations": "animations", "Interface language & window corners": "language",
+    "Wi-Fi networks & passwords": "wifi", "VPN connections": "vpn",
+    "Screen lock, screensaver & idle": "idle", "Output device, microphone & volume": "output",
+    "Keyboard layout": "kb_layout", "Natural scrolling": "tp_natural_scroll",
+    "Tap to click": "tp_tap_to_click", "Mouse speed & acceleration": "sensitivity",
+    "Do Not Disturb & reminders": "dnd", "Caps Lock & Compose key": "caps_option", "My Omarchy changes": "changes",
+}
+
+
 def search_all(
     query: str,
     visible_keys: list[str] | tuple[str, ...],
     recent_keys: list[str] | tuple[str, ...] = (),
+    groups=(),
 ) -> list[dict]:
     """Return matching pages and individual settings for the Ctrl+K command palette."""
     tokens = [tok for tok in (query or "").strip().casefold().split() if tok]
     visible_set = set(visible_keys)
+    group_labels = {key: group.shown for group in groups for key in group.pages}
+
+    def topic_for(key):
+        return group_labels.get(key, sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(key, "")))
+
     if not tokens:
         out: list[dict] = []
         seen: set[str] = set()
@@ -376,12 +271,12 @@ def search_all(
             if key in visible_set and key in PAGE_MAP and key not in seen:
                 seen.add(key)
                 _k, title_en, icon = PAGE_MAP[key]
-                topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(key, ""))
+                topic = topic_for(key)
                 sub = f"{_('Recent')} · {topic}" if topic else _("Recent")
                 out.append({"kind": "page", "key": key, "title": _(title_en), "subtitle": sub, "icon": icon})
         for hit in search_pages("", visible_keys):
             if hit["key"] not in seen:
-                topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(hit["key"], ""))
+                topic = topic_for(hit["key"])
                 sub = f"{topic} · {hit['subtitle']}" if topic and hit["subtitle"] else (hit["subtitle"] or topic)
                 out.append({"kind": "page", **hit, "subtitle": sub})
         return out
@@ -395,7 +290,7 @@ def search_all(
         title_cf = f"{title_loc} {title_en}".casefold()
         rank = 0 if (title_loc.casefold().startswith(tokens[0]) or title_en.casefold().startswith(tokens[0])) \
             else (1 if all(tok in title_cf for tok in tokens) else 3)
-        topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(key, ""))
+        topic = topic_for(key)
         sub = f"{topic} · {hit['subtitle']}" if topic and hit["subtitle"] else (hit["subtitle"] or topic)
         scored.append((rank, idx, {"kind": "page", **hit, "subtitle": sub}))
 
@@ -413,18 +308,31 @@ def search_all(
             continue
         rank = 0 if (label_loc.casefold().startswith(tokens[0]) or label_en.casefold().startswith(tokens[0])) \
             else (2 if all(tok in label_cf for tok in tokens) else 4)
-        topic = sidebar_core.topic_name(_PAGE_TOPIC_MAP.get(page_key, ""))
+        topic = topic_for(page_key)
         crumb = f"{topic} › {page_loc}" if topic else page_loc
+        target = _TARGETS.get(label_en, "")
+        if target == "fonts" and "text" in tokens:
+            target = "text_size"
+        if target == "dns" and "bbr" in tokens:
+            target = "bbr"
+        if target and " ".join(tokens) in (label_en.casefold(), label_loc.casefold(), *extra):
+            rank = -1
         scored.append((rank, 1000 + idx, {
+            "target": target,
             "kind": "setting",
             "key": page_key,
             "title": label_loc,
-            "subtitle": f"{crumb} · {section_loc}",
+            "subtitle": f"{crumb} · {section_loc}" if section_loc != page_loc else crumb,
             "icon": icon,
             "essentials": (page_key == "shortcuts" and label_en == "Essential Omarchy shortcuts"),
             "effect_group": label_en if (page_key == "appearance" and label_en in _EFFECT_SEARCH_GROUPS) else "",
         }))
 
+    if not scored and 4 <= len(query) <= 64:
+        titles = {title.casefold(): key for key, name, _icon in PAGES if key in visible_set
+                  for title in (name, _(name))}
+        suggestions = difflib.get_close_matches(query.strip().casefold(), titles, n=3, cutoff=0.76)
+        return [{"kind": "page", **search_pages("", [titles[t]])[0]} for t in suggestions]
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored]
 
@@ -532,6 +440,43 @@ def import_profile_dict(raw: object) -> dict | None:
     if isinstance(lang, str) and (lang == "auto" or lang in i18n.CODES):
         cleaned["language"] = lang
     return cleaned if cleaned else None
+
+
+def profile_changes(settings, imported):
+    """Describe only the preferences that would change, using the same normalized keys as export."""
+    current = export_profile_dict(settings)
+    names = {
+        "sidebar_groups": _("Groups and order of the pages"), "sidebar_pinned": _("Pinned pages"),
+        "hidden_pages": _("Hidden items"), "check_updates": _("Check for updates when opened"),
+        "corners": _("Corners"), "language": _("Language"), "screenshot_key": _("F12 saves a screenshot"),
+        "show_builtin": _("Show Omarchy's own plugins"), "show_maprisma": _("Show the Maprisma pages"),
+        "show_plugins": _("Show the Plugins page"), "welcome_seen": _("Navigation & sidebar") + " · " + _("Dismiss"),
+        "quickstart_done": _("New to Omarchy? Quick Start"), "quickstart_dismissed": _("New to Omarchy? Quick Start") + " · " + _("Dismiss"),
+    }
+
+    def describe(key, value):
+        if isinstance(value, bool):
+            return _("On") if value else _("Off")
+        if key == "sidebar_groups":
+            lines = []
+            for group in value:
+                name = group.get("name") or sidebar_core.topic_name(group.get("topic", ""))
+                flags = (" ▸" if group.get("collapsed") else "") + (" · " + _("Hidden") if group.get("hidden") else "")
+                lines.append(f"{name}{flags} — {describe('pages', group['pages'])}")
+            return "\n".join(lines)
+        if isinstance(value, list):
+            return ", ".join(_(PAGE_MAP[k][1]) if k in PAGE_MAP else k for k in value) or _("None")
+        if key == "language":
+            return _("System language") if value == "auto" else i18n.language_name(value)
+        return str(value)
+
+    lines = []
+    for key, value in imported.items():
+        new = sidebar_core.to_json(value) if key == "sidebar_groups" else value
+        old = current.get(key)
+        if new != old:
+            lines.append(f"{names.get(key, key)}\n{describe(key, old)} → {describe(key, new)}")
+    return "\n\n".join(lines)
 
 
 def normalize_window_size(raw: object) -> tuple[int, int] | None:
@@ -756,22 +701,25 @@ class SettingsManager(Adw.Application):
 
         # Not homogeneous: the page that is shown sets the width it needs, so one wide page can't make
         # every other page wider than the window (it would be cut off on the right).
-        gtk_anim = bool(Gtk.Settings.get_default().get_property("gtk-enable-animations"))
+        gtk_anim = self._animations_enabled()
         self.stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE if gtk_anim else Gtk.StackTransitionType.NONE,
             transition_duration=160 if gtk_anim else 0,
             hexpand=True, vexpand=True, hhomogeneous=False, vhomogeneous=False,
         )
-        self.page_title = Gtk.Label(css_classes=["title"])
+        self.page_title = Gtk.Label(css_classes=["title"], ellipsize=3)
         header = Adw.HeaderBar()
         header.set_title_widget(self.page_title)
         self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
                                                tooltip_text=_("Toggle sidebar"), visible=False)
         header.pack_start(self.sidebar_toggle)
+        quick = Gtk.Button(icon_name="system-search-symbolic", tooltip_text=_("Quick search (Ctrl+K)"), visible=False)
+        quick.connect("clicked", lambda *_: self.open_quick_search())
+        header.pack_start(quick)
         self.back_button = Gtk.Button(tooltip_text=_("Back (Backspace)"), visible=False)
         self._back_box = Gtk.Box(spacing=4)
         self._back_box.append(Gtk.Image(icon_name="go-previous-symbolic", pixel_size=14))
-        self._back_label = Gtk.Label(label="")
+        self._back_label = Gtk.Label(label="", ellipsize=3, max_width_chars=14)
         self._back_label.set_visible(False)
         self._back_box.append(self._back_label)
         self.back_button.set_child(self._back_box)
@@ -786,12 +734,17 @@ class SettingsManager(Adw.Application):
         header.pack_end(self.legend_button)
         self.spinner = Gtk.Spinner(visible=False)
         self.job_label = label("", ("sm-dim",))
+        self.job_label.set_ellipsize(3)
+        self.job_label.set_max_width_chars(16)
         header.pack_end(self.spinner)
         header.pack_end(self.job_label)
         self.toasts = Adw.ToastOverlay()
         self.toasts.set_child(self.stack)
         self.welcome_bar = self._build_welcome_bar()
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.restart_banner = Adw.Banner(button_label=_("Restart the shell"))
+        self.restart_banner.connect("button-clicked", lambda *_: self.restart_shell())
+        content_box.append(self.restart_banner)
         content_box.append(self.welcome_bar)
         content_box.append(self.toasts)
         view = Adw.ToolbarView()
@@ -808,6 +761,7 @@ class SettingsManager(Adw.Application):
             max_sidebar_width=sidebar_core.DEFAULT_WIDTH,
             show_sidebar=True,
         )
+        self.split_view.set_sidebar_width_unit(Adw.LengthUnit.PX)
         self.split_view.set_sidebar(sidebar_pane)
         self.split_view.set_content(view)
         self.split_view.bind_property(
@@ -822,6 +776,7 @@ class SettingsManager(Adw.Application):
         bp = Adw.Breakpoint.new(cond)
         bp.add_setter(self.split_view, "collapsed", True)
         bp.add_setter(self.sidebar_toggle, "visible", True)
+        bp.add_setter(quick, "visible", True)
         window.add_breakpoint(bp)
 
         window.set_content(self.split_view)
@@ -848,7 +803,10 @@ class SettingsManager(Adw.Application):
 
         gtk_settings = Gtk.Settings.get_default()
         gtk_settings.set_property("gtk-enable-primary-paste", False)
+        self.split_view.connect("notify::collapsed", lambda *_: self._fit_sidebar())
         gtk_settings.connect("notify::gtk-enable-animations", self._on_animations_changed)
+        if gtk_settings.find_property("gtk-interface-reduced-motion"):
+            gtk_settings.connect("notify::gtk-interface-reduced-motion", self._on_animations_changed)
         guard_text_fields(window, self)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -896,7 +854,7 @@ class SettingsManager(Adw.Application):
         icon = Gtk.Image(icon_name="preferences-system-symbolic", pixel_size=18, margin_start=10)
         bar.append(icon)
         msg = label(
-            _("New here? Drag sidebar groups, right-click any item to hide or pin it, or press Ctrl+K to search."),
+            _("Use Edit to arrange the sidebar or Ctrl+K to find a setting."),
             ("caption",),
         )
         msg.set_hexpand(True)
@@ -1033,7 +991,7 @@ class SettingsManager(Adw.Application):
         if view is not None:
             GLib.idle_add(lambda: (view.apply_width(), False)[1])
 
-    def set_groups(self, groups: list) -> None:
+    def set_groups(self, groups: list, *, rebuild=True) -> None:
         """The sidebar's groups changed (by a drag or a menu): saved, drawn again."""
         self.settings["sidebar_groups"] = groups
         try:
@@ -1044,10 +1002,23 @@ class SettingsManager(Adw.Application):
             core.write_private_json(SETTINGS_FILE, data)
         except OSError as exc:
             self.toast(_("Not saved: {0}").format(exc))
-        self.sidebar_view.rebuild_later()
+        if rebuild:
+            self.sidebar_view.rebuild_later()
 
     def reset_sidebar(self) -> None:
         """The default groups by topic and the default width back (the saved ones are removed)."""
+        previous = sidebar_core.copy_all(self.settings["sidebar_groups"])
+        values = {k: self.settings.get(k) for k in ("sidebar_width", "hidden_pages", "sidebar_pinned")}
+
+        def undo(*_args):
+            for key, value in values.items():
+                self.set_setting(key, value)
+            self.set_groups(previous)
+            self.sidebar_view.apply_width()
+
+        toast = Adw.Toast(title=escape(_("Default groups by topic")), button_label=_("Undo"), timeout=8)
+        toast.connect("button-clicked", undo)
+        self.toasts.add_toast(toast)
         self._show_hidden_sidebar = False
         self.settings["sidebar_groups"] = sidebar_core.default_groups(PAGE_KEYS)
         self.settings["hidden_pages"] = []
@@ -1096,6 +1067,52 @@ class SettingsManager(Adw.Application):
         shortcuts_core.leave_capture()
         return False
 
+    def focus_setting(self, page, target, *, return_to=""):
+        """Wait for async content and dialog dismissal. Never activate the target."""
+        self.show_page(page, return_to=return_to)
+        if page == "network":
+            self.desktop_pages._net_stack.set_visible_child_name("connections")
+        serial = self._jump_serial
+        deadline = time.monotonic() + 9
+
+        def find():
+            if serial != self._jump_serial or page != self.current_page():
+                return False
+            if time.monotonic() >= deadline:
+                self.toast(_("This control is unavailable on this system."))
+                return False
+            if self.window.get_visible_dialog():
+                return True
+            if target == "slideshow" and not self.wallpaper_pages.options.get_expanded():
+                self.wallpaper_pages.options.set_expanded(True)
+            root = self.stack.get_child_by_name(page)
+            widget = next((w for w in walk_widgets(root) if
+                           (w.get_name() == "sm-" + target or
+                            (target == "low" and w.has_css_class("sm-low-target")) or
+                            (target == "hdr" and w.has_css_class("sm-hdr")))
+                           and w.is_sensitive() and w.get_mapped()), None)
+            if widget is None or not widget.grab_focus():
+                return True
+            widget.add_css_class("sm-found")
+            self._found_widget = widget
+            if self._animations_enabled():
+                widget.add_css_class("sm-found-tint")
+                GLib.timeout_add(140, lambda: widget.remove_css_class("sm-found-tint"))
+
+            def center():
+                if self._jump_serial != serial or not widget.get_mapped():
+                    return False
+                sw = widget.get_ancestor(Gtk.ScrolledWindow)
+                if sw:
+                    ok, rect = widget.compute_bounds(sw.get_child())
+                    if ok:
+                        adj = sw.get_vadjustment()
+                        adj.set_value(rect.get_y() - max(0, (adj.get_page_size() - rect.get_height()) / 2))
+                return False
+            GLib.timeout_add(220 if self._animations_enabled() else 1, center)
+            return False
+        GLib.timeout_add(80, find)
+
     def open_quick_search(self) -> None:
         """Open a lightweight Ctrl+K quick-jump palette indexing all visible pages and keywords."""
         if self.window is None or self.window.get_visible_dialog() is not None:
@@ -1136,13 +1153,16 @@ class SettingsManager(Adw.Application):
             dialog.close()
             if essentials and getattr(self, "shortcuts_pages", None) is not None:
                 self.shortcuts_pages.set_filter_mode("essentials")
-            self.show_page(key)
+            if row.target:
+                self.focus_setting(key, row.target)
+            else:
+                self.show_page(key)
             if effect_group and getattr(self, "desktop_pages", None) is not None:
                 self.desktop_pages.reveal_effect_group(effect_group)
 
         def _populate() -> None:
             clear(listbox)
-            hits = search_all(entry.get_text(), visible_keys, getattr(self, "_recent_pages", ()))
+            hits = search_all(entry.get_text(), visible_keys, getattr(self, "_recent_pages", ()), self.settings["sidebar_groups"])
             empty_lbl.set_visible(not hits)
             scroll.set_visible(bool(hits))
             first_row = None
@@ -1150,11 +1170,14 @@ class SettingsManager(Adw.Application):
                 sub = hit["subtitle"]
                 if self.page_hidden(hit["key"]):
                     sub = f"{sub} · {_('Hidden')}" if sub else _("Hidden")
-                row = Adw.ActionRow(title=hit["title"], subtitle=sub, activatable=True)
+                row = Adw.ActionRow(activatable=True)
                 row.set_use_markup(False)
+                row.set_title(hit["title"])
+                row.set_subtitle(sub)
                 row.set_subtitle_lines(1)
                 row.add_prefix(Gtk.Image(icon_name=hit["icon"], pixel_size=16))
                 row.page_key = hit["key"]
+                row.target = hit.get("target", "")
                 row.open_essentials = bool(hit.get("essentials"))
                 row.effect_group = hit.get("effect_group", "")
                 listbox.append(row)
@@ -1191,7 +1214,7 @@ class SettingsManager(Adw.Application):
         entry_keys.connect("key-pressed", _on_entry_key)
         entry.add_controller(entry_keys)
 
-        entry.connect("search-changed", lambda *_: _populate())
+        entry.connect("changed", lambda *_: _populate())
         listbox.connect("row-activated", lambda _lb, row: _jump(row))
         _populate()
 
@@ -1268,12 +1291,7 @@ class SettingsManager(Adw.Application):
             if field is not None:
                 field.grab_focus()
                 return True
-            self.show_page("system_apps")
-            apps_group = self.page_group("system_apps")
-            apps_finder = getattr(apps_group, "search_entry", None)
-            apps_field = apps_finder("system_apps") if callable(apps_finder) else getattr(apps_group, "search", {}).get("system_apps")
-            if apps_field is not None:
-                apps_field.grab_focus()
+            self.open_quick_search()
             return True
         if ctrl and keyval in (Gdk.KEY_r, Gdk.KEY_R) or keyval == Gdk.KEY_F5:
             current = self.current_page()
@@ -1292,6 +1310,10 @@ class SettingsManager(Adw.Application):
         return self.stack.get_visible_child_name() or "system_apps"
 
     def show_page(self, key: str, _from_history: bool = False, return_to: str = ""):
+        self._jump_serial = getattr(self, "_jump_serial", 0) + 1
+        if getattr(self, "_found_widget", None):
+            self._found_widget.remove_css_class("sm-found")
+            self._found_widget = None
         if key != "detail" and key not in PAGE_MAP:
             return
         if self.system_page_hidden(key):
@@ -1395,8 +1417,10 @@ class SettingsManager(Adw.Application):
             return
         if page != self.current_page():
             self.show_page(page)
-        elif self.split_view.get_collapsed():
-            self.split_view.set_show_sidebar(False)
+        else:
+            self.sidebar_view.select(page)
+            if self.split_view.get_collapsed():
+                self.split_view.set_show_sidebar(False)
 
     def go_back(self):
         if self.current_page() == "detail":
@@ -1426,7 +1450,11 @@ class SettingsManager(Adw.Application):
 
     def _animations_enabled(self) -> bool:
         settings = Gtk.Settings.get_default()
-        return bool(settings.get_property("gtk-enable-animations")) if settings is not None else True
+        if settings is None:
+            return True
+        return bool(settings.get_property("gtk-enable-animations")) and not (
+            settings.find_property("gtk-interface-reduced-motion")
+            and settings.get_property("gtk-interface-reduced-motion"))
 
     def _on_animations_changed(self, *_args) -> None:
         anim = self._animations_enabled()
@@ -1435,6 +1463,13 @@ class SettingsManager(Adw.Application):
                 Gtk.StackTransitionType.CROSSFADE if anim else Gtk.StackTransitionType.NONE
             )
             self.stack.set_transition_duration(160 if anim else 0)
+            for widget in walk_widgets(self.window):
+                if widget.has_css_class("sm-disclosure"):
+                    widget.set_transition_duration(150 if anim else 0)
+        if not anim and getattr(self, "theme_pages", None):
+            self.theme_pages._cancel_auto()
+            for card in self.theme_pages.cards.values():
+                card.cancel()
         self.apply_theme()
 
     def apply_theme(self):
@@ -1624,9 +1659,8 @@ class SettingsManager(Adw.Application):
 
     def offer_shell_restart(self, text: str):
         """After an update: a bar widget's new code only loads with a fresh shell."""
-        toast = Adw.Toast(title=escape(text), timeout=10, button_label=_("Restart the shell"))
-        toast.connect("button-clicked", lambda *_: self.restart_shell())
-        self.toasts.add_toast(toast)
+        self.restart_banner.set_title(text)
+        self.restart_banner.set_revealed(True)
 
     # omarchy-restart-shell itself waits up to 30 s for the old shell and 60 s for the new one:
     # never end it halfway (that could leave no bar).
@@ -1640,12 +1674,13 @@ class SettingsManager(Adw.Application):
             self._shell_restart_again = True
             return
         self._shell_restarting = True
+        self.restart_banner.set_revealed(False)
 
         def finished(result):
             self._shell_restarting = False
             if not result.ok:
                 why = result.text().splitlines()[-1][:200] if result.text() else ""
-                self.toast(_("The shell did not restart: {0}").format(why or _("no answer")))
+                self.offer_shell_restart(_("The shell did not restart: {0}").format(why or _("no answer")))
             if self._shell_restart_again:
                 self._shell_restart_again = False
                 self.restart_shell()
@@ -1873,7 +1908,7 @@ class SettingsManager(Adw.Application):
 
     def build_plugins_page(self):
         box = page_box()
-        top = Gtk.Box(spacing=8)
+        top = action_wrap(8, Gtk.Align.FILL)
         self.plugin_search = Gtk.SearchEntry(placeholder_text=_("Filter plugins (Ctrl+F)"), hexpand=True)
         self.plugin_search.connect("search-changed", lambda *_: self.fill_plugins())
         top.append(self.plugin_search)
@@ -2400,6 +2435,82 @@ class SettingsManager(Adw.Application):
 
     # --- Settings page -------------------------------------------------------------------------
 
+    def _changes_row(self):
+        fold = Adw.ExpanderRow(title=_("My Omarchy changes"),
+                               subtitle=escape(" · ".join((_("Displays"), _("Input devices"), _("Appearance")))))
+        fold.set_name("sm-changes")
+        children = []
+        generation = 0
+
+        def replace(rows):
+            for row in children:
+                fold.remove(row)
+            children[:] = rows
+            for row in children:
+                fold.add_row(row)
+
+        def value_text(value):
+            if value is None:
+                return _("Unknown")
+            if isinstance(value, bool):
+                return _("On") if value else _("Off")
+            return str(value) or _("Default")
+
+        def review(item):
+            key, page = item["key"], item["page"]
+            if page == "appearance":
+                spec = hypr_core.effects.OPTIONS[key]
+                name = _(spec.title)
+                target = "effect-" + key
+            elif page == "displays":
+                name = item["output"] + " · " + {
+                    "enabled": _("Enabled"), "scale": _("Scale"), "transform": _("Orientation"),
+                    "mode": _("Resolution & refresh rate"), "position": _("Position"),
+                    "mirror": _("Mirror"), "vrr": _("Variable refresh rate (VRR)"), "hdr": _("HDR"),
+                }.get(key, key)
+                target = item["output"] + "-" + key
+            else:
+                target = key
+                widget = next((w for w in walk_widgets(self.stack.get_child_by_name(page))
+                               if w.get_name() == "sm-" + key), None)
+                name = widget.get_title() if isinstance(widget, Adw.PreferencesRow) else key.replace("_", " ")
+                if key.startswith(("tp_", "mouse_")):
+                    name = (_("Touchpad") if key.startswith("tp_") else _("Mouse")) + " · " + name
+            subtitle = _("Saved {0} · Active {1}").format(value_text(item["saved"]), value_text(item["live"]))
+            row = Adw.ActionRow(title=escape(name), subtitle=escape(subtitle), activatable=True)
+            match = item["matches"]
+            icon = {None: "dialog-question-symbolic", True: "object-select-symbolic",
+                    False: "dialog-warning-symbolic"}[match]
+            row.add_prefix(Gtk.Image(icon_name=icon))
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+
+            def open_setting(*_args):
+                self.focus_setting(page, target, return_to="settings")
+                if page == "appearance":
+                    self.desktop_pages._effect_sections[spec.group].set_expanded(True)
+            row.connect("activated", open_setting)
+            return row
+
+        def load(*_args):
+            nonlocal generation
+            generation += 1
+            if not fold.get_expanded():
+                return
+            ticket = generation
+            replace([Adw.ActionRow(title="…")])
+
+            def done(result):
+                if generation != ticket:
+                    return
+                if isinstance(result, list):
+                    replace([review(item) for item in result] or [Adw.ActionRow(title=_("No overrides written yet"))])
+                else:
+                    replace([Adw.ActionRow(title=_("Unavailable"))])
+            run_async(self, lambda: hypr_core.compare_overrides(cancelled=lambda: ticket != generation), done)
+
+        fold.connect("notify::expanded", load)
+        return fold
+
     def build_settings_page(self):
         box = page_box()
         group = Adw.PreferencesGroup(title=_("Settings Manager"))
@@ -2416,6 +2527,7 @@ class SettingsManager(Adw.Application):
             except OSError as exc:
                 self.toast(_("Not saved: {0}").format(exc))
 
+        language.set_name("sm-language")
         language.connect("notify::selected", on_language_selected)
         group.add(language)
         check = Adw.SwitchRow(title=_("Check for updates when opened"),
@@ -2456,17 +2568,15 @@ class SettingsManager(Adw.Application):
 
         sidebar = Adw.PreferencesGroup(title=_("Sidebar"))
         order = Adw.ActionRow(title=_("Groups and order of the pages"),
-                              subtitle=_("Drag pages and groups in the sidebar; right-click or ⋮ to name, fold, move "
-                                         "or delete a group. Reset groups the pages by topic again."))
+                              subtitle=_("Use Edit to arrange the sidebar or Ctrl+K to find a setting."))
         reset = Gtk.Button(label=_("Reset to default"), valign=Gtk.Align.CENTER)
-        reset.connect("clicked", lambda *_: (self.reset_sidebar(),
-                                             self.toast(_("The sidebar is back to its default groups and order."))))
+        reset.connect("clicked", lambda *_: self.reset_sidebar())
         order.add_suffix(reset)
         sidebar.add(order)
 
         preset_row = Adw.ActionRow(title=_("Sidebar preset"),
                                    subtitle=_("Everyday hides advanced pages; Power User shows all available pages."))
-        preset_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        preset_box = action_wrap()
         everyday_btn = Gtk.Button(label=_("Everyday"))
         everyday_btn.connect("clicked", lambda *_: self.apply_sidebar_preset("everyday"))
         power_btn = Gtk.Button(label=_("Power User"))
@@ -2478,14 +2588,14 @@ class SettingsManager(Adw.Application):
         box.append(sidebar)
 
         backup = Adw.PreferencesGroup(
-            title=_("Backup & managed files"),
+            title=escape(_("Backup & managed files")),
             description=_("Export or restore your sidebar layout, presets, and Settings Manager preferences."),
         )
         profile_row = Adw.ActionRow(
             title=_("Profile backup"),
             subtitle=_("Save or load a portable JSON profile for reinstalls or another Omarchy machine."),
         )
-        profile_btns = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
+        profile_btns = action_wrap()
         exp_btn = Gtk.Button(label=_("Export…"))
         exp_btn.connect("clicked", lambda *_: self._export_profile_dialog())
         imp_btn = Gtk.Button(label=_("Import…"))
@@ -2493,6 +2603,7 @@ class SettingsManager(Adw.Application):
         profile_btns.append(exp_btn)
         profile_btns.append(imp_btn)
         profile_row.add_suffix(profile_btns)
+        backup.add(self._changes_row())
         backup.add(profile_row)
 
         managed_paths = [
@@ -2559,14 +2670,31 @@ class SettingsManager(Adw.Application):
             if imported is None:
                 self.toast(_("Invalid Settings Manager profile file."))
                 return
-            for key, val in imported.items():
-                if key == "language":
-                    i18n.save_language(val)
-                elif key == "sidebar_groups":
-                    self.settings["sidebar_groups"] = val
-                    self.set_setting("sidebar_groups", sidebar_core.to_json(val))
-                else:
-                    self.set_setting(key, val)
+            changes = profile_changes(self.settings, imported)
+            if changes:
+                self.confirm(_("Import profile"), changes, _("Apply"), lambda: apply(imported))
+            else:
+                self.toast(_("No changes."))
+
+        def apply(imported):
+            data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
+            data = data if isinstance(data, dict) else {}
+            data.update(imported)
+            if "sidebar_groups" in imported:
+                data["sidebar_groups"] = sidebar_core.to_json(imported["sidebar_groups"])
+                data.pop("sidebar_order", None)
+            if len(json.dumps(data, indent=1, ensure_ascii=False).encode()) > 64 * 1024:
+                self.toast(_("Invalid Settings Manager profile file."))
+                return
+            try:
+                core.write_private_json(SETTINGS_FILE, data)
+            except OSError as exc:
+                self.toast(_("Not saved: {0}").format(exc))
+                return
+            self.settings.update({k: v for k, v in imported.items() if k != "language"})
+            if "language" in imported:
+                i18n._lang = None
+            self.welcome_bar.set_visible(not self.settings.get("welcome_seen"))
             self.apply_theme()
             self.rebuild_sidebar()
             old = self.stack.get_child_by_name("settings")

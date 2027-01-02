@@ -386,6 +386,28 @@ class BarView:
             )
             chip.append(edit_btn)
 
+        move = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text=_("Move to…"),
+                              css_classes=["flat", "sm-chip-btn"], valign=Gtk.Align.CENTER)
+        menu = Gtk.Popover()
+        destinations = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+
+        def relocate(_button, destination):
+            menu.popdown()
+            layout = self.app.data.get("layout") or {}
+            entries = layout.get(section, [])
+            if position < len(entries) and entries[position]["id"] == wid and entries[position]["index"] == index:
+                self.app.bar_selected = wid
+                self.app.act_move(wid, section, index, destination, len(layout.get(destination, [])))
+
+        for destination in core.SECTIONS:
+            if destination != section:
+                option = Gtk.Button(label=_section_label(destination), css_classes=["flat"])
+                option.connect("clicked", relocate, destination)
+                destinations.append(option)
+        menu.set_child(destinations)
+        move.set_popover(menu)
+        chip.append(move)
+
         if can_remove:
             chip.set_tooltip_text(_("{0}: drag it, or use the arrow keys (Delete takes it out)").format(name))
         else:

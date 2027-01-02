@@ -189,3 +189,13 @@ def run_async(app, worker: Callable[[], object], on_done: Callable[[object], Non
         GLib.idle_add(_finish)
 
     threading.Thread(target=_run, daemon=True).start()
+
+
+def disclosure(app, child, expanded=False):
+    """Follow live GTK motion preferences, including when a card is already on screen."""
+    reveal = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
+    reveal.set_child(child)
+    reveal.set_reveal_child(expanded)
+    reveal.set_transition_duration(150 if app._animations_enabled() else 0)
+    reveal.add_css_class("sm-disclosure")
+    return reveal
