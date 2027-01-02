@@ -594,6 +594,27 @@ class AppPresetsCaptureAndRestoreTests(unittest.TestCase):
             self.assertFalse(ok)
             self.assertEqual(reason, "no_launcher")
 
+    def test_bar_write_failure_compensates_prior_keys_and_never_commits_file(self):
+        info = {"wp_entry": {"section": "right", "index": 0, "settings": {"active": True, "maxWindows": 3}}}
+        ok = core.Result(0, "", "")
+        with mock.patch.object(pc, "detect_plugins", return_value=info), \
+                mock.patch.object(pc, "_atomic_write_json") as write, \
+                mock.patch.object(core, "set_setting", side_effect=[ok, core.Result(1, "", "IPC failed"), ok]) as push:
+            with self.assertRaisesRegex(RuntimeError, "IPC failed"):
+                pc.save_store({"active": False, "maxWindows": 4})
+            write.assert_not_called()
+            self.assertEqual([c.args[1:3] for c in push.call_args_list],
+                             [("active", False), ("maxWindows", 4), ("active", True)])
+
+    def test_file_failure_rolls_back_live_preset(self):
+        info = {"wp_entry": {"section": "right", "index": 0, "settings": {"active": True}}}
+        with mock.patch.object(pc, "detect_plugins", return_value=info), \
+                mock.patch.object(pc, "_atomic_write_json", side_effect=OSError("disk full")), \
+                mock.patch.object(core, "set_setting", return_value=core.Result(0, "", "")) as push:
+            with self.assertRaisesRegex(OSError, "disk full"):
+                pc.save_store({"active": False})
+            self.assertEqual([c.args[1:3] for c in push.call_args_list], [("active", False), ("active", True)])
+
     def test_detect_plugins_and_bar_sync(self):
         shell_cfg = {
             "bar": {
@@ -757,7 +778,7 @@ class PresetsPageControllerTests(unittest.TestCase):
         self.assertTrue(disk["active"])
         self.assertEqual(disk["workspaceCaps"], {"4": 3})
 
-    def test_commit_queues_single_pending_mutation_and_replays_it(self):
+    def test_commit_coalesces_same_cap_and_preserves_distinct_changes(self):
         pp, page, _app = self._make_page()
         disk = {"active": False, "maxWindows": 2}
         in_flight: list[tuple] = []
@@ -776,16 +797,21 @@ class PresetsPageControllerTests(unittest.TestCase):
                 mock.patch.object(pc, "save_store", side_effect=fake_save), \
                 mock.patch.object(pc, "read_live_state", return_value={"ok": False, "omarchy_modes": {}, "window_counts": {}, "active_ws": None}):
             page._commit("First", lambda s: pc.set_global_cap(s, 3))
-            # While first commit is in flight, queue two more; the latest wins and replays
-            page._commit("Dropped middle", lambda s: pc.set_global_cap(s, 1))
-            page._commit("Latest", lambda s: pc.set_global_cap(s, 4))
+            page._commit("Enable tiling", lambda s: pc.set_active(s, True))
+            page._on_set_cap(0, 1)
+            page._on_set_cap(0, 4)
             self.assertEqual(len(in_flight), 1)
-            # Finish first -> replays "Latest"
+            # Enable tiling survives, then the latest limit wins.
             w1, d1 = in_flight.pop(0)
             d1(w1())
             self.assertEqual(len(in_flight), 1)
             w2, d2 = in_flight.pop(0)
             d2(w2())
+            self.assertTrue(disk["active"])
+            self.assertEqual(disk["maxWindows"], 3)
+            w3, d3 = in_flight.pop(0)
+            d3(w3())
+            self.assertFalse(in_flight)
 
         self.assertEqual(disk["maxWindows"], 4)
         self.assertFalse(page._mutating)

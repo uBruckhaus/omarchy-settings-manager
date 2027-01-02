@@ -564,7 +564,8 @@ def _has_control(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
-def list_wallpapers(slug: str, theme_dirs: list[Path], roots: list[str] | None = None) -> list[str]:
+def list_wallpapers(slug: str, theme_dirs: list[Path], roots: list[str] | None = None,
+                    *, requested_name: str = "") -> list[str]:
     """The wallpapers Omarchy cycles for a theme (videos left out): ~/.config/omarchy/backgrounds/
     <slug>/ and each theme folder's backgrounds/ (user copy first); one per file name."""
     roots = trusted_roots() if roots is None else roots
@@ -577,6 +578,10 @@ def list_wallpapers(slug: str, theme_dirs: list[Path], roots: list[str] | None =
             break
         for entry in sorted(_entries(directory), key=lambda e: e.name):
             name = entry.name
+            # The gallery is capped, but an explicit pick from Wallpaper may be
+            # farther down the directory. Keep the same duplicate and safety checks.
+            if requested_name and name.casefold() != requested_name.casefold():
+                continue
             if name.startswith(".") or not name.lower().endswith(IMAGE_EXTS) or _has_control(name):
                 continue
             if directory != added and (name in hidden or (added / ".hidden" / name).is_file()):
@@ -762,7 +767,7 @@ def _resolve_theme_wallpaper(slug: str, wallpaper: str) -> str | None:
     readable = [folder for _scope, folder in folders if inside_roots(folder, roots)]
     if not readable:
         return None
-    for candidate in list_wallpapers(slug, readable, roots):
+    for candidate in list_wallpapers(slug, readable, roots, requested_name=os.path.basename(wallpaper)):
         if candidate == wallpaper and _usable_image(Path(candidate), roots):
             real = _real(Path(candidate))
             if not real or not real.startswith("/") or _has_control(real):
@@ -1037,6 +1042,20 @@ def _no_thumbnail_path() -> str | None:
     return str(APPLY_BIN)
 
 
+def switch_with_look(slug, wallpaper):
+    """Fonts and effects follow both Apply and Undo. Keep Undo available on partial success."""
+    result = apply_theme(slug, wallpaper)
+    if result.get("ok"):
+        from wallpaper import theme_looks
+        try:
+            if theme_looks.theme_core.current_theme() == slug:
+                theme_looks.apply_look(slug)
+                result["look_pending"] = bool(theme_looks.pending(slug))
+        except (OSError, ValueError, RuntimeError):
+            result["look_pending"] = True
+    return result
+
+
 def apply_theme(slug: str, wallpaper: str | None = None) -> dict:
     """Apply a theme with a checked wallpaper (only on click). Called directly, not through the
     `omarchy` dispatcher: it routes by the longest matching command name, so `omarchy theme set
@@ -1198,7 +1217,13 @@ def _thumbnail_main(args: list[str]) -> int:
     if sys.argv[1:2] == ["--gallery-thumbnail"]:
         import theme_market
         from wallpaper import theme_core as gallery, wallpaper_search, web_images
-        roots = trusted_roots() + [str(wallpaper_search.cache_dir()), str(web_images.cache_dir()), str(theme_market.cache_dir())]
+        # Resolve the user-selected cache base, never a link inside the cache.
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        roots = trusted_roots()
+        base = _real(cache)
+        if base:
+            for directory in (wallpaper_search.cache_dir(), web_images.cache_dir(), theme_market.cache_dir()):
+                roots.append(str(Path(base) / directory.relative_to(cache)))
         if not inside_roots(Path(path), roots) or Path(path).is_symlink():
             return 3
         return _send_pixels(gallery.scaled_pixbuf(path, want_w, want_h))

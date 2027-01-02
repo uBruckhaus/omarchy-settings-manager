@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import types
 import unittest
+from unittest.mock import Mock, patch
 
 import pages_apps
 import shortcuts_core as sc
@@ -42,15 +43,48 @@ class AppsPagesLogicTests(unittest.TestCase):
         self.assertEqual(unchecked._source_package_updates("pacman"), 0)
         self.assertEqual(unchecked._source_package_updates("aur"), 0)
 
-    def test_updates_check_failed_distinguishes_total_failure_from_up_to_date(self):
-        failed = _make_pages(updates={"pacman": None, "aur": None, "flatpak": None, "errors": ["network down"]})
-        self.assertTrue(failed._updates_check_failed())
+    def test_only_complete_checks_can_report_up_to_date(self):
+        pages = pages_apps.AppsPages(_FakeApp())
+        pages._set_status = Mock()
+        for pacman, errors, sections, complete in (
+            (None, ["network down"], {}, False),
+            ({}, ["yay failed"], {}, False),
+            ({}, [], {"aur": [{"source": "aur"}]}, False),
+            ({}, [], {"flatpak": [{"source": "flatpak"}]}, False),
+            (None, [], {}, False),
+            ({}, [], {}, True),
+        ):
+            pages.data["system_apps"] = {"sections": sections}
+            pages.updates = dict(pacman=pacman, aur=None, flatpak=None, errors=errors)
+            pages._set_update_status()
+            self.assertEqual(pages._updates_incomplete(), not complete)
+            self.assertEqual("Everything is up to date." in pages._set_status.call_args.args[1], complete)
 
-        partial = _make_pages(updates={"pacman": {}, "aur": None, "flatpak": {}, "errors": ["yay failed"]})
-        self.assertFalse(partial._updates_check_failed())
-
-        clean = _make_pages(updates={"pacman": {}, "aur": {}, "flatpak": {}, "errors": []})
-        self.assertFalse(clean._updates_check_failed())
+    def test_refresh_during_checks_repeats_once_and_discovers_apps(self):
+        pages = pages_apps.AppsPages(_FakeApp())
+        pages.app.loaded_pages = {"apps"}
+        pages.app.updates = types.SimpleNamespace(closed=False)
+        pages.render = Mock()
+        pages.refresh = Mock()
+        pages.data["apps"] = {"installed": [{"release": True, "repo": "example/demo"}]}
+        jobs = []
+        with patch.object(pages_apps, "run_async", lambda app, work, done: jobs.append((work, done))), \
+                patch.object(pages_apps.apps_core, "check_releases", return_value={}), \
+                patch.object(pages_apps.apps_core, "discover_github_apps", return_value=[]) as discover:
+            pages.check_updates()
+            pages.check_releases()
+            for _ in range(2):
+                pages.refresh_clicked("system_apps")
+                pages.check_releases(discover_org=True)
+            self.assertEqual(len(jobs), 2)
+            jobs[0][1]({"pacman": {"stale": ()}})
+            jobs[1][1](jobs[1][0]())
+            self.assertEqual(len(jobs), 4)
+            jobs[2][1]({"pacman": {}})
+            jobs[3][1](jobs[3][0]())
+            discover.assert_called_once_with(force=True)
+            self.assertEqual(pages.updates["pacman"], {})
+            self.assertEqual(len(jobs), 4)
 
     def test_shortcut_menu_items_custom_override_external_and_none(self):
         app = {"id": "firefox.desktop", "path": "/usr/share/applications/firefox.desktop", "name": "Firefox"}

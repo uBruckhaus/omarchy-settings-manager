@@ -133,6 +133,7 @@ class WallpaperPages(PageGroup):
         self.refresh("wallpaper")
 
     def controls(self, on):
+        on = on and not self.busy
         for widget in (self.add, self.paste, self.hidden, self.online, self.filter, self.options, self.grid):
             widget.set_sensitive(on)
         for widget in (self.previous, self.next):
@@ -346,7 +347,9 @@ class WallpaperPages(PageGroup):
         if isinstance(item, core.WallpaperInfo):
             if not item.hidden:
                 entry(_("Set as background") if theme.current else _("Apply theme"),
-                      lambda: self.action(lambda: lib.apply(theme, item)))
+                      lambda: self.action(lambda: lib.apply(theme, item)),
+                      theme.current or item.path.suffix.lower() in lib.themes.IMAGE_EXTS,
+                      _("Apply theme") + " · JPEG, PNG, WebP" if not theme.current else None)
                 entry(_("Preview on desktop"), lambda: self.start_preview(item))
                 entry(_("Show on workspace…"), lambda: self.assign(item))
                 entry(_("New theme from this wallpaper…"), lambda: self.make_theme(theme, item))

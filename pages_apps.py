@@ -424,6 +424,8 @@ class AppsPages(PageGroup):
         self._maprisma_tab_buttons: dict[str, Gtk.ToggleButton] = {}
         self.icons = apps_core.IconCache()  # icon file bytes per page -> Gdk.Texture (or None: unusable)
         self.updates: dict | None = None   # check_system_updates() answer
+        self._repeat_updates = False
+        self._repeat_discovery = False
         self.updates_at = 0.0
         self.checking_updates = False
         self.releases: dict = {}
@@ -500,10 +502,14 @@ class AppsPages(PageGroup):
         self.status[key] = status
         self.lists[key] = self.add_page(stack, key, top)
 
+    def _invalidate_updates(self):
+        self.updates_at = 0.0
+        self._repeat_updates = self.checking_updates
+
     def refresh_clicked(self, key: str) -> None:
         """The Refresh button: asks update tools / GitHub again on demand."""
         if key == "system_apps":
-            self.updates_at = 0.0
+            self._invalidate_updates()
         elif key == "apps":
             self._discover_on_next_load = True
         self.refresh(key)
@@ -587,6 +593,11 @@ class AppsPages(PageGroup):
 
         def done(result):
             self.checking_updates = False
+            if self._repeat_updates:
+                self._repeat_updates = False
+                if not self.app.updates.closed:
+                    self.check_updates()
+                return
             self.updates = result if isinstance(result, dict) and "pacman" in result else {
                 "pacman": None, "aur": None, "flatpak": None, "errors": [str((result or {}).get("error", ""))]}
             self.updates_at = time.monotonic()
@@ -603,7 +614,10 @@ class AppsPages(PageGroup):
             candidates.extend(data.get("available", []))
         repos = [a["repo"] for a in candidates
                  if a.get("release") and a.get("repo") and release_pins.pinned_tag(a["repo"]) is None]
-        if self.checking_releases or (not repos and not discover_org):
+        if self.checking_releases:
+            self._repeat_discovery |= discover_org
+            return
+        if not repos and not discover_org:
             return
         self.checking_releases = True
         force = bool(self.releases_at)
@@ -631,6 +645,10 @@ class AppsPages(PageGroup):
                 self.org_fetch_failed = True
             self.releases_at = time.monotonic()
             self.render("apps")
+            if self._repeat_discovery:
+                self._repeat_discovery = False
+                if not self.app.updates.closed:
+                    self.check_releases(discover_org=True)
 
         run_async(self.app, work, done)
 
@@ -656,6 +674,8 @@ class AppsPages(PageGroup):
         packages = self._package_updates()
         if count:
             parts = [ngettext("{0} app has an update.", "{0} apps have updates.", count).format(count)]
+        elif not packages and self._updates_incomplete():
+            parts = [_("Could not check for updates")]
         elif not packages:
             parts = [_("Everything is up to date.")]
         else:
@@ -664,9 +684,7 @@ class AppsPages(PageGroup):
             parts.append(ngettext("{0} package in all can be updated (Update all under System packages).",
                                   "{0} packages in all can be updated (Update all under System packages).",
                                   packages).format(packages))
-        sections = (self.data.get("system_apps") or {}).get("sections", {})
-        missing = [name for key, name in (("pacman", "checkupdates (pacman-contrib)"), ("aur", "yay / paru"))
-                   if self.updates.get(key) is None and sections.get(key)]
+        missing = self._unchecked_sources()
         if missing:
             parts.append(_("Not checked: {0}.").format(", ".join(missing)))
         if self.updates.get("errors"):
@@ -1455,10 +1473,15 @@ class AppsPages(PageGroup):
             return 0
         return len({*(self.updates.get("pacman") or {}), *(self.updates.get("aur") or {})})
 
-    def _updates_check_failed(self) -> bool:
+    def _unchecked_sources(self) -> list[str]:
+        sections = (self.data.get("system_apps") or {}).get("sections", {})
+        tools = (("pacman", "checkupdates (pacman-contrib)"), ("aur", "yay / paru"), ("flatpak", "Flatpak"))
+        return [name for key, name in tools if self.updates.get(key) is None and sections.get(key)]
+
+    def _updates_incomplete(self) -> bool:
         if not self.updates:
             return False
-        return bool(self.updates.get("errors")) and all(
+        return bool(self.updates.get("errors") or self._unchecked_sources()) or all(
             self.updates.get(k) is None for k in ("pacman", "aur", "flatpak")
         )
 
@@ -1588,7 +1611,7 @@ class AppsPages(PageGroup):
                 elif self._sys_tab == "updates":
                     if self.checking_updates:
                         empty_msg = _("Checking for updates…")
-                    elif self._updates_check_failed():
+                    elif self._updates_incomplete():
                         empty_msg = _("Could not check for updates")
                     elif self.updates is not None:
                         empty_msg = _("Everything is up to date")
@@ -1945,7 +1968,7 @@ class AppsPages(PageGroup):
         run_async(self.app, lambda: apps_core.launch(argv), done, busy_text=busy)
 
     def terminal(self, command, done_text: str) -> None:
-        self.updates_at = 0.0          # the next load asks the update tools again
+        self._invalidate_updates()
 
         def done(result):
             ok, err = _pair(result)
@@ -1976,7 +1999,7 @@ class AppsPages(PageGroup):
         def finished():
             if not os.path.exists(marker.name):
                 marker.cleanup()
-                self.updates_at = 0.0
+                self._invalidate_updates()
                 self.refresh_installed_views()
                 run_async(self.app, lambda: apps_core.flatpak_restarts(before),
                           lambda pending: self._offer_flatpak_restart(before, pending))

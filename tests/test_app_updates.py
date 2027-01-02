@@ -108,6 +108,14 @@ class DirectUpdateTest(unittest.TestCase):
             updates.install(self.detect(), Mock(), self.cancel)
         self.assertEqual(self.detect()["version"], "0.11.9")
 
+    def test_file_manager_viewing_the_bundle_does_not_block_install(self):
+        self.bundle(self.target, "0.11.9")
+        running = {"exes": {"/usr/bin/file-manager"}, "args": {str(self.target)}}
+        with patch.object(apps, "running_processes", return_value=running), \
+                patch.object(self.cancel, "wait", side_effect=AssertionError("unexpected wait")):
+            updates.install(self.detect(), Mock(), self.cancel)
+        self.assertEqual(self.detect()["version"], "0.11.15")
+
     def test_wait_for_running_mail_can_be_cancelled(self):
         self.bundle(self.target, "0.11.9")
         app = self.detect()
@@ -213,6 +221,7 @@ class RestartActions(unittest.TestCase):
         import pages_apps as pages
         page = pages.AppsPages.__new__(pages.AppsPages)
         page.app = Mock(busy=False)
+        page.checking_updates = False
         page.refresh_installed_views = Mock()
         page.confirm = Mock()
         before = {"org.test.App/x86_64/stable": "a" * 12}

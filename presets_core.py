@@ -636,27 +636,44 @@ def load_store(*, config: dict | None = None) -> dict:
 def save_store(store: dict, *, sync_bar: bool = True) -> dict:
     """Clean and atomically write ``workspaces.json``; sync to bar widget if on the bar."""
     cleaned = clean_store(store)
-    _atomic_write_json(STORE_FILE, cleaned, STORE_MAX_BYTES, file_mode=0o600, dir_mode=0o700)
-    if sync_bar:
-        _sync_to_wp_bar_entry(cleaned)
+    # The bar is authoritative when present. Keep the file unchanged on IPC failure
+    # and compensate completed bar writes if a later key or the file write fails.
+    applied = []
+    try:
+        if sync_bar:
+            _sync_to_wp_bar_entry(cleaned, applied)
+        _atomic_write_json(STORE_FILE, cleaned, STORE_MAX_BYTES, file_mode=0o600, dir_mode=0o700)
+    except (OSError, ValueError, RuntimeError) as error:
+        failed = []
+        for args in reversed(applied):
+            try:
+                restored = core.set_setting(*args)
+                if not restored.ok:
+                    failed.append(args[1])
+            except (OSError, ValueError, RuntimeError):
+                failed.append(args[1])
+        if failed:
+            raise RuntimeError(f"{error} (rollback failed: {', '.join(failed)})") from error
+        raise
     return cleaned
 
 
-def _sync_to_wp_bar_entry(cleaned: dict) -> None:
-    """When Workspace Presets is on the bar, push changed and removed keys via ``setBarWidget`` IPC."""
-    info = detect_plugins()
-    entry = info.get("wp_entry")
+def _sync_to_wp_bar_entry(cleaned: dict, applied=None) -> None:
+    """When Workspace Presets is on the bar, push changed and removed keys via setBarWidget."""
+    entry = detect_plugins().get("wp_entry")
     if entry is None:
         return
     section = entry["section"]
     index = entry["index"]
     current = entry.get("settings") or {}
     for key in STORE_KEYS:
-        if key in cleaned:
-            if current.get(key) != cleaned[key]:
-                core.set_setting(WP_PLUGIN_ID, key, cleaned[key], section, index)
-        elif key in current and current[key] is not None:
-            core.set_setting(WP_PLUGIN_ID, key, None, section, index)
+        if cleaned.get(key) == current.get(key):
+            continue
+        result = core.set_setting(WP_PLUGIN_ID, key, cleaned.get(key), section, index)
+        if not result.ok:
+            raise RuntimeError(result.text() or f"setBarWidget failed ({key})")
+        if applied is not None:
+            applied.append((WP_PLUGIN_ID, key, current.get(key), section, index))
 
 
 # --- Autostart approval snapshots (owner-only 0600) ----------------------------------------------

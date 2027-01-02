@@ -471,8 +471,7 @@ class SystemPages:
             self._display_applying = True
 
             def _worker():
-                ok, msg, revert = hypr_core.apply_monitor_position_revertible(name, pos)
-                return {"ok": ok, "msg": msg, "revert": revert}
+                return hypr_core.guarded_monitor_change(hypr_core.apply_monitor_position_revertible, name, pos)
 
             def _done(res):
                 if not isinstance(res, dict) or not res.get("ok"):
@@ -481,7 +480,7 @@ class SystemPages:
                     self.app.toast(err or _("Could not apply display settings."))
                     self._finish_deferred_close()
                     return
-                self._confirm_display_settings(res["revert"])
+                self._confirm_display_settings(res["revert"], res["watchdog"])
 
             run_async(self.app, _worker, _done, busy_text=_("Applying display settings…"))
 
@@ -696,8 +695,7 @@ class SystemPages:
             def _worker():
                 # The revert data (this output's entry before the change) is captured inside the
                 # same locked read-modify-write as the change itself.
-                ok, msg, revert = hypr_core.apply_monitor_revertible(output, cfg)
-                return {"ok": ok, "msg": msg, "revert": revert}
+                return hypr_core.guarded_monitor_change(hypr_core.apply_monitor_revertible, output, cfg)
 
             def _done(res):
                 apply_btn.set_sensitive(True)
@@ -707,36 +705,23 @@ class SystemPages:
                     self.app.toast(err or _("Could not apply display settings."))
                     self._finish_deferred_close()
                     return
-                self._confirm_display_settings(res["revert"])
+                self._confirm_display_settings(res["revert"], res["watchdog"])
 
             run_async(self.app, _worker, _done, busy_text=_("Applying display settings…"))
 
         apply_btn.connect("clicked", _on_apply)
         return group
 
-    def _confirm_display_settings(self, revert: dict) -> None:
+    def _confirm_display_settings(self, revert: dict, early_watchdog) -> None:
         remaining = [_DISPLAY_REVERT_SECONDS]
         resolved = [False]
         timer_id = [0]
-        hypr_core.cancel_revert_watchdog(self._display_watchdog)
-        self._display_watchdog = hypr_core.schedule_revert_watchdog(revert, _DISPLAY_REVERT_SECONDS + 3)
-        if self._display_watchdog is None:
-            def _revert_done(res):
-                self._display_applying = False
-                ok, msg = _unpack_result(res)
-                self.app.toast(
-                    _("Display settings reverted.") if ok else (msg or _("Could not revert display settings."))
-                )
-                self.refresh("displays")
-                self._finish_deferred_close()
-
-            run_async(
-                self.app,
-                lambda: hypr_core.revert_monitor(revert),
-                _revert_done,
-                busy_text=_("Reverting display settings…"),
-            )
-            return
+        # Hand off without a gap. If a replacement cannot start, revert immediately
+        # while the original watchdog remains available as a fallback.
+        confirmed_timer = hypr_core.schedule_revert_watchdog(revert, _DISPLAY_REVERT_SECONDS + 3)
+        self._display_watchdog = confirmed_timer or early_watchdog
+        if confirmed_timer is not None:
+            hypr_core.cancel_revert_watchdog(early_watchdog)
 
         dialog = Adw.AlertDialog(
             heading=_("Keep these display settings?"),
@@ -764,10 +749,10 @@ class SystemPages:
             self._pending_display_revert = None
 
             def _done(res):
-                _stop_watchdog()
                 self._display_applying = False
                 ok, msg = _unpack_result(res)
                 if ok:
+                    _stop_watchdog()
                     self.app.toast(_("Display settings reverted."))
                 else:
                     self.app.toast(msg or _("Could not revert display settings."))
@@ -781,7 +766,7 @@ class SystemPages:
                 busy_text=_("Reverting display settings…"),
             )
 
-        if self._close_after_display_revert:
+        if self._close_after_display_revert or confirmed_timer is None:
             _do_revert()
             return
 

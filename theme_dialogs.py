@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import weakref
 
 import gi
 
@@ -45,8 +46,9 @@ class Marketplace:
         self.entries = {}
         self.thumbs = Thumbnails(gallery=True)
         self.previews = queue.Queue()
+        self.pictures = {}  # GTK references belong only to the main loop
         for _worker in range(3):
-            threading.Thread(target=self._fetch, daemon=True).start()
+            threading.Thread(target=self._fetch, args=(self.previews, weakref.ref(self)), daemon=True).start()
 
         row = Gtk.Box(spacing=8)
         self.all = Gtk.Button(label=_("All themes"))
@@ -97,6 +99,9 @@ class Marketplace:
     def closed(self, *_):
         self.generation += 1
         self.locked = True
+        for token in self.pictures:
+            token.set()
+        self.pictures.clear()
         for _worker in range(3):
             self.previews.put(None)
 
@@ -118,35 +123,43 @@ class Marketplace:
         card.get_last_child().get_prev_sibling().set_text(entry.name)
         card.get_last_child().set_text(entry.artist)
         pic = card.get_first_child().child
-        pic.entry = entry
-        self.previews.put((self.generation, entry, pic))
+        token = pic.preview_token = threading.Event()
+        self.pictures[token] = pic
+        self.previews.put((self.generation, entry, token))
 
     def _unbind(self, _factory, item):
         pic = item.get_child().get_first_child().child
-        pic.entry = None
+        pic.preview_token.set()
+        self.pictures.pop(pic.preview_token, None)
         pic.set_paintable(None)
 
-    def _fetch(self):
-        while (job := self.previews.get()) is not None:
-            generation, entry, pic = job
-            if generation != self.generation or pic.entry is not entry:
+    @staticmethod
+    def _fetch(previews, owner):
+        while (job := previews.get()) is not None:
+            generation, entry, token = job
+            if token.is_set():
                 continue
             try:
                 path = market.preview(entry)
             except OSError:
                 continue
-            if path:
-                GLib.idle_add(self._preview, generation, entry, pic, path)
+            if path and not token.is_set():
+                GLib.idle_add(Marketplace._preview, owner, generation, token, path)
 
-    def _preview(self, generation, entry, pic, path):
+    @staticmethod
+    def _preview(owner, generation, token, path):
+        gallery = owner()
+        if not gallery or generation != gallery.generation or token.is_set():
+            return
+
         def show(texture):
-            if generation == self.generation and pic.entry is entry:
+            pic = gallery.pictures.get(token)
+            if generation == gallery.generation and pic is not None:
                 pic.set_paintable(texture)
 
-        if generation == self.generation and pic.entry is entry:
-            texture = self.thumbs.get(str(path), CARD_SIZE, show)
-            if texture:
-                show(texture)
+        texture = gallery.thumbs.get(str(path), CARD_SIZE, show)
+        if texture:
+            show(texture)
 
     def _scroll(self, adj):
         height = adj.get_page_size()

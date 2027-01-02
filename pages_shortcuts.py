@@ -550,6 +550,7 @@ class ShortcutDialog(Adw.Window):
             if self._closed or not isinstance(apps, list):
                 return
             self._desktop_apps = apps
+            self._restore_edited_app()
             self._apply_initial_app()
             self._render_app_list()
 
@@ -603,29 +604,21 @@ class ShortcutDialog(Adw.Window):
                 ],
             }
             self._desktop_apps = [match, *self._desktop_apps]
-        self._selected_app = match
-        actions = list(match.get("actions") or [])
-        self._app_actions = actions
-        self._syncing = True
-        if actions:
-            labels = [match["name"]] + [_(a["name"]) for a in actions]
-            self._app_action_dropdown.set_model(Gtk.StringList.new(labels))
-            sel_idx = 0
-            if self._initial_action_id:
-                for i, act in enumerate(actions):
-                    if act.get("id") == self._initial_action_id:
-                        sel_idx = i + 1
-                        break
-            self._app_action_dropdown.set_selected(sel_idx)
-            self._app_action_row.set_visible(True)
-        else:
-            self._app_action_row.set_visible(False)
-        self._syncing = False
-        if match.get("desktop_id") == "ubruckhaus.settings-manager" and "system" in sc.EDITABLE_CATEGORIES:
-            self._cat_dropdown.set_selected(sc.EDITABLE_CATEGORIES.index("system"))
-        elif "apps" in sc.EDITABLE_CATEGORIES:
-            self._cat_dropdown.set_selected(sc.EDITABLE_CATEGORIES.index("apps"))
-        self._update_status()
+        self._select_target(match, self._initial_action_id)
+
+    def _restore_edited_app(self):
+        if not self.is_custom_edit or not self._selected_app:
+            return
+        value = self._selected_app["action_value"]
+        for info in self._desktop_apps:
+            if info.get("action_value") == value:
+                self._select_target(info, preserve_category=True)
+                return
+            for action in info.get("actions") or []:
+                if action.get("action_value") == value:
+                    self._select_target(info, action["id"], preserve_category=True)
+                    return
+        # A missing desktop action must not silently turn into the default launcher.
 
     def _render_app_list(self) -> None:
         clear(self._app_list)
@@ -639,7 +632,6 @@ class ShortcutDialog(Adw.Window):
             or any(q in act["name"].casefold() for act in a.get("actions", []))
         ][:80]
         sel_val = self._selected_app.get("action_value", "") if self._selected_app else ""
-        sel_path = self._selected_app.get("desktop_path", "") if self._selected_app else ""
         selected_row = None
         for app_info in self._filtered_apps:
             row = Adw.ActionRow(
@@ -648,9 +640,7 @@ class ShortcutDialog(Adw.Window):
             )
             row._app_info = app_info
             self._app_list.append(row)
-            if (sel_val and app_info.get("action_value") == sel_val) or (
-                sel_path and app_info.get("desktop_path") and app_info["desktop_path"] == sel_path
-            ):
+            if app_info is self._selected_app or (sel_val and app_info.get("action_value") == sel_val):
                 selected_row = row
         if not self._filtered_apps:
             msg = _("Loading applications…") if not self._desktop_apps and not q else _("No matching applications.")
@@ -660,8 +650,11 @@ class ShortcutDialog(Adw.Window):
 
     def _on_app_selected(self, _lb, row) -> None:
         info = getattr(row, "_app_info", None) if row is not None else None
-        if info is None:
-            return
+        # Filtering rebuilds and reselects rows. Keep the chosen action and category.
+        if info is not None and info is not self._selected_app:
+            self._select_target(info)
+
+    def _select_target(self, info, action_id="", *, preserve_category=False):
         self._selected_app = info
         actions = list(info.get("actions") or [])
         self._app_actions = actions
@@ -669,11 +662,16 @@ class ShortcutDialog(Adw.Window):
         if actions:
             labels = [info["name"]] + [_(a["name"]) for a in actions]
             self._app_action_dropdown.set_model(Gtk.StringList.new(labels))
-            self._app_action_dropdown.set_selected(0)
+            index = next((i for i, action in enumerate(actions, 1)
+                          if action_id and action.get("id") == action_id), 0)
+            self._app_action_dropdown.set_selected(index)
             self._app_action_row.set_visible(True)
         else:
             self._app_action_row.set_visible(False)
         self._syncing = False
+        if preserve_category:
+            self._update_status()
+            return
         if info.get("desktop_id") == "ubruckhaus.settings-manager" and "system" in sc.EDITABLE_CATEGORIES:
             self._cat_dropdown.set_selected(sc.EDITABLE_CATEGORIES.index("system"))
         elif "apps" in sc.EDITABLE_CATEGORIES:
@@ -982,6 +980,8 @@ class ShortcutDialog(Adw.Window):
                 if 1 <= sel_idx <= len(self._app_actions):
                     act = self._app_actions[sel_idx - 1]
                     desc = f"{self._selected_app['name']} — {act['name']}"
+                    if self.is_custom_edit and self.item.get("action_value") == act["action_value"]:
+                        desc = self.item.get("description") or desc
                     return desc, act["action_kind"], act["action_value"], category
             kind = self._selected_app.get("action_kind") or "launch"
             val = self._selected_app.get("action_value") or self._selected_app.get("desktop_path") or ""

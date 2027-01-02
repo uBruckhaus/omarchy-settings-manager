@@ -570,6 +570,23 @@ class DecodeThumbnailTests(unittest.TestCase):
         self.run.return_value = core.Result(0, "not json\n!!!", "")
         self.assertIsNone(tc.decode_thumbnail("/t/p.png", 320, 180))
 
+    def test_gallery_allows_linked_cache_base_but_not_linked_file(self):
+        import theme_market
+        mock.patch.stopall()
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            actual = Path(tmp) / "real"
+            actual.mkdir()
+            cache.symlink_to(actual)
+            with mock.patch.dict(os.environ, XDG_CACHE_HOME=str(cache)):
+                preview = theme_market.cache_dir() / "nord.png"
+                preview.parent.mkdir(parents=True)
+                preview.write_bytes(make_png())
+                self.assertIsNotNone(tc.decode_thumbnail(preview, 40, 30, gallery=True))
+                alias = preview.with_name("alias.png")
+                alias.symlink_to(preview)
+                self.assertIsNone(tc.decode_thumbnail(alias, 40, 30, gallery=True))
+
     def test_real_child_decodes_a_stock_preview(self):
         import glob
         previews = sorted(glob.glob(str(tc.SYSTEM_THEMES / "*" / "preview.png")))
@@ -720,6 +737,23 @@ class ApplyTests(ThemeTestCase):
             self.assertFalse(tc.can_apply())
             self.assertEqual(tc.apply_theme("nord"), {"ok": False, "error": "omarchy-theme-bg-set: not found"})
         self.run.assert_not_called()
+
+    def test_explicit_wallpaper_beyond_preview_cap_and_saved_look(self):
+        from types import SimpleNamespace
+        from wallpaper import library, theme_looks
+        names = tuple(f"{i:03d}.png" for i in range(tc.MAX_WALLPAPERS + 1))
+        folder = self.make_theme(self.system, "many", backgrounds=names)
+        theme = SimpleNamespace(slug="many")
+        item = SimpleNamespace(name=names[-1], hidden=False, path=folder / "backgrounds" / names[-1])
+        with mock.patch.object(library.core, "list_backgrounds", return_value=[item]), \
+                mock.patch.object(library.core, "current_theme", side_effect=["other", "many"]), \
+                mock.patch.object(theme_looks, "apply_look") as look, \
+                mock.patch.object(theme_looks, "pending", return_value=[]):
+            self.assertEqual(library.apply(theme, item), names[-1])
+            look.assert_called_once_with("many")
+        self.assertEqual(self.snapshot_of(self.calls()[1]).name, names[-1])
+        item.path.write_bytes(b"not an image")
+        self.assertFalse(tc.apply_theme("many", str(item.path))["ok"])
 
     def test_apply_with_wallpaper_runs_theme_set_then_bg_set(self):
         folder = self.make_theme(self.system, "nord", backgrounds=("1-a.png", "2-b.png"))

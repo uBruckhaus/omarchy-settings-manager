@@ -12,6 +12,7 @@ diagrams automatically repaint when the Omarchy theme or corner rounding changes
 from __future__ import annotations
 
 import copy
+from collections import deque
 
 import gi
 
@@ -167,7 +168,7 @@ class PresetsPages(PageGroup):
         self._split_timer: int = 0
         self._mutating: bool = False
         self._rebuilding: bool = False
-        self._pending_commit: tuple | None = None
+        self._pending_commits = deque()
 
     def description(self, key: str) -> str:
         return _("Set how many tiled windows fit per workspace, pick automatic layouts, or save reusable app suites.")
@@ -837,10 +838,8 @@ class PresetsPages(PageGroup):
     # --- Mutations & async desktop apply ---------------------------------------------------------
 
     def _replay_pending(self) -> None:
-        pending = self._pending_commit
-        self._pending_commit = None
-        if pending is not None:
-            args, kwargs = pending
+        if self._pending_commits:
+            args, kwargs = self._pending_commits.popleft()
             self._commit(*args, **kwargs)
 
     def _update_split_diagrams(self, ws: int, ratio: float | None) -> None:
@@ -883,11 +882,16 @@ class PresetsPages(PageGroup):
         rerender: bool = True,
         optimistic_update: bool = True,
         busy_text: str | None = None,
+        coalesce: tuple | None = None,
     ) -> None:
         if self._rebuilding:
             return
         if self._mutating:
-            self._pending_commit = (
+            # Consecutive slider/cap changes for the same workspace only need
+            # their last value. Keep distinct edits and relative toggles in order.
+            if coalesce and self._pending_commits and self._pending_commits[-1][1]["coalesce"] == coalesce:
+                self._pending_commits.pop()
+            self._pending_commits.append((
                 (label_text, mutator),
                 {
                     "after_toast": after_toast,
@@ -898,8 +902,9 @@ class PresetsPages(PageGroup):
                     "rerender": rerender,
                     "optimistic_update": optimistic_update,
                     "busy_text": busy_text,
+                    "coalesce": coalesce,
                 },
-            )
+            ))
             return
 
         if optimistic_update:
@@ -944,7 +949,7 @@ class PresetsPages(PageGroup):
         def done(result):
             self._mutating = False
             if not isinstance(result, dict) or not result.get("ok"):
-                self._pending_commit = None
+                self._pending_commits.clear()
                 err = (result.get("error") if isinstance(result, dict) else "") or _("unknown error")
                 if isinstance(result, dict) and result.get("stale"):
                     self.app.toast(err)
@@ -1014,7 +1019,7 @@ class PresetsPages(PageGroup):
         modes = self.live.get("omarchy_modes") or {}
         self._commit(
             _("Change window limit"),
-            lambda s: presets_core.set_cap(s, ws, cap, modes),
+            lambda s: presets_core.set_cap(s, ws, cap, modes), coalesce=("cap", ws),
         )
 
     def _on_select_preset(self, ws: int, preset: str) -> None:
@@ -1044,7 +1049,8 @@ class PresetsPages(PageGroup):
 
     def _commit_split(self, ws: int, ratio: float) -> bool:
         self._split_timer = 0
-        self._commit(_("Adjust split ratio"), lambda s: presets_core.set_split(s, ws, ratio), rerender=False)
+        self._commit(_("Adjust split ratio"), lambda s: presets_core.set_split(s, ws, ratio),
+                     rerender=False, coalesce=("split", ws))
         return False
 
     def _on_reset_split(self, ws: int) -> None:
@@ -1085,7 +1091,7 @@ class PresetsPages(PageGroup):
         def done(result):
             self._mutating = False
             if not isinstance(result, dict) or not result.get("ok"):
-                self._pending_commit = None
+                self._pending_commits.clear()
                 err = (result.get("error") if isinstance(result, dict) else "") or _("Could not capture workspace.")
                 self.app.toast(err)
                 self._render(self.content["presets"])
@@ -1425,7 +1431,7 @@ class PresetsPages(PageGroup):
                 self._render(self.content["presets"])
                 self._replay_pending()
             else:
-                self._pending_commit = None
+                self._pending_commits.clear()
                 if isinstance(result, dict) and result.get("stale"):
                     self.app.toast(result.get("error") or stale_msg)
                     self.refresh("presets")

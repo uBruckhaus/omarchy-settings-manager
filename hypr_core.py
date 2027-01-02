@@ -978,11 +978,13 @@ def _write_managed_state_locked(state: dict, *, reload: bool = True) -> tuple[bo
         return rb_errors
 
     try:
+        # A detached display watchdog checks the state before restoring a monitor.
+        # Publish that record before writing Lua that the compositor can pick up.
+        core.write_private_json(STATE_FILE, clean)
         _atomic_write_text(lua_path, lua_text, mode=0o600)
         hook_ok, hook_added, hook_msg = ensure_hook()
         if not hook_ok:
             raise OSError(hook_msg)
-        core.write_private_json(STATE_FILE, clean)
     except OSError as exc:
         rb_errors = rollback()
         err_msg = str(exc)
@@ -1187,7 +1189,7 @@ def apply_monitor(output: str, cfg: dict) -> tuple[bool, str]:
     return ok, msg
 
 
-def apply_monitor_revertible(output: str, cfg: dict) -> tuple[bool, str, dict]:
+def apply_monitor_revertible(output: str, cfg: dict, *, before_write=None) -> tuple[bool, str, dict]:
     """apply_monitor that also returns what the 15-second revert needs: {"output", "before" (this
     output's saved entry before the change, None when it had none), "applied"}. Only this one
     output's entry is captured, inside the same locked read-modify-write as the change."""
@@ -1196,16 +1198,17 @@ def apply_monitor_revertible(output: str, cfg: dict) -> tuple[bool, str, dict]:
         return False, err, {}
     revert: dict = {"output": output, "applied": copy.deepcopy(validated)}
 
-    def change(state: dict) -> None:
+    def change(state: dict) -> str | None:
         before = state["monitors"].get(output)
         revert["before"] = copy.deepcopy(before) if isinstance(before, dict) else None
         state["monitors"][output] = validated
+        return before_write(revert) if before_write else None
 
     ok, msg = update_managed_state(change)
     return ok, msg, (revert if ok else {})
 
 
-def apply_monitor_position_revertible(output: str, position: str) -> tuple[bool, str, dict]:
+def apply_monitor_position_revertible(output: str, position: str, *, before_write=None) -> tuple[bool, str, dict]:
     """Update only `position` (and ensure enabled=True) while preserving any existing saved
     mode, scale, transform, VRR, mirror, or HDR settings under the same lock."""
     if not valid_output(output):
@@ -1225,10 +1228,29 @@ def apply_monitor_position_revertible(output: str, position: str) -> tuple[bool,
             return err
         revert["applied"] = copy.deepcopy(validated)
         state["monitors"][output] = validated
-        return None
+        return before_write(revert) if before_write else None
 
     ok, msg = update_managed_state(change)
     return ok, msg, (revert if ok else {})
+
+
+def guarded_monitor_change(apply, output, value) -> dict:
+    """Protect the write, reload and handoff to the confirmation dialog from a GUI crash."""
+    watchdog = None
+
+    def arm(revert):
+        nonlocal watchdog
+        # Allow configuration checks and a slow reload before GTK starts its 15 s countdown.
+        watchdog = schedule_revert_watchdog(revert, 45)
+        if watchdog is None:
+            return "Could not start display rollback"
+        return None
+
+    ok, msg, revert = apply(output, value, before_write=arm)
+    if not ok:
+        cancel_revert_watchdog(watchdog)
+        return {"ok": False, "msg": msg}
+    return {"ok": True, "msg": msg, "revert": revert, "watchdog": watchdog}
 
 
 def revert_monitor(revert: object) -> tuple[bool, str]:

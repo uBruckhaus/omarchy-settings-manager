@@ -282,7 +282,8 @@ def install(app, progress, cancel, *, confirm_stop=None):
                 _stop_running(real, bundle, entry, confirm_stop, check_target, cancel, restart)
             # Never signal an unknown helper or an instance launched after confirmation.
             deadline = time.monotonic() + 5
-            while (apps._is_running(apps.running_processes(), str(real), str(real) if bundle else "")
+            # A directory argument (for example in a file manager) isn't a running bundle.
+            while (apps._is_running(apps.running_processes(), "" if bundle else str(real), str(real) if bundle else "")
                    or (not bundle and any(_processes(real, bundle, entry)))):
                 if restart:
                     if time.monotonic() > deadline:

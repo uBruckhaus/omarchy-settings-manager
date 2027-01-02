@@ -1071,7 +1071,7 @@ class ThemePages(PageGroup):
             self._refresh_current()
 
         # Always with a checked wallpaper: the one shown, else the theme's start wallpaper (theme_core).
-        run_async(self.app, lambda: _switch(slug, wp), done, busy_text=_("Applying {0}…").format(name))
+        run_async(self.app, lambda: theme_core.switch_with_look(slug, wp), done, busy_text=_("Applying {0}…").format(name))
 
     def _undo_theme(self, prev_slug: str) -> None:
         if not prev_slug or self.applying:
@@ -1093,7 +1093,7 @@ class ThemePages(PageGroup):
             self._busy_changed()
             self._refresh_current()
 
-        run_async(self.app, lambda: _switch(prev_slug, None), done,
+        run_async(self.app, lambda: theme_core.switch_with_look(prev_slug, None), done,
                   busy_text=_("Applying {0}…").format(prev_name))
 
     def _busy_changed(self):
@@ -1147,20 +1147,6 @@ class ThemePages(PageGroup):
                 self.app.toast(_("Could not open Theme Manager: {0}").format(error))
 
         run_async(self.app, theme_core.open_theme_manager, done, busy_text=_("Opening Theme Manager…"))
-
-
-def _switch(slug, wallpaper):
-    """Fonts and effects follow both Apply and Undo. Keep Undo available on partial success."""
-    result = theme_core.apply_theme(slug, wallpaper)
-    if result.get("ok"):
-        from wallpaper import theme_looks
-        try:
-            if theme_looks.theme_core.current_theme() == slug:
-                theme_looks.apply_look(slug)
-                result["look_pending"] = bool(theme_looks.pending(slug))
-        except (OSError, ValueError, RuntimeError):
-            result["look_pending"] = True
-    return result
 
 
 def _swatch(key: str, color: str) -> Gtk.Widget:

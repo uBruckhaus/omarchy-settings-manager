@@ -2,6 +2,8 @@ import fcntl
 import json
 import os
 import sys
+import subprocess
+import time
 import tempfile
 import threading
 import unittest
@@ -362,6 +364,56 @@ class HookAndPersistenceTest(_HyprTempMixin, unittest.TestCase):
 
 
 class DisplaysRevertAndReadTest(_HyprTempMixin, unittest.TestCase):
+    def test_detached_watchdog_restores_display_if_parent_exits_during_reload(self):
+        # The only compositor executable on the private PATH is a harmless stand-in.
+        tool = self.root / "hyprctl"
+        tool.write_text("#!/bin/sh\necho \"$1\" >> \"$HOME/calls\"\n")
+        tool.chmod(0o700)
+        script = """
+import os
+import hypr_core as h
+schedule = h.schedule_revert_watchdog
+h.schedule_revert_watchdog = lambda revert, seconds: schedule(revert, 1)
+def crash(*args):
+    assert h.read_managed_state()["monitors"]["DP-1"]["scale"] == 2
+    assert "DP-1" in h.settings_lua_path().read_text()
+    os._exit(73)
+h._reload_and_check = crash
+h.guarded_monitor_change(h.apply_monitor_revertible, "DP-1", {"scale": 2})
+"""
+        result = subprocess.run([sys.executable, "-s", "-c", script], cwd=Path(hypr_core.__file__).parent,
+                                env={"HOME": str(self.root), "PATH": str(self.root)}, timeout=10)
+        self.assertEqual(result.returncode, 73)
+        state = self.root / ".config/omarchy/settings-manager/hypr-state.json"
+        lua = self.root / ".config/hypr/settings-manager.lua"
+        calls = self.root / "calls"
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and calls.read_text().count("configerrors") < 3:
+            time.sleep(0.05)
+        self.assertIn("reload", calls.read_text())
+        self.assertNotIn("DP-1", json.loads(state.read_text())["monitors"])
+        self.assertNotIn("DP-1", lua.read_text())
+
+    def test_watchdog_is_armed_before_display_state_changes(self):
+        for apply, value in ((hypr_core.apply_monitor_revertible, {"scale": 1.5}),
+                             (hypr_core.apply_monitor_position_revertible, "1x0")):
+            with mock.patch.object(hypr_core, "schedule_revert_watchdog", return_value=None), \
+                    mock.patch.object(hypr_core, "_write_managed_state_locked") as write:
+                failed = hypr_core.guarded_monitor_change(apply, "DP-1", value)
+                self.assertFalse(failed["ok"])
+                write.assert_not_called()
+            with mock.patch.object(hypr_core, "schedule_revert_watchdog") as arm, \
+                    mock.patch.object(core, "run", side_effect=_hyprctl_ok):
+                def write(state, **kwargs):
+                    arm.assert_called_once()
+                    self.assertEqual(arm.call_args.args[0]["applied"], state["monitors"]["DP-1"])
+                    return True, ""
+
+                with mock.patch.object(hypr_core, "_write_managed_state_locked", side_effect=write):
+                    result = hypr_core.guarded_monitor_change(apply, "DP-1", value)
+                self.assertIs(result["watchdog"], arm.return_value)
+                self.assertEqual(result["revert"], arm.call_args.args[0])
+
     def test_apply_revert_flow_restores_only_that_output(self):
         with mock.patch.object(core, "run", side_effect=_hyprctl_ok) as run_mock:
             # Start with an initial saved monitor and an input setting

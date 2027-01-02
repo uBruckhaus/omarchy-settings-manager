@@ -1097,10 +1097,16 @@ class SettingsManager(Adw.Application):
             self.set_setting("window_size", list(norm))
 
     def _on_window_close(self, *_args) -> bool:
-        if self.updates.installing or self.apps_pages.updating_app:
-            self.toast(_("Wait until the running task is done."))
+        if self.system_pages.handle_close_during_display_change():
             return True
-        if getattr(self, "system_pages", None) is not None and self.system_pages.handle_close_during_display_change():
+        # These writes use daemon workers. Ordinary reads (including network checks)
+        # may be abandoned, but exiting mid-write can leave a partial installation.
+        dialog = self.window.get_visible_dialog()
+        if (self.busy or self.updates.installing or self.apps_pages.updating_app
+                or self.theme_pages.applying or self.wallpaper_pages.busy
+                or self.presets_pages._mutating or self.shortcuts_pages._mutating
+                or (dialog and not dialog.get_can_close())):
+            self.toast(_("Wait until the running task is done."))
             return True
         self.updates.stop()
         self._persist_window_size()

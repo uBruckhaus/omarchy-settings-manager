@@ -283,8 +283,25 @@ def browse_themes():
         gallery.all.emit("clicked")
         yield 300
         assert gallery.model.get_n_items() == 24 and gallery.search.get_text() == ""
-        gallery.dialog.close()
-        yield 300
+        # Leave while three workers have outstanding preview requests.
+        import threading
+        started, release = threading.Event(), threading.Event()
+
+        def slow_preview(entry):
+            started.set()
+            release.wait(5)
+            return "/unused"
+
+        with patch.object(market, "preview", side_effect=slow_preview):
+            gallery.search.set_text("nord")
+            gallery.search.emit("activate")
+            yield 300
+            assert started.is_set() and gallery.pictures
+            gallery.dialog.close()
+            yield 400
+            assert not gallery.pictures
+            release.set()
+            yield 100
 
 
 def check_symbols():
@@ -332,7 +349,41 @@ def check_symbols():
             assert control.get_icon_name() == inactive
 
 
+def check_shortcut_action():
+    import pages_shortcuts as shortcuts
+    import shortcuts_core as sc
+    path = "/test/demo.desktop"
+    action = dict(id="private", name="Private", action_kind="launch", action_value=path + ":private")
+    target = dict(name="Browser", desktop_id="demo.desktop", desktop_path=path, action_kind="launch",
+                  action_value=path, actions=[action])
+    item = dict(id="demo", entry_type="custom", category="custom", description="Private browsing",
+                action_kind="launch", action_value=action["action_value"], combo=dict(mods=["SUPER"], key="K"))
+    with patch.object(shortcuts, "run_async", side_effect=lambda app, work, done: done([target])):
+        dialog = shortcuts.ShortcutDialog(app.shortcuts_pages, sc.ShortcutSnapshot({}), item=item)
+        dialog._app_search.set_text("Browser")
+        dialog._render_app_list()
+        assert dialog._app_action_dropdown.get_selected() == 1
+        assert dialog._resolved_target() == ("Private browsing", "launch", path + ":private", "custom")
+        dialog._app_action_dropdown.set_selected(0)
+        dialog._render_app_list()
+        assert dialog._resolved_target()[2] == path
+        dialog._closed = True
+        dialog.destroy()
+
+
+def check_close_guard():
+    with patch.object(app, "toast"), patch.object(app.updates, "stop") as stop:
+        for obj, flag in ((app, "busy"), (app.apps_pages, "updating_app"),
+                          (app.theme_pages, "applying"), (app.wallpaper_pages, "busy"),
+                          (app.presets_pages, "_mutating"), (app.shortcuts_pages, "_mutating")):
+            with patch.object(obj, flag, True):
+                assert app._on_window_close(), flag
+        stop.assert_not_called()
+
+
 def check():
+    check_shortcut_action()
+    check_close_guard()
     app.wallpaper_pages.save = Mock()
     check_symbols()
     yield from update_hints()

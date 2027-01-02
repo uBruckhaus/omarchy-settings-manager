@@ -180,6 +180,9 @@ def merge_groups(saved, page_keys) -> list[Group]:
         else:
             home.pages.insert(home.pages.index(before) + 1, page)
         seen.add(page)
+    for group in out:
+        if "settings" in group.pages:
+            group.hidden = False
     return out
 
 
@@ -297,6 +300,8 @@ def moved_page(groups: list[Group], page: str, group: int, index: int) -> list[G
             g.pages.pop(at)
             if gi == group and at < index:
                 index -= 1
+    if page == "settings":
+        nxt[group].hidden = False
     target = nxt[group].pages
     target.insert(max(0, min(index, len(target))), page)
     return nxt
@@ -338,6 +343,8 @@ def deleted(groups: list[Group], group: int) -> list[Group]:
         nxt[group - 1].pages.extend(gone.pages)
     else:
         nxt[0].pages[0:0] = gone.pages
+    if "settings" in gone.pages:
+        nxt[max(0, group - 1)].hidden = False
     return nxt
 
 

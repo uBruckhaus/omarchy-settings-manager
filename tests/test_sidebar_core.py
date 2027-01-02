@@ -116,6 +116,14 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(pages(sc.moved_page(self.groups, "a2", 1, 0)), [["a1", "a3"], ["a2", "b1"], []])
         self.assertEqual(pages(sc.moved_page(self.groups, "b1", 2, 0)), [["a1", "a2", "a3"], [], ["b1"]])
 
+    def test_settings_keeps_its_group_visible_after_move_merge_and_reload(self):
+        groups = [sc.Group(pages=["settings"]), sc.Group(pages=["sound"], hidden=True)]
+        self.assertFalse(sc.moved_page(groups, "settings", 1, 0)[1].hidden)
+        self.assertFalse(sc.deleted(groups, 0)[0].hidden)
+        saved = [{"pages": ["sound", "settings"], "hidden": True}]
+        self.assertFalse(sc.merge_groups(saved, ["sound", "settings"])[0].hidden)
+        self.assertTrue(groups[1].hidden)
+
     def test_move_group(self):
         moved = sc.moved_group(self.groups, 0, 2)
         self.assertEqual([g.name for g in moved], ["", "C", "A"])

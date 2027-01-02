@@ -73,9 +73,11 @@ def apply(theme, item):
     if item.hidden or item not in core.list_backgrounds(None, theme):
         raise FileNotFoundError(item.name)
     if core.current_theme() != theme.slug:
-        result = themes.apply_theme(theme.slug, str(item.path))
+        result = themes.switch_with_look(theme.slug, str(item.path))
         if not result["ok"]:
             raise ValueError(result["error"])
+        if result.get("look_pending"):
+            return _("Could not apply all font and effect settings.")
     elif not core.set_desktop_background(item.path):
         raise ValueError(_("Could not set background"))
     return item.name
