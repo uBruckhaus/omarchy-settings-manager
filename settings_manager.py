@@ -1268,6 +1268,8 @@ class SettingsManager(Adw.Application):
         entry.grab_focus()
 
     def on_key(self, _ctrl, keyval, _code, state):
+        if screenshot.handle_key(self, self.window, keyval, state):
+            return True
         if self.window.get_visible_dialog() is not None:
             return False                           # a confirm or output dialog handles its own keys
         ctrl = state & Gdk.ModifierType.CONTROL_MASK
@@ -1302,11 +1304,6 @@ class SettingsManager(Adw.Application):
         if alt and not typing and keyval == Gdk.KEY_Right:
             self.nav_forward()
             return True
-        if keyval == Gdk.KEY_F12 and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
-            if self.settings["screenshot_key"]:
-                screenshot.take(self)
-                return True
-            return False
         if keyval == Gdk.KEY_BackSpace and not typing and (
             self.current_page() == "detail" or getattr(self, "_return_page", "")
         ):
@@ -1716,6 +1713,29 @@ class SettingsManager(Adw.Application):
         toast = Adw.Toast(title=escape(text), timeout=4)
         self.toasts.add_toast(toast)
 
+    def confirm_restart(self):
+        def restart():
+            if self.busy or self._shell_restarting:
+                self.toast(_("Wait until the running task is done."))
+                return
+            if self._on_window_close():
+                return
+            self.restart_page = self.current_page()
+            self.quit()
+
+        self.confirm(_("Restart {0}?").format(_("Settings Manager")), self.updates.status,
+                     _("Restart"), restart)
+
+    def updated_plugins(self, plugins):
+        if any(p["id"] == core.OWN_ID for p in plugins):
+            self.updates.installed = True
+            self.updates.candidate = None
+            self.updates.status = _("Restart Settings Manager to use the update.")
+            self.updates.sync()
+            self.confirm_restart()
+        if any(p.get("inBar") or p.get("places") for p in plugins):
+            self.offer_shell_restart(_("Restart the shell to load updated bar widgets."))
+
     def offer_shell_restart(self, text: str):
         """After an update: a bar widget's new code only loads with a fresh shell."""
         self.restart_banner.set_title(text)
@@ -1871,7 +1891,7 @@ class SettingsManager(Adw.Application):
             if result.ok:
                 self.behind[plugin["id"]] = 0
                 self.incoming.pop(plugin["id"], None)
-                self.offer_shell_restart(_("{0} is updated. Its bar widget changes after a shell restart.").format(plugin["name"]))
+                self.updated_plugins([plugin])
         self.job(_("Updating {0}…").format(plugin["name"]), lambda: core.update(plugin["folderName"]), "", after)
 
     def act_update_all(self):
@@ -1895,8 +1915,7 @@ class SettingsManager(Adw.Application):
             for pid in updated_ids:
                 self.behind[pid] = 0
                 self.incoming.pop(pid, None)
-            if result.ok:
-                self.offer_shell_restart(_("All plugins are updated. Their bar widgets change after a shell restart."))
+            self.updated_plugins([p for p in targets if p["id"] in updated_ids])
 
         self.job(_("Updating {0} plugins…").format(len(targets)), work, "", after)
 
@@ -2817,7 +2836,10 @@ class SettingsManager(Adw.Application):
 
 def main() -> int:
     app = SettingsManager()
-    return app.run(sys.argv)
+    status = app.run(sys.argv)
+    if getattr(app, "restart_page", None):
+        os.execv(sys.executable, [sys.executable, str(HERE / "settings_manager.py"), "--page", app.restart_page])
+    return status
 
 
 if __name__ == "__main__":

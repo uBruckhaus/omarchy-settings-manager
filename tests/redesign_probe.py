@@ -12,8 +12,9 @@ os.chdir(REPO)
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 import settings_manager as sm  # noqa: E402
 
@@ -172,8 +173,34 @@ def update_hints():
         launch.assert_not_called()
         terminal.assert_not_called()
         browser.assert_not_called()
-        assert "0.11.15" in app.window.get_visible_dialog().get_heading()
-        app.window.get_visible_dialog().force_close()
+        result = app.window.get_visible_dialog()
+        assert "0.11.15" in result.get_heading()
+        # The real capture controller must handle F12 even above a modal update result.
+        keys = next(k for k in app.window.observe_controllers() if isinstance(k, Gtk.EventControllerKey)
+                    and k.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE)
+
+        def f12(state=Gdk.ModifierType(0)):
+            return keys.emit("key-pressed", Gdk.KEY_F12, 0, state)
+
+        app.settings["screenshot_key"] = False
+        assert not f12()
+        app.settings["screenshot_key"] = True
+        assert not f12(Gdk.ModifierType.CONTROL_MASK)
+        assert f12()
+        for attempt in range(65):
+            yield 50
+            if app.window.get_visible_dialog() is not result:
+                break
+        note = app.window.get_visible_dialog()
+        assert note.get_heading() == sm._("Screenshot saved")
+        assert f12() and app.window.get_visible_dialog() is note
+        note.get_extra_child().set_text("Modal capture")
+        note.force_close()
+        yield 300
+        shot, = sm.screenshot.folder().glob("*.png")
+        assert shot.read_bytes().startswith(b"\x89PNG") and shot.with_suffix(".txt").read_text().strip() == "Modal capture"
+        assert app.window.get_visible_dialog() is result
+        result.force_close()
         yield 300
         assert not button(pages.maprisma_row(dict(mail, version="0.11.15"), data))
     package = dict(name="Example", package="example", source="pacman", version="1", icon="")
@@ -205,9 +232,55 @@ def update_hints():
     app.loaded_pages.add("system_apps")
 
 
+def browse_themes():
+    import theme_market as market
+
+    def search(query, number):
+        if query:
+            return [market.Entry("Nord", "nord")], False
+        if number == 2 and search.retry:
+            search.retry = False
+            raise OSError("offline")
+        # Adjacent pages can overlap when the gallery order changes.
+        start = 23 * (number - 1)
+        return [market.Entry(f"Theme {i}", f"theme-{i}") for i in range(start, start + 24)], number < 3
+
+    search.retry = True
+    with patch.object(market, "preview", return_value=None), patch.object(market, "search", side_effect=search):
+        gallery = app.theme_pages._open_market()
+        yield 500
+        assert gallery.model.get_n_items() == 24 and gallery.more
+        adj = gallery.adjustment
+        adj.set_value(adj.get_upper() - adj.get_page_size())
+        yield 300
+        assert gallery.retry and gallery.number == 1 and gallery.model.get_n_items() == 24
+        previous_height = adj.get_upper()
+        gallery.next.emit("clicked")
+        for attempt in range(50):
+            yield 50
+            if adj.get_upper() > previous_height:
+                break
+        assert gallery.number == 2 and gallery.model.get_n_items() == 47 and adj.get_value() > 0
+        adj.set_value(adj.get_upper() - adj.get_page_size())
+        yield 300
+        assert gallery.number == 3 and gallery.model.get_n_items() == 70 and not gallery.more
+        gallery.top.emit("clicked")
+        assert adj.get_value() == 0
+        gallery.search.set_text("nord")
+        gallery.search.emit("activate")
+        yield 300
+        assert gallery.model.get_n_items() == 1 and gallery.model.get_string(0) == "nord"
+        gallery.all.emit("clicked")
+        yield 300
+        assert gallery.model.get_n_items() == 24 and gallery.search.get_text() == ""
+        gallery.dialog.close()
+        yield 300
+
+
 def check():
     app.wallpaper_pages.save = Mock()
     yield from update_hints()
+    yield from browse_themes()
     if WIDTH > 1024:
         app.window.set_size_request(WIDTH, 480)
     side = app.sidebar_view
@@ -260,6 +333,12 @@ def check():
             install.assert_called_once_with(candidate)
             job.call_args.kwargs["after"](result)
         assert app.updates.installed
+        prompt = app.window.get_visible_dialog()
+        assert prompt.get_default_response() == "cancel"
+        prompt.force_close()
+        yield 300
+        assert app.updates.action.get_label() == sm._("Restart")
+        assert not getattr(app, "restart_page", "")
     app.updates.auto.set_active(False)
     for _i in range(20):
         side.select("sound")

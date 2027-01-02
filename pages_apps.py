@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import os
+import tempfile
 import threading
 import time
 
@@ -1323,11 +1324,43 @@ class AppsPages(PageGroup):
             stop.set_sensitive(not cancel.is_set() and fraction != 1)
             return False
 
+        decision = threading.Event()
+
+        def request_stop():
+            if cancel.is_set():
+                return False
+            display(_("Save your work first. Settings Manager will stop {0}, force it to quit "
+                      "if needed, then restart it after the update.").format(app["name"]), None)
+            approve = Gtk.Button(label=_("Stop and update"))
+            approve.add_css_class("destructive-action")
+
+            def accept(_button):
+                if not cancel.is_set():
+                    box.remove(approve)
+                    stop.set_sensitive(False)
+                    dialog.set_body(_("Stopping {0}…").format(app["name"]))
+                    decision.set()
+
+            approve.connect("clicked", accept)
+            box.insert_child_after(approve, bar)
+            stop.grab_focus()
+            return False
+
+        def confirm_stop():
+            GLib.idle_add(request_stop)
+            while not decision.wait(0.1):
+                if cancel.is_set():
+                    return False
+            return not cancel.is_set()
+
         def work():
             try:
-                return app_updates.install(app, lambda t, f: GLib.idle_add(display, t, f), cancel)
+                return app_updates.install(app, lambda t, f: GLib.idle_add(display, t, f), cancel,
+                                           confirm_stop=confirm_stop)
             except app_updates.Cancelled:
                 return None
+            except app_updates.RestartFailed as warning:
+                return warning
 
         def done(result):
             self.updating_app = self.app.busy = False
@@ -1342,7 +1375,9 @@ class AppsPages(PageGroup):
                     dialog.set_body(result.get("error") or _("Update failed"))
                 else:
                     dialog.set_heading(_("{0} updated to {1}.").format(app["name"], version))
-                    dialog.set_body(_("Previous version saved in {0}.").format(result))
+                    warning = isinstance(result, app_updates.RestartFailed)
+                    body = _("Previous version saved in {0}.").format(result.backup if warning else result)
+                    dialog.set_body(str(result) + "\n\n" + body if warning else body)
                 dialog.add_response("close", _("Close"))
                 dialog.set_close_response("close")
                 dialog.set_default_response("close")
@@ -1913,7 +1948,67 @@ class AppsPages(PageGroup):
             self.app.toast(done_text + " " + _("Refresh the page when it is done.") if ok
                            else _("The terminal didn't open: {0}").format(err))
 
-        run_async(self.app, lambda: apps_core.run_in_terminal(command), done)
+        if command[:2] == ["flatpak", "update"]:
+            run_async(self.app, lambda: self._flatpak_update(command), done)
+        else:
+            run_async(self.app, lambda: apps_core.run_in_terminal(command), done)
+
+    def _flatpak_update(self, command):
+        before = apps_core.flatpak_deployments(command[-1] if "--" in command else "")
+        if not before:
+            return apps_core.run_in_terminal(command)
+        # A detached terminal can lose focus before the update completes. Remove a
+        # private empty directory as a completion signal, even for partial updates.
+        marker = tempfile.TemporaryDirectory(prefix="settings-flatpak-")
+        script = 'marker=$1; shift; "$@"; code=$?; rmdir -- "$marker" 2>/dev/null; exit "$code"'
+        result = apps_core.run_in_terminal(["bash", "-c", script, "flatpak-update", marker.name, *command])
+        if not result[0]:
+            marker.cleanup()
+            return result
+        deadline = time.monotonic() + 3600
+
+        def finished():
+            if not os.path.exists(marker.name):
+                marker.cleanup()
+                self.updates_at = 0.0
+                self.refresh_installed_views()
+                run_async(self.app, lambda: apps_core.flatpak_restarts(before),
+                          lambda pending: self._offer_flatpak_restart(before, pending))
+                return False
+            if time.monotonic() >= deadline:
+                marker.cleanup()
+                return False
+            return True
+
+        GLib.timeout_add_seconds(1, finished)
+        return result
+
+    def _offer_flatpak_restart(self, before, pending):
+        if not pending or "error" in pending:
+            return
+        names = ", ".join(sorted({ref.split("/")[0] for ref in pending.values()}))
+
+        def done(result):
+            self.updating_app = self.app.busy = False
+            self.app.set_busy(False)
+            ok, error = _pair(result)
+            if not ok:
+                self.app.show_output(_("Restart"), error)
+            self.refresh_installed_views()
+            if self.app.updates.pending:
+                self.app.updates.resume()
+
+        def restart():
+            if self.app.busy:
+                self.app.toast(_("Wait until the running task is done."))
+                return
+            self.updating_app = self.app.busy = True
+            self.app.set_busy(True, _("Restarting {0}…").format(names))
+            run_async(self.app, lambda: apps_core.restart_flatpaks(before, pending), done)
+
+        self.confirm(_("Restart {0}?").format(names),
+                     _("Save your work first. This will force the updated apps to quit and reopen them."),
+                     _("Restart"), restart, destructive=True)
 
     def on_window_active(self) -> None:
         if not self._refresh_on_focus:

@@ -1,4 +1,6 @@
 {
+  "All themes": "Tutti i temi",
+  "Back to top": "Torna in alto",
   "Could not apply all font and effect settings.": "Impossibile applicare tutte le impostazioni di caratteri ed effetti.",
   "Could not install {0}": "Impossibile installare {0}",
   "Could not load themes from themes.omarchy.org.": "Impossibile caricare i temi da themes.omarchy.org.",
@@ -13,6 +15,7 @@
   "Hard to read on this theme's background: contrast {0}:1, at least 3:1 is better.": "Difficile da leggere sullo sfondo di questo tema: contrasto {0}:1, almeno 3:1 è meglio.",
   "Install and apply": "Installa e applica",
   "Installing…": "Installazione…",
+  "Load more": "Carica altri",
   "Loading…": "Caricamento…",
   "Missing theme colours.": "Mancano i colori del tema.",
   "No supported GitHub repository found.": "Nessun repository GitHub compatibile trovato.",
@@ -24,6 +27,7 @@
   "Pick a color": "Scegli un colore",
   "Previous": "Precedente",
   "Reapply": "Riapplica",
+  "Search installed themes…": "Cerca tra i temi installati…",
   "Show installed theme": "Mostra tema installato",
   "The quick brown fox jumps over the lazy dog": "Quel vituperabile xenofobo zelante assaggia il whisky ed esclama alleluja",
   "Theme default ({0})": "Predefinito del tema ({0})",
@@ -34,5 +38,6 @@
   "a theme named “{0}” is already installed": "un tema chiamato «{0}» è già installato",
   "git clone failed for {0}": "git clone non riuscito per {0}",
   "not a GitHub theme repository: {0}": "non è un repository di temi GitHub: {0}",
-  "{0} (not installed)": "{0} (non installato)"
+  "{0} (not installed)": "{0} (non installato)",
+  "{0} loaded": "{0} caricati"
 }

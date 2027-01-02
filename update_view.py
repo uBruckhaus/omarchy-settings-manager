@@ -74,7 +74,8 @@ class Updates:
         self.action = Gtk.Button(valign=Gtk.Align.CENTER)
         self.row.add_suffix(self.action)
         self.row.set_activatable_widget(self.action)
-        self.action.connect("clicked", lambda *_: self.install() if self.candidate else self.check())
+        self.action.connect("clicked", lambda *_: self.app.confirm_restart() if self.installed
+                            else self.install() if self.candidate else self.check())
         group.add(self.row)
         schedule = Adw.ComboRow(title=_("Check for updates"), model=Gtk.StringList.new(
             [_("Off"), _("On startup"), _("Daily"), _("Weekly")]))
@@ -193,9 +194,8 @@ class Updates:
         self.auto.set_active(prefs["self_auto_update"])
         self.schedule.set_sensitive(not self.installing)
         self.auto.set_sensitive(prefs["self_update_schedule"] != "off" and not self.installing)
-        self.action.set_sensitive(not (self.checking or self.installing or self.installed))
-        self.action.set_visible(not self.installed)
-        self.action.set_label(_("Update") if self.candidate else _("Check now"))
+        self.action.set_sensitive(not (self.checking or self.installing))
+        self.action.set_label(_("Restart") if self.installed else _("Update") if self.candidate else _("Check now"))
         if self.candidate:
             self.action.add_css_class("suggested-action")
         else:
@@ -270,6 +270,7 @@ class Updates:
                 self.app.toast(self.status)
                 self.app.update_button.set_tooltip_text(self.status)
                 self.app.behind.pop(core.OWN_ID, None)
+                self.app.confirm_restart()
             self.sync()
 
         self.app.job(self.status, lambda: updater.install(candidate), after=done)

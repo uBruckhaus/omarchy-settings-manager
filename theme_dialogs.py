@@ -1,6 +1,7 @@
 """Omarchy Theme Marketplace and per-theme appearance dialogs."""
 from __future__ import annotations
 
+import queue
 import threading
 
 import gi
@@ -37,13 +38,22 @@ class Marketplace:
         self.dialog, box = _dialog(_("Omarchy Themes"), 830, 680)
         self.dialog.connect("closed", self.closed)
         self.generation = 0
-        self.number = 1
+        self.number = 0
         self.more = False
+        self.loading = self.retry = self.locked = False
         self.query = ""
+        self.entries = {}
         self.thumbs = Thumbnails(gallery=True)
+        self.previews = queue.Queue()
+        for _worker in range(3):
+            threading.Thread(target=self._fetch, daemon=True).start()
+
+        row = Gtk.Box(spacing=8)
+        self.all = Gtk.Button(label=_("All themes"))
+        self.all.connect("clicked", lambda *_: self.show_all())
+        row.append(self.all)
         self.search = Gtk.SearchEntry(placeholder_text=_("Search themes…"), hexpand=True)
         self.search.connect("activate", lambda *_: self.load())
-        row = Gtk.Box(spacing=8)
         row.append(self.search)
         self.go = Gtk.Button(icon_name="system-search-symbolic", tooltip_text=_("Search"))
         self.go.add_css_class("suggested-action")
@@ -51,10 +61,21 @@ class Marketplace:
         row.append(self.go)
         guard_text_fields(row, self.app)
         box.append(row)
-        self.grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
-                                min_children_per_line=1, max_children_per_line=3,
-                                column_spacing=8, row_spacing=8, valign=Gtk.Align.START)
-        self.scroll = scrolled(self.grid)
+
+        # GridView recycles off-screen cards so long browsing sessions keep a bounded
+        # number of widgets and decoded pictures. Slugs are unique across pages.
+        self.model = Gtk.StringList()
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", self._setup)
+        factory.connect("bind", self._bind)
+        factory.connect("unbind", self._unbind)
+        self.grid = Gtk.GridView(model=Gtk.NoSelection(model=self.model), factory=factory,
+                                 min_columns=1, max_columns=3, single_click_activate=True)
+        self.grid.connect("activate", lambda _, pos: self.choose(self.entries[self.model.get_string(pos)]))
+        self.scroll = Gtk.ScrolledWindow(child=self.grid, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.adjustment = self.scroll.get_vadjustment()
+        self.adjustment.connect("value-changed", self._scroll)
+        self.adjustment.connect("changed", self._scroll)
         box.append(self.scroll)
         footer = Gtk.Box(spacing=8)
         self.spinner = Gtk.Spinner()
@@ -62,12 +83,12 @@ class Marketplace:
         self.status = label("", ("sm-dim",), wrap=True)
         self.status.set_hexpand(True)
         footer.append(self.status)
-        self.back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=_("Previous"))
-        self.next = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=_("Next"))
-        self.back.connect("clicked", lambda *_: self.load(self.number - 1))
-        self.next.connect("clicked", lambda *_: self.load(self.number + 1))
-        footer.append(self.back)
+        self.next = Gtk.Button(label=_("Load more"), visible=False)
+        self.next.connect("clicked", lambda *_: self.load(append=True))
         footer.append(self.next)
+        self.top = Gtk.Button(icon_name="go-top-symbolic", tooltip_text=_("Back to top"), sensitive=False)
+        self.top.connect("clicked", lambda *_: self.adjustment.set_value(0))
+        footer.append(self.top)
         box.append(footer)
         self.dialog.present(self.app.window)
         self.search.grab_focus()
@@ -75,92 +96,132 @@ class Marketplace:
 
     def closed(self, *_):
         self.generation += 1
+        self.locked = True
+        for _worker in range(3):
+            self.previews.put(None)
+
+    def _setup(self, _factory, item):
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["card"],
+                          overflow=Gtk.Overflow.HIDDEN)
+        pic = _picture()
+        content.append(RatioBin(pic, min_width=150, natural_width=220))
+        for css in ("heading", "dim-label"):
+            caption = Gtk.Label(css_classes=[css], ellipsize=Pango.EllipsizeMode.END, max_width_chars=16)
+            content.append(caption)
+        caption.set_margin_bottom(8)
+        item.set_child(content)
+
+    def _bind(self, _factory, item):
+        entry = self.entries[item.get_item().get_string()]
+        card = item.get_child()
+        card.set_tooltip_text(entry.name)
+        card.get_last_child().get_prev_sibling().set_text(entry.name)
+        card.get_last_child().set_text(entry.artist)
+        pic = card.get_first_child().child
+        pic.entry = entry
+        self.previews.put((self.generation, entry, pic))
+
+    def _unbind(self, _factory, item):
+        pic = item.get_child().get_first_child().child
+        pic.entry = None
+        pic.set_paintable(None)
+
+    def _fetch(self):
+        while (job := self.previews.get()) is not None:
+            generation, entry, pic = job
+            if generation != self.generation or pic.entry is not entry:
+                continue
+            try:
+                path = market.preview(entry)
+            except OSError:
+                continue
+            if path:
+                GLib.idle_add(self._preview, generation, entry, pic, path)
+
+    def _preview(self, generation, entry, pic, path):
+        def show(texture):
+            if generation == self.generation and pic.entry is entry:
+                pic.set_paintable(texture)
+
+        if generation == self.generation and pic.entry is entry:
+            texture = self.thumbs.get(str(path), CARD_SIZE, show)
+            if texture:
+                show(texture)
+
+    def _scroll(self, adj):
+        height = adj.get_page_size()
+        self.top.set_sensitive(adj.get_value() > 0)
+        if (height and adj.get_upper() > 0 and adj.get_upper() - adj.get_value() < height * 1.6
+                and self.more and not self.retry and not self.loading and not self.locked):
+            self.load(append=True)
+
+    def show_all(self):
+        self.search.set_text("")
+        self.load()
 
     def busy(self, text=""):
-        self.spinner.set_spinning(bool(text))
-        self.status.set_text(text)
-        for widget in (self.go, self.grid, self.back, self.next):
-            widget.set_sensitive(not text)
+        self.locked = bool(text)
+        for widget in (self.go, self.all, self.grid, self.search):
+            widget.set_sensitive(not self.locked)
+        self._status(text)
 
-    def load(self, number=None):
-        if self.spinner.get_spinning():
+    def _status(self, text=""):
+        self.spinner.set_spinning(self.locked or self.loading)
+        self.next.set_visible((self.more or self.retry) and not self.locked and not self.loading)
+        self.next.set_label(_("Retry") if self.retry else _("Load more"))
+        if self.entries:
+            count = _("{0} loaded").format(len(self.entries))
+            summary = f"“{self.query}” · {count}" if self.query else count
+        else:
+            summary = _("No themes match “{0}”.").format(self.query) if self.query else _("No results")
+        self.status.set_text(text or summary)
+
+    def load(self, *, append=False):
+        if self.locked or (self.loading and (append or self.query == self.search.get_text().strip()[:120])):
             return
-        self.generation += 1
-        generation = self.generation
-        query = self.search.get_text() if number is None else self.query
-        number = number or 1
-        self.search.set_text(query)
-        self.busy(_("Loading themes…"))
+        if not append:
+            self.generation += 1
+            self.query = self.search.get_text().strip()[:120]
+            self.number = 0
+            self.more = False
+            self.adjustment.set_value(0)
+            self.model.splice(0, self.model.get_n_items(), [])
+            self.entries.clear()
+        generation, query, number = self.generation, self.query, self.number + 1
+        self.loading, self.retry = True, False
+        self._status(_("Loading themes…"))
 
         def done(result):
             if generation != self.generation:
                 return
-            self.busy()
             if isinstance(result, dict):
-                self.status.set_text(result["error"])
-                self.back.set_sensitive(self.number > 1)
-                self.next.set_sensitive(self.more)
+                self.loading, self.retry = False, True
+                self._status(result["error"])
                 return
             entries, more = result
-            self.grid.remove_all()
-            self.scroll.get_vadjustment().set_value(0)
-            self.query, self.number, self.more = query, number, more
-            self.back.set_sensitive(number > 1)
-            self.next.set_sensitive(self.more)
-            empty = _("No themes match “{0}”.").format(query) if query else _("No results")
-            self.status.set_text(_("Page {0}").format(number) if entries else empty)
-            jobs = []
+            new = []
             for entry in entries:
-                card = Gtk.Button(tooltip_text=entry.name, hexpand=True)
-                card.add_css_class("card")
-                card.connect("clicked", lambda _, e=entry: self.choose(e))
-                content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_bottom=8)
-                pic = _picture()
-                content.append(RatioBin(pic, min_width=160, natural_width=240))
-                for title, css in ((entry.name, "heading"), (entry.artist, "dim-label")):
-                    caption = label(title, (css,), xalign=0.5)
-                    caption.set_ellipsize(Pango.EllipsizeMode.END)
-                    caption.set_max_width_chars(16)
-                    content.append(caption)
-                card.set_child(content)
-                self.grid.append(card)
-                jobs.append((entry, pic))
-            self.fetch_previews(jobs, generation)
+                if entry.slug not in self.entries:
+                    self.entries[entry.slug] = entry
+                    new.append(entry.slug)
+            self.number, self.more = number, bool(more and new)
+            self.model.splice(self.model.get_n_items(), 0, new)
+            self.loading = False
+            self._status()
 
         run_async(self.app, lambda: market.search(query, number), done)
 
-    def fetch_previews(self, jobs, generation):
-        def show(pic, path):
-            if generation != self.generation:
-                return
-            tex = self.thumbs.get(str(path), CARD_SIZE, pic.set_paintable)
-            if tex:
-                pic.set_paintable(tex)
-
-        def worker(chunk):
-            for entry, pic in chunk:
-                if generation != self.generation:
-                    return
-                try:
-                    path = market.preview(entry)
-                except OSError:
-                    continue
-                if path:
-                    GLib.idle_add(show, pic, path)
-
-        for i in range(min(3, len(jobs))):
-            threading.Thread(target=worker, args=(jobs[i::3],), daemon=True).start()
-
     def choose(self, entry):
+        if self.locked:
+            return
         generation = self.generation
+        self.grid.grab_focus()
         self.busy(_("Loading themes…"))
 
         def done(repo):
             if generation != self.generation:
                 return
             self.busy()
-            self.back.set_sensitive(self.number > 1)
-            self.next.set_sensitive(self.more)
             if isinstance(repo, dict):
                 self.status.set_text(repo["error"])
                 return
@@ -190,17 +251,13 @@ class Marketplace:
 
     def install(self, repo, apply):
         self.dialog.set_can_close(False)
-        self.search.set_sensitive(False)
         self.busy(_("Installing…"))
 
         def done(result):
             self.dialog.set_can_close(True)
-            self.search.set_sensitive(True)
             self.busy()
             if isinstance(result, dict):
                 self.status.set_text(result["error"])
-                self.back.set_sensitive(self.number > 1)
-                self.next.set_sensitive(self.more)
                 return
             self.dialog.close()
             self.page.reveal_theme(result, apply)

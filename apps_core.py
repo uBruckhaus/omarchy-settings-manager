@@ -4,7 +4,7 @@ Standard library only, no GTK. Everything is read-only except the explicit actio
 never change the system themselves: package removals and updates open a visible terminal with
 Omarchy's own command (`omarchy-pkg-drop`, `omarchy-update`, `omarchy-webapp-remove`,
 `omarchy-tui-remove`, `flatpak …`) the way Omarchy's menu does, so the user sees it and gives the
-password there. Moving a user file to the trash (`gio trash`) is the only thing done here directly.
+password there. Confirmed actions can also restart updated Flatpak instances or move a user file to the trash.
 
 Every external command runs through `plugins_core.run` (argument list, no shell, timeout, output
 cap), except what opens a window (an app, the terminal): `launch()` starts it detached. Every package name, Flatpak id, web app name, path and URL is checked against a strict
@@ -548,6 +548,61 @@ def pacman_owners(paths: list[str]) -> dict:
 def flatpak_ps() -> set[str]:
     res = core.run(["flatpak", "ps", "--columns=application"], timeout=10, max_bytes=256 * 1024)
     return {line.strip() for line in res.out.splitlines() if valid_flatpak_id(line.strip())} if res.ok else set()
+
+
+def _flatpak_rows(command, count):
+    result = core.run(["flatpak", *command], timeout=10, max_bytes=MAX_LIST_OUTPUT)
+    if result.ok:
+        for line in result.out.splitlines():
+            fields = line.split()
+            if len(fields) == count:
+                yield fields
+
+
+def flatpak_deployments(only=""):
+    """Match the exact branch and architecture. Ignore ambiguous user/system duplicates."""
+    active = {}
+    for app, arch, branch, commit in _flatpak_rows(["list", "--app", "--columns=application,arch,branch,active"], 4):
+        if (valid_flatpak_id(app) and (not only or only == app)
+                and all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", s) for s in (arch, branch))
+                and re.fullmatch(r"[0-9a-f]{7,64}", commit)):
+            ref = f"{app}/{arch}/{branch}"
+            active[ref] = commit if ref not in active else ""
+    return {ref: commit for ref, commit in active.items() if commit}
+
+
+def flatpak_restarts(before):
+    """Only instances running the old build of an app actually changed by this update."""
+    current = flatpak_deployments()
+    changed = {ref for ref, old in before.items() if ref in current and current[ref] != old}
+    pending = {}
+    if changed:
+        for instance, app, arch, branch, commit in _flatpak_rows(
+                ["ps", "--columns=instance,application,arch,branch,commit"], 5):
+            ref = f"{app}/{arch}/{branch}"
+            if ref in changed and re.fullmatch(r"[0-9]+", instance) and re.fullmatch(r"[0-9a-f]{7,64}", commit):
+                if commit.startswith(before[ref]) or before[ref].startswith(commit):
+                    pending[instance] = ref
+    return pending
+
+
+def restart_flatpaks(before, approved):
+    """Revalidate instance IDs after the prompt and reopen each stopped app once."""
+    stopped = set()
+    errors = []
+    for instance, ref in flatpak_restarts(before).items():
+        if approved.get(instance) != ref:
+            continue
+        result = core.run(["flatpak", "kill", instance], timeout=15)
+        if result.ok:
+            stopped.add(ref)
+        else:
+            errors.append(result.text() or ref)
+    for ref in sorted(stopped):
+        ok, error = launch(["uwsm-app", "-t", "service", "--", "flatpak", "run", ref])
+        if not ok:
+            errors.append(error or ref)
+    return not errors, "\n".join(errors)
 
 
 # --- AppImages ------------------------------------------------------------------------------------

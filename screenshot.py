@@ -11,12 +11,13 @@ import os
 import time
 from pathlib import Path
 
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from i18n import _
 
 NOTE_LIMIT = 4000
 PREFIX = "settings-manager"
+FRAME_RETRIES = 50
 
 
 def folder() -> Path:
@@ -90,17 +91,34 @@ def save_note(picture: Path, text: str) -> Path | None:
     return picture.with_suffix(".txt")
 
 
-def take(app) -> None:
+def handle_key(app, window, keyval, state):
+    # Allow screenshots of modal dialogs, but never stack the note prompt on itself.
+    if (keyval != Gdk.KEY_F12 or state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK)
+            or not app.settings["screenshot_key"]):
+        return False
+    if not getattr(window, "_taking_screenshot", False):
+        window._taking_screenshot = True
+        take(app, window, Gtk.WidgetPaintable.new(window))
+    return True
+
+
+def take(app, window, paintable, retries=FRAME_RETRIES) -> None:
     """The window as it is now into a PNG, then the dialog for a note (app: the SettingsManager)."""
-    window = app.window
     width, height = window.get_width(), window.get_height()
-    if width <= 0 or height <= 0:
+    if width <= 0 or height <= 0 or not window.get_mapped():
+        window._taking_screenshot = False
         return
     try:
-        paintable = Gtk.WidgetPaintable.new(window)
         snapshot = Gtk.Snapshot()
         paintable.snapshot(snapshot, width, height)
         node = snapshot.to_node()
+        if node is None and retries:
+            # Keep the same paintable until GTK delivers a frame. Recreating it
+            # during an animation can keep sampling an invalidated window.
+            if retries == FRAME_RETRIES:
+                window.queue_draw()
+            GLib.timeout_add(50, take, app, window, paintable, retries - 1)
+            return
         if node is None:
             raise OSError(_("The window drew nothing."))
         texture = window.get_renderer().render_texture(node, None)
@@ -112,7 +130,8 @@ def take(app) -> None:
         finally:
             os.close(fd)
         path = where / name
-    except (OSError, GLib.Error) as error:
+    except (OSError, GLib.Error, TypeError) as error:
+        window._taking_screenshot = False
         app.toast(_("The screenshot could not be saved: {0}").format(getattr(error, "message", None) or error))
         return
     dialog = Adw.AlertDialog(heading=_("Screenshot saved"),
@@ -125,6 +144,7 @@ def take(app) -> None:
     dialog.set_close_response("done")
 
     def done(_dialog, _response):
+        window._taking_screenshot = False
         try:
             save_note(path, entry.get_text())
         except OSError as error:

@@ -1,6 +1,9 @@
 """Private copies only. Substitute the network and extraction, exercise real file exchanges."""
 import hashlib
 import json
+import shutil
+import signal
+import subprocess
 from pathlib import Path
 import tempfile
 import threading
@@ -117,3 +120,134 @@ class DirectUpdateTest(unittest.TestCase):
         with patch.object(apps, "running_processes", return_value=running), self.assertRaises(updates.Cancelled):
             updates.install(app, progress, self.cancel)
         self.assertEqual(self.detect()["version"], "0.11.9")
+
+    def process(self, path, **env):
+        # Expose only this test's private copy to the fake proc tree.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2("/usr/bin/sleep", path)
+        child = subprocess.Popen([str(path), "30"], env=env)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        (apps.PROC / str(child.pid)).symlink_to(Path("/proc") / str(child.pid))
+        return child
+
+    def test_confirm_after_verification_stops_only_this_bundle_and_restarts_once(self):
+        self.bundle(self.target, "0.11.9")
+        main = self.process(self.target / "maprisma-mail")
+        helper = self.process(self.target / "bin/omamail")
+        unrelated = self.process(self.home / "other/maprisma-mail")
+
+        def confirm():
+            self.extract.assert_called_once()
+            self.assertIsNone(main.poll())
+            self.assertIsNone(helper.poll())
+            return True
+
+        def launch(argv):
+            self.assertEqual(main.poll(), -signal.SIGTERM)
+            self.assertEqual(helper.poll(), -signal.SIGTERM)
+            self.assertIsNone(unrelated.poll())
+            self.assertEqual(self.detect()["version"], "0.11.15")
+            self.assertEqual(argv[-1], str(self.target / "maprisma-mail"))
+            return True, ""
+
+        with patch.object(apps, "launch", side_effect=launch) as start:
+            updates.install(self.detect(), Mock(), self.cancel, confirm_stop=confirm)
+            start.assert_called_once()
+
+    def test_cancel_does_not_stop_or_replace(self):
+        self.bundle(self.target, "0.11.9")
+        main = self.process(self.target / "maprisma-mail")
+        with patch.object(apps, "launch") as start, self.assertRaises(updates.Cancelled):
+            updates.install(self.detect(), Mock(), self.cancel, confirm_stop=lambda: False)
+        start.assert_not_called()
+        self.assertIsNone(main.poll())
+        self.assertEqual(self.detect()["version"], "0.11.9")
+
+    def test_closed_while_prompt_open_does_not_reopen(self):
+        self.bundle(self.target, "0.11.9")
+        main = self.process(self.target / "maprisma-mail")
+
+        def closed():
+            main.terminate()
+            main.wait()
+            return True
+
+        with patch.object(apps, "launch") as start:
+            updates.install(self.detect(), Mock(), self.cancel, confirm_stop=closed)
+        start.assert_not_called()
+
+    def test_stopped_app_reopens_after_failed_activation(self):
+        self.bundle(self.target, "0.11.9")
+        main = self.process(self.target / "maprisma-mail")
+        self.extract.side_effect = lambda path, *_: self.bundle(path.parent / "wrong", "0.0.1")
+        with patch.object(apps, "launch", return_value=(True, "")) as start, self.assertRaises(ValueError):
+            updates.install(self.detect(), Mock(), self.cancel, confirm_stop=lambda: True)
+        self.assertEqual(main.poll(), -signal.SIGTERM)
+        self.assertEqual(self.detect()["version"], "0.11.9")
+        start.assert_called_once()
+
+    def test_non_mail_appimage_targets_only_correct_mount_and_reports_restart_failure(self):
+        entry = next(item for item in apps.CATALOG if item["key"] == "theme")
+        image = apps.APPLICATIONS / "Maprisma-Theme-0.11.9-x86_64.AppImage"
+        image.write_bytes(b"old")
+        (apps.LOCAL_BIN / "maprisma-theme").symlink_to(image)
+        mount = self.home / "mount"
+        main = self.process(mount / "usr/bin/maprisma-theme", APPIMAGE=str(image), APPDIR=str(mount))
+        other = self.process(self.home / "other/maprisma-theme", APPIMAGE=str(image), APPDIR=str(mount))
+        app = apps.detect_maprisma(entry, {}, {}, apps.running_processes())
+        name = self.name.replace("Mail", "Theme")
+        pin = ("v0.11.15", {"x86_64": (name, hashlib.sha256(b"reviewed release").hexdigest(), 16)})
+        with patch.dict(release_pins.RELEASE_PINS, {entry["repo"]: pin}), \
+                patch.object(apps, "launch", return_value=(False, "error")) as launch, \
+                self.assertRaises(updates.RestartFailed) as exc:
+            updates.install(app, Mock(), self.cancel, confirm_stop=lambda: True)
+        self.assertEqual(main.poll(), -signal.SIGTERM)
+        self.assertIsNone(other.poll())
+        self.assertEqual(exc.exception.backup.read_bytes(), b"old")
+        self.assertEqual(launch.call_args.args[0][-1], str(apps.APPLICATIONS / name))
+
+
+class RestartActions(unittest.TestCase):
+    def test_flatpak_completion_and_restart_require_consent(self):
+        import pages_apps as pages
+        page = pages.AppsPages.__new__(pages.AppsPages)
+        page.app = Mock(busy=False)
+        page.refresh_installed_views = Mock()
+        page.confirm = Mock()
+        before = {"org.test.App/x86_64/stable": "a" * 12}
+        pending = {"17": next(iter(before))}
+        command = apps.update_command("flatpak", "org.test.App")
+
+        def sync(_app, work, done):
+            done(work())
+
+        with patch.object(apps, "flatpak_deployments", return_value=before), \
+                patch.object(apps, "run_in_terminal", return_value=(True, "")) as terminal, \
+                patch.object(pages.GLib, "timeout_add_seconds") as timer, patch.object(pages, "run_async", sync), \
+                patch.object(apps, "flatpak_restarts", return_value=pending), \
+                patch.object(apps, "restart_flatpaks", return_value=(True, "")) as restart:
+            page._flatpak_update(command)
+            finished = timer.call_args.args[1]
+            self.assertTrue(finished())
+            page.confirm.assert_not_called()
+            args = terminal.call_args.args[0]
+            self.assertEqual(args[-len(command):], command)
+            # Exercise the actual terminal completion signal without a real Flatpak transaction.
+            subprocess.run([*args[:-len(command)], "/usr/bin/true"], check=True)
+            self.assertFalse(finished())
+            page.confirm.assert_called_once()
+            self.assertTrue(page.confirm.call_args.kwargs["destructive"])
+            restart.assert_not_called()
+            page.confirm.call_args.args[3]()
+            restart.assert_called_once_with(before, pending)
+            self.assertFalse(page.app.busy)
+
+    def test_shell_restart_only_offered_for_live_widgets(self):
+        import settings_manager as sm
+        app = Mock()
+        sm.SettingsManager.updated_plugins(app, [{"id": "test.id", "inBar": False}])
+        app.offer_shell_restart.assert_not_called()
+        sm.SettingsManager.updated_plugins(app, [{"id": "test.id", "inBar": True}])
+        app.offer_shell_restart.assert_called_once()
+        app.confirm_restart.assert_not_called()

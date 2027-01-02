@@ -184,8 +184,10 @@ automatically when at least one other user plugin is installed besides Settings 
   Manager is installed its favourites get a star, its hidden themes stay out until the eye button
   shows them (both read only), and **More in Theme Manager…** opens it. Only JPEG, PNG and still WebP
   pictures are shown (checked, size-capped, metadata removed before decoding).
-  - **Omarchy Themes** opens the [marketplace](https://themes.omarchy.org/). Search by name,
-    artist, or colour, then select a card to check its GitHub repository. **Install** downloads
+  - **Omarchy Themes** opens the [marketplace](https://themes.omarchy.org/). Scroll to load more
+    previews automatically, or use **Load more**. Enter a name, artist or colour and press Enter to
+    search online. **All themes** clears the search and returns to the full gallery. The search field
+    on the main Theme page filters installed themes. Select a card to check its GitHub repository. **Install** downloads
     and selects it. **Install and apply** also switches themes with the same wallpaper checks and
     Undo as a local theme. Existing themes are never replaced. Online searches go to
     `themes.omarchy.org`, previews to `cdn.themes.omarchy.org`, and confirmed downloads to GitHub.
@@ -318,7 +320,8 @@ Keys: `Ctrl+K` quick search across all pages and settings · `Ctrl+1…9` first 
 (local filter, Wallpaper web search or global search) · `F5` / `Ctrl+R` reload current page · `Backspace` back from plugin details · `Esc` unfocus input, close
 overlay sidebar, go back to Apps, or close window · `F12` save a screenshot of the window into
 `~/Pictures/Settings Manager/` (private folder, never over an older file) with an optional note
-beside it.
+beside it. F12 includes open Settings Manager dialogs. While recording a new shortcut,
+F12 remains available to bind as a key.
 
 The bar icon opens or closes the window; right-click opens the Plugins page. From a terminal:
 `settings-manager [--page home|system_apps|apps|plugins|network|bluetooth|appearance|theme|wallpaper|presets|bar|displays|sound|notifications|ai|voice|power|optimize|input|shortcuts|applications|time|storage|about|settings] [--plugin <id>]` (`--page updates` is accepted as an alias for `plugins`; `--page keybindings|hotkeys|keys` for `shortcuts`).
@@ -408,7 +411,7 @@ The self-updater checks the official HTTPS origin and main branch in the install
 It requires a clean checkout and a higher three-part manifest version for the same plugin.
 It fast-forwards to the checked commit, runs `omarchy-plugin-validate` and attempts to restore
 the previous commit if validation fails. Local builds ahead of the published branch are skipped.
-Reopen Settings Manager to load new code.
+Choose **Restart** to load the new version, or cancel and use the restart button in Settings later.
 
 When updates are available, the header button lights up and Overview shows a summary.
 The sidebar and **Review updates** show counts by source. Look for **Update available**
@@ -420,8 +423,13 @@ For Maprisma apps such as Mail, confirm the version change and watch progress in
 window. Settings Manager checks the exact file size and SHA-256 before using the download.
 For a bundle in `~/.local/lib` or `~/.local/opt`, it extracts the program from the verified
 AppImage in a private folder, validates the bundle and exchanges directories using GNU
-`mv --exchange`. It waits for the app and its bundled helpers to quit. It never starts or
-stops Mail. For standalone AppImages, existing launch paths are linked to the new version.
+`mv --exchange`. For standalone AppImages, existing launch paths are linked to the new version.
+
+If the app is running, save your work before confirming **Stop and update**. Cancel leaves it
+running. Settings Manager asks the matching processes to exit, including Mail’s sync engine.
+After five seconds it forces any remaining confirmed processes to quit. It reopens apps it
+stopped after the update or a successful rollback. Apps that were closed stay closed.
+Unrecognized helpers must be closed manually.
 The previous build stays in a hidden backup folder beside the installation. The completion
 dialog shows its path. Account data and settings stay in their original locations.
 
@@ -429,7 +437,9 @@ The **Check apps on startup** and **Check plugins on startup** switches are inde
 The initial app preference follows the existing plugin preference. Neither installs anything.
 Opening an app page still checks its source. Plugins support individual and bulk updates.
 Apps shows pending package versions, including packages without a launcher. Omarchy upgrades
-the whole system and Flatpaks can be updated separately. Maprisma Apps lists versions that
+the whole system and manages service restarts and reboot prompts. For Flatpak updates, return
+to Settings Manager after the terminal finishes to confirm restarting updated apps still running
+their previous version. Maprisma Apps lists versions that
 could not be compared separately from available updates.
 
 All commands run with an argument list (no shell), a timeout and an output cap; one that hangs is ended

@@ -602,6 +602,32 @@ class CommandTests(Sandbox):
             self.assertIsNone(ac.uninstall_command({"source": "webapp", "kind": "omarchy", "path": str(path),
                                                     "link": link}))
 
+    def test_flatpak_restart_is_limited_to_confirmed_old_instances(self):
+        ref = "org.a.B/x86_64/stable"
+        active = "org.a.B x86_64 stable bbbbbbbbbbbb\norg.other.C x86_64 stable bbbbbbbbbbbb"
+        running = ("14 org.a.B x86_64 stable aaaaaaaa\n15 org.a.B x86_64 beta aaaaaaaa\n"
+                   "16 org.a.B x86_64 stable bbbbbbbb\n17 org.other.C x86_64 stable aaaaaaaa\n"
+                   "--all org.a.B x86_64 stable aaaaaaaa")
+        before = {ref: "aaaaaaaaaaaa"}
+        killed = []
+
+        def run(argv, **kwargs):
+            if argv[1] == "kill":
+                killed.append(argv[2])
+                return core.Result(0)
+            return core.Result(0, active if argv[1] == "list" else running)
+
+        with mock.patch.object(core, "run", side_effect=run), mock.patch.object(ac, "launch", return_value=(True, "")) as start:
+            approved = ac.flatpak_restarts(before)
+            self.assertEqual(approved, {"14": ref})
+            running += "\n19 org.a.B x86_64 stable aaaaaaaa"
+            self.assertEqual(ac.restart_flatpaks(before, approved), (True, ""))
+            start.assert_called_once_with(["uwsm-app", "-t", "service", "--", "flatpak", "run", ref])
+            self.assertEqual(killed, ["14"])
+            self.assertFalse(ac.flatpak_restarts({ref: "bbbbbbbbbbbb"}))
+            active += "\norg.a.B x86_64 stable cccccccccc"
+            self.assertFalse(ac.flatpak_restarts(before))
+
     def test_update_commands(self):
         self.assertEqual(ac.update_command("pacman"), ["omarchy-update"])
         self.assertEqual(ac.update_command("aur"), ["omarchy-update"])

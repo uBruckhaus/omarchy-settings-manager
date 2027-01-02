@@ -473,7 +473,7 @@ class ThemePages(PageGroup):
         header = make_header_row(_("Loading themes…"), lambda: self.refresh(key), (self.market_btn,))
         self.status = header.get_first_child()
 
-        search_entry = Gtk.SearchEntry(placeholder_text=_("Search themes…"), hexpand=True)
+        search_entry = Gtk.SearchEntry(placeholder_text=_("Search installed themes…"), hexpand=True)
         search_entry.connect("search-changed", self._on_search_changed)
         self.search[key] = search_entry
         filter_bar = Gtk.Box(spacing=8)

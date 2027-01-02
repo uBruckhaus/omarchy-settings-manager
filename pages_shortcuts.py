@@ -24,9 +24,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 import corners  # noqa: E402
+import screenshot  # noqa: E402
 import shortcuts_core as sc  # noqa: E402
 import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
@@ -820,6 +821,8 @@ class ShortcutDialog(Adw.Window):
     def _on_key_pressed(self, controller, keyval: int, keycode: int, state) -> bool:
         if self._closed:
             return False
+        if not self._capturing and screenshot.handle_key(self.app, self, keyval, state):
+            return True
         if self._typing_in_entry():
             return False
 

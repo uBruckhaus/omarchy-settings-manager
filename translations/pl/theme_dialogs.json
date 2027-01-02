@@ -1,4 +1,6 @@
 {
+  "All themes": "Wszystkie motywy",
+  "Back to top": "Wróć na górę",
   "Could not apply all font and effect settings.": "Nie udało się zastosować wszystkich ustawień czcionki i efektów.",
   "Could not install {0}": "Nie udało się zainstalować {0}",
   "Could not load themes from themes.omarchy.org.": "Nie udało się wczytać motywów z themes.omarchy.org.",
@@ -13,6 +15,7 @@
   "Hard to read on this theme's background: contrast {0}:1, at least 3:1 is better.": "Trudny do odczytania na tle tego motywu: kontrast {0}:1, lepiej co najmniej 3:1.",
   "Install and apply": "Zainstaluj i zastosuj",
   "Installing…": "Instalowanie…",
+  "Load more": "Wczytaj więcej",
   "Loading…": "Wczytywanie…",
   "Missing theme colours.": "Brak kolorów motywu.",
   "No supported GitHub repository found.": "Nie znaleziono obsługiwanego repozytorium GitHub.",
@@ -24,6 +27,7 @@
   "Pick a color": "Wybierz kolor",
   "Previous": "Wstecz",
   "Reapply": "Zastosuj ponownie",
+  "Search installed themes…": "Szukaj zainstalowanych motywów…",
   "Show installed theme": "Pokaż zainstalowany motyw",
   "The quick brown fox jumps over the lazy dog": "Pchnąć w tę łódź jeża lub ośm skrzyń fig",
   "Theme default ({0})": "Domyślne motywu ({0})",
@@ -34,5 +38,6 @@
   "a theme named “{0}” is already installed": "motyw o nazwie „{0}” jest już zainstalowany",
   "git clone failed for {0}": "git clone nie powiodło się dla {0}",
   "not a GitHub theme repository: {0}": "to nie jest repozytorium motywu na GitHubie: {0}",
-  "{0} (not installed)": "{0} (niezainstalowana)"
+  "{0} (not installed)": "{0} (niezainstalowana)",
+  "{0} loaded": "Wczytano {0}"
 }

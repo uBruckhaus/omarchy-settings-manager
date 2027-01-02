@@ -1,10 +1,13 @@
 """Install reviewed Maprisma builds in the user's existing Linux install location."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
+import select
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -147,7 +150,100 @@ def _activate(target, replacement, entry, version, image, bundle):
     return backup
 
 
-def install(app, progress, cancel):
+def _role(proc, target, bundle, entry):
+    """Match this user's actual executable in this install, never a name or command line alone."""
+    if proc.stat().st_uid != os.getuid():
+        return None
+    exe = Path(os.readlink(proc / "exe"))
+    # Mail may keep synchronizing after its window is gone. It is not a separate launcher.
+    programs = (*entry["bins"], "bin/omamail") if entry["key"] == "mail" else entry["bins"]
+    if bundle:
+        return next((name for name in programs if exe == target / name), None)
+    if exe.name in entry["bins"] or (entry["key"] == "mail" and exe.name == "omamail"):
+        # AppImages run inside temporary mounts. Verify both mount and source image.
+        with (proc / "environ").open("rb") as env:
+            fields = env.read(1024 * 1024).split(b"\0")
+        if b"APPIMAGE=" + os.fsencode(target) in fields:
+            root = next((os.fsdecode(f[7:]) for f in fields if f.startswith(b"APPDIR=/")), "")
+            if root and Path(root) in exe.parents:
+                return exe.name
+    return None
+
+
+def _processes(target, bundle, entry):
+    for proc in apps.PROC.iterdir():
+        if proc.name.isdigit():
+            try:
+                role = _role(proc, target, bundle, entry)
+                if role:
+                    yield proc, role
+            except OSError:
+                continue  # another user, or already gone
+
+
+def _stop_running(target, bundle, entry, confirm, check_target, cancel, restart):
+    """Pin each process across confirmation. A new copy never inherits a previous one's consent."""
+    with ExitStack() as stack:
+        handles = []
+        for proc, role in _processes(target, bundle, entry):
+            try:
+                fd = os.pidfd_open(int(proc.name))
+                stack.callback(os.close, fd)
+                if _role(proc, target, bundle, entry) == role:
+                    handles.append((proc, role, fd))
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        if not handles:
+            return
+        if not confirm():
+            raise Cancelled()
+        _check_cancel(cancel)
+        check_target()
+        poll = select.poll()
+        for _proc, _role_name, fd in handles:
+            poll.register(fd, select.POLLIN)
+        pending = {fd for _, _, fd in handles}
+        for sig, timeout in ((signal.SIGTERM, 5), (signal.SIGKILL, 2)):
+            for proc, role, fd in handles:
+                try:
+                    if fd in pending and _role(proc, target, bundle, entry) == role:
+                        signal.pidfd_send_signal(fd, sig)
+                        if role in entry["bins"]:
+                            restart.add(role)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+            deadline = time.monotonic() + timeout
+            while pending and time.monotonic() < deadline:
+                for fd, _event in poll.poll(max(0, int((deadline - time.monotonic()) * 1000))):
+                    pending.remove(fd)
+                    poll.unregister(fd)
+            if not pending:
+                return
+        raise OSError(_("Could not stop {0}.").format(entry["name"]))
+
+
+def _restart(target, bundle, programs):
+    # Launch only programs that were stopped, once each. AppImages have one entry point.
+    paths = [target / name for name in sorted(programs)] if bundle else [target]
+    ok = True
+    for path in paths:
+        try:
+            if not apps.launch(apps.open_argv({"program": str(path)}))[0]:
+                ok = False
+        except OSError:
+            ok = False
+    return ok
+
+
+class RestartFailed(Exception):
+    """The update succeeded, but the desktop launcher failed."""
+
+    def __init__(self, backup, name):
+        super().__init__(_("Open {0} manually.").format(name))
+        self.backup = backup
+
+
+def install(app, progress, cancel, *, confirm_stop=None):
     """Run on a worker thread. A successful return is the location of the previous build."""
     entry = next((e for e in apps.CATALOG if e["key"] == app.get("key") and e["repo"] == app.get("repo")), None)
     if not entry or app.get("how") not in ("tarball", "appimage"):
@@ -172,14 +268,43 @@ def install(app, progress, cancel):
         if bundle:
             progress(_("Preparing update…"), None)
             replacement = _extract(download, entry, version)
-        # Never kill a running app or a helper with unsent work. The user can cancel this wait.
-        while apps._is_running(apps.running_processes(), str(target), str(target) if bundle else ""):
-            progress(_("Close {0} to finish installing.").format(entry["name"]), None)
-            if cancel.wait(1):
-                raise Cancelled()
+
+        def check_target():
+            if not os.path.samestat(original, _current(entry, app).stat()):
+                raise ValueError(_("Installation changed. Check for updates again."))
+
         _check_cancel(cancel)
-        if not os.path.samestat(original, _current(entry, app).stat()):
-            raise ValueError(_("Installation changed. Check for updates again."))
-        _check_cancel(cancel)
-        progress(_("Installing…"), 1)
-        return _activate(target, replacement, entry, version, image, bundle)
+        check_target()
+        real = target.resolve(strict=True)
+        restart = set()
+        try:
+            if confirm_stop:
+                _stop_running(real, bundle, entry, confirm_stop, check_target, cancel, restart)
+            # Never signal an unknown helper or an instance launched after confirmation.
+            deadline = time.monotonic() + 5
+            while (apps._is_running(apps.running_processes(), str(real), str(real) if bundle else "")
+                   or (not bundle and any(_processes(real, bundle, entry)))):
+                if restart:
+                    if time.monotonic() > deadline:
+                        raise OSError(_("Could not stop {0}.").format(entry["name"]))
+                    time.sleep(0.1)
+                    continue
+                progress(_("Close {0} to finish installing.").format(entry["name"]), None)
+                if cancel.wait(1):
+                    raise Cancelled()
+            _check_cancel(cancel)
+            check_target()
+            progress(_("Installing…"), 1)
+            backup = _activate(target, replacement, entry, version, image, bundle)
+        except Exception as error:
+            # After a failed exchange, reopen only the same, restored installation.
+            if restart and target.exists() and os.path.samestat(original, target.stat()):
+                restart.difference_update(role for _, role in _processes(real, bundle, entry))
+                if restart and not _restart(target, bundle, restart):
+                    raise OSError(f"{error} " + _("Open {0} manually.").format(entry["name"])) from error
+            raise
+        if restart:
+            progress(_("Restarting {0}…").format(entry["name"]), 1)
+            if not _restart(target, bundle, restart):
+                raise RestartFailed(backup, entry["name"])
+        return backup
