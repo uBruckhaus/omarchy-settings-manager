@@ -197,7 +197,7 @@ class SidebarView:
             self.box.append(presets)
             self.box.append(caption(_("Changes save automatically"), "caption", "dim-label"))
         self.lists = []
-        self.app.updates_pill = None
+        self.update_pills = {}
         stack = getattr(self.app, "stack", None)
         self.current = self.app.current_page() if stack is not None else ""
         groups = self.groups()
@@ -354,13 +354,14 @@ class SidebarView:
         box = Gtk.Box(spacing=10)
         box.append(Gtk.Image(icon_name=icon, pixel_size=16, css_classes=["sm-nav-icon"]))
         box.append(caption(_(name), "sm-nav-title"))
-        if key == "plugins":
-            pending = self.app._pending_updates
+        if key in self.app.updates.counts:
+            pending = self.app.updates.counts[key]
             pill = label(str(pending) if pending else "", ("sm-pill",))
             pill.set_visible(pending > 0)
             pill.set_halign(Gtk.Align.END)
             box.append(pill)
-            self.app.updates_pill = pill
+            pill.set_tooltip_text(_("Updates available"))
+            self.update_pills[key] = pill
         row.set_child(box)
         return row
 

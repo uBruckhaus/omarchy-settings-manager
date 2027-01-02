@@ -240,6 +240,7 @@ def css(colors: dict, radius: int = 8, animate: bool = True) -> str:
             f"list.boxed-list {{ box-shadow: 0 0 0 1px {line}; }}\n"
             "list.boxed-list > row .title { font-weight: 550; }\n"
             f"list.boxed-list > row .subtitle {{ color: {secondary}; opacity: 1; font-size: 0.91em; }}\n"
+            f"list.boxed-list > row.sm-has-updates .subtitle {{ color: {ink}; font-weight: 700; }}\n"
             "list.boxed-list > row spinbutton, scale value { font-feature-settings: 'tnum'; }\n"
             f"list.boxed-list > row spinbutton button {{ color: {ink}; }}\n"
             "list.boxed-list > row switch { min-height: 22px; min-width: 40px; }\n"

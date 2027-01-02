@@ -126,8 +126,76 @@ def drives():
 sc.read_drives = drives
 
 
+def update_hints():
+    """Exercise startup checks and actual GTK buttons, with every installer replaced."""
+    import apps_core
+
+    def button(row):
+        return next((w for w in sm.walk_widgets(row) if w.has_css_class("sm-update")), None)
+
+    pages = app.apps_pages
+    mail = dict(name="Mail", how="tarball", version="1.0", repo="maprisma/mail", release=True,
+                key="desktop:com.maprisma.Mail.desktop", program="/bin/false", id="", icon="")
+    data = {"ok": True, "installed": [mail], "available": []}
+    releases = {"maprisma/mail": {"version": "1.1", "tag": "v1.1"}}
+    system = {"pacman": {"example": ("1", "2")}, "aur": {}, "flatpak": {"org.example.App": "2"}}
+    app.loaded_pages.discard("system_apps")
+    with patch.object(apps_core, "read_maprisma_apps", return_value=data), \
+            patch.object(apps_core, "check_releases", return_value=releases), \
+            patch.object(apps_core, "check_system_updates", return_value=system):
+        pages.check_on_startup()
+        for _attempt in range(40):
+            yield 25
+            if app.updates.counts == {"plugins": 0, "apps": 1, "system_apps": 2}:
+                break
+        assert app.updates.counts == {"plugins": 0, "apps": 1, "system_apps": 2}
+    assert app.update_button.has_css_class("suggested-action")
+    app.home_pages._render(app.home_pages.content["home"], {})
+    assert app.home_pages.review_button.get_visible()
+    app.sidebar_view.rebuild()
+    assert app.sidebar_view.update_pills["system_apps"].get_text() == "2"
+    assert app.sidebar_view.update_pills["apps"].get_visible()
+
+    with patch.object(pages, "launch") as launch:
+        row = pages.maprisma_row(mail, data)
+        assert sm._("Update available") in row.get_subtitle() and "1.0 → 1.1" in row.get_subtitle()
+        assert button(row).get_label() == sm._("Update")
+        button(row).emit("clicked")
+        assert launch.call_args.args[0][-2:] == ["--page", "settings"]
+        pages._refresh_on_focus = False
+        assert not button(pages.maprisma_row(dict(mail, version="1.1"), data))
+    package = dict(name="Example", package="example", source="pacman", version="1", icon="")
+    flatpak = dict(package, source="flatpak", flatpak="org.example.App")
+    with patch.object(pages, "confirm_update_all") as full, patch.object(pages, "confirm_flatpak_update") as single:
+        button(pages.system_row(package)).emit("clicked")
+        full.assert_called_once_with("pacman")
+        button(pages.system_row(flatpak)).emit("clicked")
+        single.assert_called_once_with(flatpak)
+        assert not button(pages.system_row(dict(package, version="2")))
+
+    plugin = dict(name="Clock", id="example.clock", installed=True, git=True, kind="bar-widget",
+                  kinds=["bar-widget"], version="1.0", places=[], author="", firstParty=False,
+                  link=False, allowMultiple=True, inBar=False)
+    app.behind[plugin["id"]] = 2
+    with patch.object(app, "act_update") as update:
+        assert not button(app.plugin_row(dict(plugin, dirty=True))).get_sensitive()
+        button(app.plugin_row(plugin)).emit("clicked")
+        update.assert_called_once_with(plugin)
+    app.behind.clear()
+    assert not button(app.plugin_row(plugin))
+    pages.data["apps"] = None
+    pages.updates = None
+    pages.refresh_count("apps")
+    pages.refresh_count("system_apps")
+    assert not app.home_pages.review_button.get_visible()
+    assert not app.update_button.has_css_class("suggested-action")
+    assert not app.sidebar_view.update_pills["apps"].get_visible()
+    app.loaded_pages.add("system_apps")
+
+
 def check():
     app.wallpaper_pages.save = Mock()
+    yield from update_hints()
     if WIDTH > 1024:
         app.window.set_size_request(WIDTH, 480)
     side = app.sidebar_view

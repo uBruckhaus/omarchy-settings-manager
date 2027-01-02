@@ -1,4 +1,5 @@
 {
+  "Check apps on startup": "Apps controleren bij opstarten",
   "Check plugins on startup": "Plug-ins controleren bij opstarten",
   "Could not restore the previous version.": "De vorige versie kon niet worden hersteld.",
   "Daily": "Dagelijks",
@@ -15,5 +16,6 @@
   "Up to date": "Bijgewerkt",
   "Update check failed": "Controleren op updates mislukt",
   "Update failed": "Bijwerken mislukt",
+  "Update in {0}": "Bijwerken in {0}",
   "Weekly": "Wekelijks"
 }

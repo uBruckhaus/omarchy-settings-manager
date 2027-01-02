@@ -1,4 +1,5 @@
 {
+  "Check apps on startup": "Sprawdzaj aplikacje przy uruchomieniu",
   "Check plugins on startup": "Sprawdzaj wtyczki przy uruchomieniu",
   "Could not restore the previous version.": "Nie udało się przywrócić poprzedniej wersji.",
   "Daily": "Codziennie",
@@ -15,5 +16,6 @@
   "Up to date": "Aktualne",
   "Update check failed": "Nie udało się sprawdzić aktualizacji",
   "Update failed": "Aktualizacja nie powiodła się",
+  "Update in {0}": "Zaktualizuj w {0}",
   "Weekly": "Co tydzień"
 }

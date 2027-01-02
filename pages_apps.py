@@ -32,6 +32,7 @@ import shortcuts_core  # noqa: E402
 import system_core  # noqa: E402
 import theme as app_theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
+from update_view import mark_update, update_button  # noqa: E402
 from pages_base import PageGroup  # noqa: E402
 from ui_helpers import (  # noqa: E402
     clear,
@@ -510,6 +511,7 @@ class AppsPages(PageGroup):
                 return
             if not isinstance(result, dict) or not result.get("ok"):
                 self.data[key] = None
+                self.app.updates.set_count(key, 0)
                 self.icons.set_page(key, {})
                 clear(box)
                 error = result.get("error") if isinstance(result, dict) else ""
@@ -529,6 +531,36 @@ class AppsPages(PageGroup):
         run_async(self.app, worker, done, busy_text=_("Reading the installed apps…"))
 
     # --- network checks ----------------------------------------------------------------------
+
+    def check_on_startup(self):
+        """Check sources off the GTK thread without building hidden pages or discovering new apps."""
+        if "system_apps" not in self.app.loaded_pages:
+            self.check_updates()
+        if self.app.system_page_hidden("apps") or "apps" in self.app.loaded_pages:
+            return
+
+        def done(data):
+            if ("apps" in self.app.loaded_pages or self.app.updates.closed
+                    or not isinstance(data, dict) or not data.get("ok")):
+                return
+            self.data["apps"] = data
+            self.refresh_count("apps")
+            self.check_releases()
+
+        run_async(self.app, apps_core.read_maprisma_apps, done)
+
+    def refresh_count(self, key):
+        if key == "apps":
+            installed = (self.data.get(key) or {}).get("installed", [])
+            count = sum(1 for app in installed if self._maprisma_update(app))
+        else:
+            if self.data.get(key) is None:
+                flatpaks = len((self.updates or {}).get("flatpak") or {})
+            else:
+                installed = self.data[key].get("sections", {}).get("flatpak", [])
+                flatpaks = len({app["flatpak"] for app in installed if self._update_of(app)})
+            count = self._package_updates() + flatpaks
+        self.app.updates.set_count(key, count)
 
     def check_updates(self) -> None:
         if self.checking_updates or (self.updates is not None and self.updates_at
@@ -552,7 +584,10 @@ class AppsPages(PageGroup):
         data = self.data.get("apps") or {}
         # A pinned app shows its pinned release, so GitHub is asked only about apps without a pin,
         # or on explicit Refresh for bounded org discovery (never unsolicited on initial load).
-        repos = [a["repo"] for a in [*data.get("installed", []), *data.get("available", [])]
+        candidates = list(data.get("installed", []))
+        if "apps" in self.app.loaded_pages:
+            candidates.extend(data.get("available", []))
+        repos = [a["repo"] for a in candidates
                  if a.get("release") and a.get("repo") and release_pins.pinned_tag(a["repo"]) is None]
         if self.checking_releases or (not repos and not discover_org):
             return
@@ -657,6 +692,9 @@ class AppsPages(PageGroup):
         return all(w in hay for w in words)
 
     def render(self, key: str) -> None:
+        self.refresh_count(key)
+        if key not in self.app.loaded_pages:
+            return
         if key == "apps":
             self.render_maprisma()
         else:
@@ -779,16 +817,12 @@ class AppsPages(PageGroup):
             update = self._maprisma_update(app)
             if update:
                 action = self.update_action(app, data or {})
-                if action:
-                    button = Gtk.Button(label="→ " + update, tooltip_text=action[0],
-                                        css_classes=["suggested-action"], valign=Gtk.Align.CENTER)
-                    button.connect("clicked", lambda *_: action[1]())
-                    row.add_suffix(button)
-                else:
-                    row.add_suffix(_pill("→ " + update, "sm-pill", _("Update available: {0}").format(update)))
-            if app.get("running"):
+                button = update_button(action[1], hint=action[0], external=action[0] == _("Release page")) if action else None
+                mark_update(row, f"{app['version']} → {update}", button,
+                            extra=_("running") if app.get("running") else "")
+            elif app.get("running"):
                 row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
-            sc_chip = self._shortcut_chip(app_shortcuts)
+            sc_chip = self._shortcut_chip(app_shortcuts, compact=bool(update))
             if sc_chip is not None:
                 row.add_suffix(sc_chip)
             row.add_suffix(self._menu(lambda: self.maprisma_menu(app, data or {})))
@@ -1240,7 +1274,7 @@ class AppsPages(PageGroup):
         if app.get("repo") == "maprisma/mail" and app.get("how") == "tarball":
             command = apps_core.open_argv(app, ("--page", "settings"))
             if command:
-                return _("Settings"), lambda: self.launch(command, _("Starting {0}…").format(app["name"])), ()
+                return _("Update in {0}").format(app["name"]), lambda: self.launch_update(command, app["name"]), ()
         settings = data.get("settings_program")
         if settings:
             return _("Update in Maprisma Settings"), lambda: self.open_maprisma_settings(settings), ()
@@ -1251,7 +1285,12 @@ class AppsPages(PageGroup):
             return _("Release page"), lambda: self.app.open_uri(release["page"]), ()
         return None
 
+    def launch_update(self, command, name):
+        self._refresh_on_focus = True
+        self.launch(command, _("Starting {0}…").format(name))
+
     def open_maprisma_settings(self, program: str) -> None:
+        self._refresh_on_focus = True
         self.launch(apps_core.maprisma_settings_argv(program), _("Opening Maprisma Settings…"))
 
     def maprisma_details(self, app: dict) -> None:
@@ -1355,8 +1394,7 @@ class AppsPages(PageGroup):
         if not self._sys_tab_buttons:
             return
         all_apps = self._all_system_apps()
-        updates = self._package_updates() + sum(1 for a in all_apps
-                                                if a.get("source") == "flatpak" and self._update_of(a))
+        updates = self.app.updates.counts["system_apps"]
         running = sum(1 for a in all_apps if a.get("running"))
         autostart = sum(1 for a in all_apps if a.get("autostart"))
         labels = {
@@ -1485,6 +1523,11 @@ class AppsPages(PageGroup):
         if not shown:
             box.append(_status_page(_("No app matches") if words else _("No installed apps found")))
 
+    def system_update_action(self, app):
+        if app["source"] == "flatpak":
+            return _("Update…"), lambda: self.confirm_flatpak_update(app), ()
+        return _("Update the system…"), lambda: self.confirm_update_all(app["source"]), ()
+
     def system_row(self, app: dict) -> Adw.ActionRow:
         parts = []
         if app.get("version"):
@@ -1510,12 +1553,15 @@ class AppsPages(PageGroup):
         row.add_prefix(self.icon(app.get("icon") or ""))
         update = self._update_of(app)
         if update:
-            row.add_suffix(_pill("→ " + update[1], "sm-pill", _("Update available: {0} → {1}").format(*update)))
-        if app.get("running"):
-            row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
-        if app.get("autostart"):
-            row.add_suffix(_pill(_("at login"), "sm-pill-dim", _("Starts at login")))
-        sc_chip = self._shortcut_chip(self._shortcuts_for(app))
+            action, callback, _css = self.system_update_action(app)
+            details = [text for key, text in (("running", _("running")), ("autostart", _("at login"))) if app.get(key)]
+            mark_update(row, " → ".join(update), update_button(callback, hint=action), extra=" · ".join(details))
+        else:
+            if app.get("running"):
+                row.add_suffix(_pill(_("running"), "sm-pill-dim", _("Running now")))
+            if app.get("autostart"):
+                row.add_suffix(_pill(_("at login"), "sm-pill-dim", _("Starts at login")))
+        sc_chip = self._shortcut_chip(self._shortcuts_for(app), compact=bool(update))
         if sc_chip is not None:
             row.add_suffix(sc_chip)
         row.add_suffix(self._menu(lambda: self.system_menu(app)))
@@ -1535,7 +1581,7 @@ class AppsPages(PageGroup):
             return []
         return shortcuts_core.shortcuts_for_app(snap.items, app, is_maprisma=is_maprisma)
 
-    def _shortcut_chip(self, app_shortcuts: list[dict]) -> Gtk.Button | None:
+    def _shortcut_chip(self, app_shortcuts: list[dict], *, compact=False) -> Gtk.Button | None:
         if not app_shortcuts:
             return None
         shortcuts_pages = getattr(self.app, "shortcuts_pages", None)
@@ -1551,6 +1597,8 @@ class AppsPages(PageGroup):
             css_classes=["flat", "sm-sc-cap"],
             tooltip_text=_("Shortcut: {0} (click to edit)").format(all_labels),
         )
+        if compact:
+            btn.set_icon_name("input-keyboard-symbolic")
         btn.connect("clicked", lambda *_a, it=first: self._edit_shortcut(it))
         return btn
 
@@ -1620,10 +1668,7 @@ class AppsPages(PageGroup):
         items.extend(self._shortcut_menu_items(app, actions, is_maprisma=False))
         items.append((_("Details…"), lambda: self.system_details(app), ()))
         if self._update_of(app):
-            if app["source"] == "flatpak":
-                items.append((_("Update…"), lambda: self.confirm_flatpak_update(app), ()))
-            else:
-                items.append((_("Update the system…"), lambda: self.confirm_update_all(app["source"]), ()))
+            items.append(self.system_update_action(app))
         if app.get("id") and app.get("path") and system_core.valid_desktop_id(app["id"]):
             if app.get("autostart"):
                 items.append((_("Don't start at login"), lambda: self.set_autostart(app, False), ()))

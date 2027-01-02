@@ -32,6 +32,17 @@ class Preferences(unittest.TestCase):
             profile = {"app": "omarchy-settings-manager", "self_auto_update": True}
             self.assertNotIn("self_auto_update", sm.import_profile_dict(profile) or {})
 
+    def test_startup_preferences_are_independent(self):
+        import settings_manager as sm
+        with tempfile.TemporaryDirectory() as root, patch.object(sm, "SETTINGS_FILE", Path(root) / "settings.json"):
+            sm.SETTINGS_FILE.write_text('{"check_updates":false}')
+            self.assertFalse(sm.load_settings()["check_app_updates"])
+            sm.save_setting("check_updates", True)
+            self.assertFalse(sm.load_settings()["check_app_updates"])
+            sm.save_setting("check_app_updates", True)
+            sm.save_setting("check_updates", False)
+            self.assertTrue(sm.load_settings()["check_app_updates"])
+
     def test_schedule(self):
         self.assertFalse(u.due("off", 0, 100000, True))
         self.assertFalse(u.due("startup", 0, 100000, False))

@@ -131,6 +131,8 @@ class HomePages(PageGroup):
     def __init__(self, app):
         super().__init__(app)
         self._snapshot: dict | None = None
+        self.update_hint = ""
+        self.update_row = None
 
     def description(self, key: str) -> str:
         return _("System snapshot, quick links, and a first-run guide for new Omarchy users.")
@@ -177,6 +179,15 @@ class HomePages(PageGroup):
         if page_key == "shortcuts" and getattr(self.app, "shortcuts_pages", None) is not None:
             self.app.shortcuts_pages.set_filter_mode("essentials")
         self.app.show_page(page_key, return_to="home")
+
+    def show_update_hint(self, hint):
+        self.update_hint = hint
+        if self.update_row is None:
+            return
+        self.update_row.set_title(escape(_("Updates available") if hint else _("Updates")))
+        self.update_row.set_subtitle(escape(hint or " · ".join((_("Settings Manager"), _("Plugins"), _("Apps")))))
+        self.review_button.set_visible(bool(hint))
+        self.next_icon.set_visible(not hint)
 
     def _render(self, body: Gtk.Box, snap: dict) -> None:
         clear(body)
@@ -229,11 +240,16 @@ class HomePages(PageGroup):
         tile(3, "drive-harddisk-symbolic", _("System filesystem"), disk_sub, "storage", warn=disk_pct >= 90.0)
 
         updates = Adw.PreferencesGroup()
-        row = Adw.ActionRow(title=_("Updates"), subtitle=escape("Settings Manager · " + _("Plugins") + " · " + _("Apps")),
-                            activatable=True)
+        self.update_row = row = Adw.ActionRow(activatable=True)
         row.add_prefix(Gtk.Image(icon_name="software-update-available-symbolic"))
-        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        self.next_icon = Gtk.Image(icon_name="go-next-symbolic")
+        row.add_suffix(self.next_icon)
+        self.review_button = Gtk.Button(label=_("Review updates"), valign=Gtk.Align.CENTER,
+                                        css_classes=["suggested-action"])
+        row.add_suffix(self.review_button)
+        self.review_button.connect("clicked", lambda *_: row.emit("activated"))
         row.connect("activated", lambda *_: self.app.focus_setting("settings", "updates", return_to="home"))
+        self.show_update_hint(self.update_hint)
         updates.add(row)
         body.append(updates)
 

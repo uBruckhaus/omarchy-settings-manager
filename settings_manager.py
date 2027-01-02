@@ -47,7 +47,7 @@ import presets_core  # noqa: E402
 import screenshot  # noqa: E402
 import shortcuts_core  # noqa: E402
 import self_update  # noqa: E402
-from update_view import Updates  # noqa: E402
+from update_view import Updates, mark_update, update_button  # noqa: E402
 import sidebar_core  # noqa: E402
 import theme  # noqa: E402
 from i18n import N_, _, ngettext  # noqa: E402
@@ -104,10 +104,12 @@ PLUGINS_PAGES = ("plugins",)        # the optional Plugins page (Settings › "S
 
 
 def maprisma_installed() -> bool:
-    """A Maprisma app on this PC: a com.maprisma.* launcher or the shared Maprisma AI settings."""
+    """Detect Maprisma launchers, standalone AppImages and shared AI settings."""
     home = Path.home()
     folders = (home / ".local/share/applications", Path("/usr/share/applications"))
     try:
+        if any(image.is_file() for image in (home / "Applications").glob("Maprisma-*.AppImage")):
+            return True
         if any(any(f.glob("com.maprisma.*.desktop")) for f in folders if f.is_dir()):
             return True
     except OSError:
@@ -553,6 +555,7 @@ def load_settings() -> dict:
     data = data if isinstance(data, dict) else {}
     return {**self_update.preferences(data),
             "check_updates": data.get("check_updates", True) is not False,
+            "check_app_updates": data.get("check_app_updates", data.get("check_updates", True)) is not False,
             "show_builtin": data.get("show_builtin") is True,
             "corners": corners.choice(data.get("corners")),
             "screenshot_key": data.get("screenshot_key", True) is not False,
@@ -572,6 +575,8 @@ def load_settings() -> dict:
 def save_setting(key: str, value) -> None:
     data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
     data = data if isinstance(data, dict) else {}
+    if key == "check_updates":
+        data.setdefault("check_app_updates", data.get("check_updates", True) is not False)
     if key in ("check_updates", "self_auto_update"):
         # Persist the migrated schedule before changing the old plugin-check preference.
         data["self_update_schedule"] = self_update.preferences(data)["self_update_schedule"]
@@ -642,7 +647,7 @@ class SettingsManager(Adw.Application):
         self._busy_count = 0
         self._shell_restarting = False
         self._shell_restart_again = False
-        self._pending_updates = 0
+        self.updates = Updates(self, VERSION)
         self.loaded_pages: set[str] = set()
         self.detail_id = ""
         self.bar_selected = ""             # Bar page: the chip/row picked last
@@ -777,7 +782,6 @@ class SettingsManager(Adw.Application):
         view.add_top_bar(header)
         view.set_content(content_box)
 
-        self.updates_pill = None
         self.sidebar_view = SidebarView(self, PAGE_MAP)
         sidebar_pane = self.sidebar_view.build()
 
@@ -824,7 +828,6 @@ class SettingsManager(Adw.Application):
                             TunePages(self)]
         for group in self.page_groups:
             group.build_all(self.stack)
-        self.updates = Updates(self, VERSION)
         self.build_settings_page()
 
         gtk_settings = Gtk.Settings.get_default()
@@ -1681,6 +1684,8 @@ class SettingsManager(Adw.Application):
         self.open_wanted_plugin()
         if first:
             self.updates.start()
+            if self.settings["check_app_updates"]:
+                self.apps_pages.check_on_startup()
         if self._check_updates_now or (first and self.settings["check_updates"]):
             self.check_updates(fetch=True, include_self=self._check_updates_now)
             self._check_updates_now = False
@@ -1853,7 +1858,15 @@ class SettingsManager(Adw.Application):
             else _("{0} is off.").format(plugin["name"])
         self.job(_("Switching off {0}…").format(plugin["name"]), lambda: core.take_out(plugin["id"]), done)
 
+    def plugin_update_button(self, plugin):
+        return update_button(lambda: self.act_update(plugin), hint=plugin["name"],
+                             blocked=DIRTY_UPDATE_HINT() if plugin.get("dirty") else "")
+
     def act_update(self, plugin: dict):
+        if plugin.get("dirty"):
+            self.toast(DIRTY_UPDATE_HINT())
+            return
+
         def after(result):
             if result.ok:
                 self.behind[plugin["id"]] = 0
@@ -1946,7 +1959,7 @@ class SettingsManager(Adw.Application):
         if "panel" in plugin["kinds"] and plugin["enabled"]:
             item(_("Open its panel"), lambda: self.job(_("Opening…"), lambda: core.open_plugin(plugin["id"])))
         if plugin["installed"] and plugin.get("git"):
-            if self.behind.get(plugin["id"]):
+            if self.behind.get(plugin["id"]) and not plugin.get("dirty"):
                 item(_("Update"), lambda: self.act_update(plugin))
         item(_("Details"), lambda: self.open_detail(plugin["id"]))
         if plugin["installed"]:
@@ -2080,11 +2093,8 @@ class SettingsManager(Adw.Application):
         git = [p for p in self.data["plugins"] if p["installed"] and p.get("git")]
         pending = [p for p in git if self.behind.get(p["id"])]
         updatable = [p for p in pending if not p.get("dirty")]
-        self._pending_updates = len(pending)
+        self.updates.set_count("plugins", len(pending))
         self.update_all.set_visible(len(updatable) > 0)
-        if self.updates_pill is not None:
-            self.updates_pill.set_text(str(len(pending)))
-            self.updates_pill.set_visible(len(pending) > 0)
         if not self.checking:
             if not self.behind:
                 self.updates_status.set_text("")
@@ -2133,13 +2143,9 @@ class SettingsManager(Adw.Application):
                         + (" · " + _("has local changes") if plugin.get("dirty") else "")
                     ),
                 )
-                button = Gtk.Button(label=_("Update"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
-                button.set_sensitive(not plugin.get("dirty"))
                 if plugin.get("dirty"):
-                    # A greyed-out button alone left it unclear why the update never happens.
                     row.set_subtitle(row.get_subtitle() + "\n" + escape(DIRTY_UPDATE_HINT()))
-                button.connect("clicked", lambda _b, p=plugin: self.act_update(p))
-                row.add_suffix(button)
+                row.add_suffix(self.plugin_update_button(plugin))
                 log = self.incoming.get(plugin["id"]) or ""
                 inner = label(log or _("(no list of changes)"), ("sm-log",), wrap=True, selectable=True)
                 for side in ("top", "bottom", "start", "end"):
@@ -2247,10 +2253,10 @@ class SettingsManager(Adw.Application):
             row.add_suffix(label(_("link"), ("sm-pill-dim",)))
         behind = self.behind.get(plugin["id"])
         if behind:
-            pill = label(ngettext("{0} new commit", "{0} new commits", behind).format(behind), ("sm-pill",))
-            pill.set_valign(Gtk.Align.CENTER)
-            row.add_suffix(pill)
-        if plugin.get("dirty"):
+            commits = ngettext("{0} new commit", "{0} new commits", behind).format(behind)
+            mark_update(row, commits, self.plugin_update_button(plugin),
+                        extra=_("has local changes") if plugin.get("dirty") else plugin["version"])
+        elif plugin.get("dirty"):
             row.add_suffix(label(_("changed"), ("sm-warn",)))
         row.add_suffix(self.plugin_menu(plugin))
         row.connect("activated", lambda *_: self.open_detail(plugin["id"]))
@@ -2344,7 +2350,10 @@ class SettingsManager(Adw.Application):
             else:
                 button(_("Switch on"), lambda: self.act_put(plugin), ("suggested-action",))
         if self.behind.get(plugin["id"]):
-            button(_("Update"), lambda: self.act_update(plugin), ("suggested-action",))
+            head.append(label(_("Update available"), ("heading",)))
+            if plugin.get("dirty"):
+                head.append(label(DIRTY_UPDATE_HINT(), ("sm-warn",), wrap=True))
+            actions.append(self.plugin_update_button(plugin))
         if "panel" in plugin["kinds"] and plugin["enabled"]:
             button(_("Open its panel"), lambda: self.job(_("Opening…"), lambda: core.open_plugin(plugin["id"])))
         if plugin["installed"]:
@@ -2739,6 +2748,7 @@ class SettingsManager(Adw.Application):
             data = core.read_json_file(SETTINGS_FILE, 64 * 1024)
             data = data if isinstance(data, dict) else {}
             data["self_update_schedule"] = self.settings["self_update_schedule"]
+            data["check_app_updates"] = self.settings["check_app_updates"]
             data.update(imported)
             if "sidebar_groups" in imported:
                 data["sidebar_groups"] = sidebar_core.to_json(imported["sidebar_groups"])

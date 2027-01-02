@@ -1,4 +1,5 @@
 {
+  "Check apps on startup": "Vérifier les applications au démarrage",
   "Check plugins on startup": "Vérifier les extensions au démarrage",
   "Could not restore the previous version.": "Impossible de restaurer la version précédente.",
   "Daily": "Chaque jour",
@@ -15,5 +16,6 @@
   "Up to date": "À jour",
   "Update check failed": "Échec de la recherche de mises à jour",
   "Update failed": "Échec de la mise à jour",
+  "Update in {0}": "Mettre à jour dans {0}",
   "Weekly": "Chaque semaine"
 }

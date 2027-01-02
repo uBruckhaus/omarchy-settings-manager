@@ -5,15 +5,39 @@ import time
 
 from gi.repository import Adw, GLib, Gtk
 
-from i18n import _
+from i18n import _, ngettext
 import plugins_core as core
 import self_update as updater
 from ui_helpers import escape, run_async
 
 
+def update_button(callback, *, hint="", blocked="", external=False):
+    """A consistent, keyboard-accessible action in app and plugin rows."""
+    button = Gtk.Button(label=_("Release page") if external else _("Update"), valign=Gtk.Align.CENTER,
+                        css_classes=["sm-update", "suggested-action"] if not blocked else ["sm-update"])
+    if hint or blocked:
+        button.set_tooltip_text(blocked or hint)
+    button.set_sensitive(not blocked)
+    button.connect("clicked", lambda *_: callback())
+    return button
+
+
+def mark_update(row, detail, button, *, extra=""):
+    """Keep availability readable without forcing a wide badge into the suffix area."""
+    row.set_subtitle_lines(0)
+    text = f"<b>{escape(_('Update available'))}</b> · {escape(detail)}"
+    if extra:
+        text += " · " + escape(extra)
+    row.set_subtitle(text)
+    if button is not None:
+        row.add_suffix(button)
+
+
 class Updates:
     def __init__(self, app, version):
         self.app = app
+        self.counts = {"plugins": 0, "apps": 0, "system_apps": 0}
+        self.sources = {}
         self.version = version
         self.checking = self.installing = self.installed = False
         self.candidate = None
@@ -64,7 +88,7 @@ class Updates:
         schedule.connect("notify::selected", self.schedule_changed)
         group.add(self.auto)
         box.append(group)
-        self.sync()
+        self.sources.clear()
 
         manual = Adw.PreferencesGroup(title=_("Review updates"))
         for key, icon, name, info in (
@@ -76,19 +100,56 @@ class Updates:
             row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
             row.connect("activated", lambda _r, k=key: self.review(k))
             manual.add(row)
-            if key == "plugins":
-                self.plugins = row
-            elif key == "apps":
-                self.maprisma = row
+            self.sources[key] = (row, name, info)
         check = Adw.SwitchRow(title=_("Check plugins on startup"), active=prefs["check_updates"])
         check.connect("notify::active", lambda r, _p: self.app.set_setting("check_updates", r.get_active()))
         manual.add(check)
+        apps_check = Adw.SwitchRow(title=_("Check apps on startup"), active=prefs["check_app_updates"])
+        apps_check.connect("notify::active", lambda r, _p: self.app.set_setting("check_app_updates", r.get_active()))
+        manual.add(apps_check)
         box.append(manual)
+        self.sync()
+
+    def set_count(self, key, count):
+        if self.counts[key] == count:
+            return
+        self.counts[key] = count
         self.sync_sources()
 
     def sync_sources(self):
-        self.plugins.set_visible(not self.app.system_page_hidden("plugins"))
-        self.maprisma.set_visible(not self.app.system_page_hidden("apps"))
+        """Keep all entry points in sync, even after reordering the sidebar or changing filters."""
+        if not self.sources or self.closed:
+            return
+        summary = []
+        if self.candidate:
+            summary.append(_("Settings Manager") + " " + self.candidate.version)
+        for key, (row, name, info) in self.sources.items():
+            visible = not self.app.system_page_hidden(key)
+            row.set_visible(visible)
+            count = self.counts[key]
+            pill = self.app.sidebar_view.update_pills.get(key)
+            if pill is not None:
+                pill.set_text(str(count))
+                pill.set_visible(count > 0)
+            if count and visible:
+                detail = ngettext("{0} update", "{0} updates", count).format(count)
+                row.set_subtitle(escape(detail))
+                row.add_css_class("sm-has-updates")
+                summary.append(f"{name} ({count})")
+            else:
+                row.set_subtitle(escape(info))
+                row.remove_css_class("sm-has-updates")
+        hint = " · ".join(summary)
+        button = self.app.update_button
+        if hint:
+            button.add_css_class("suggested-action")
+            button.remove_css_class("flat")
+            button.set_tooltip_text(_("Updates available") + "\n" + hint)
+        else:
+            button.remove_css_class("suggested-action")
+            button.add_css_class("flat")
+            button.set_tooltip_text(self.status if self.installed else _("Updates"))
+        self.app.home_pages.show_update_hint(hint)
 
     def review(self, key):
         if key == "plugins":
@@ -135,11 +196,11 @@ class Updates:
         self.action.set_sensitive(not (self.checking or self.installing or self.installed))
         self.action.set_visible(not self.installed)
         self.action.set_label(_("Update") if self.candidate else _("Check now"))
-        for widget in (self.action, self.app.update_button):
-            if self.candidate:
-                widget.add_css_class("suggested-action")
-            else:
-                widget.remove_css_class("suggested-action")
+        if self.candidate:
+            self.action.add_css_class("suggested-action")
+        else:
+            self.action.remove_css_class("suggested-action")
+        self.sync_sources()
         last = prefs["self_last_checked"]
         stamp = _("Last checked {0}").format(time.strftime("%x %H:%M", time.localtime(last))) if last else ""
         self.row.set_subtitle(escape(" · ".join(filter(None, (self.status, stamp)))))

@@ -412,8 +412,15 @@ It fast-forwards to the checked commit, runs `omarchy-plugin-validate` and attem
 the previous commit if validation fails. Local builds ahead of the published branch are skipped.
 Reopen Settings Manager to load new code.
 
-**Review updates** takes you to the relevant list. Plugins use Omarchy's manual per-plugin
-or bulk update. The separate plugin startup switch checks other plugins without installing.
+When updates are available, the header button lights up and Overview shows a summary.
+The sidebar and **Review updates** show counts by source. Look for **Update available**
+and **Update** next to each app or plugin. The version change or number of new commits
+appears below its name. Plugins with local edits explain why updating is disabled.
+Apps with only a download link show **Release page**.
+
+The **Check apps on startup** and **Check plugins on startup** switches are independent.
+The initial app preference follows the existing plugin preference. Neither installs anything.
+Opening an app page still checks its source. Plugins support individual and bulk updates.
 Apps shows pending package versions, including packages without a launcher. Omarchy upgrades
 the whole system and Flatpaks can be updated separately. Maprisma Apps lists versions that
 could not be compared separately from available updates.
@@ -425,9 +432,10 @@ with its process group. Text from manifests and system tools is cleaned before i
 
 - **Network:** the update check runs `git fetch` against each plugin checkout's `origin`, only when that
   is an https URL (you can turn the check off in Settings). The separate self-check fetches
-  the official main branch and can install a newer version if enabled. When you open or refresh a page:
-  Maprisma Apps asks GitHub's releases API for the latest release of an app that has no pin (`curl`,
-  unauthenticated, cached 10 min; including installed Maprisma Mail) and Apps asks the update tools (`checkupdates`, `yay`/`paru -Qua`,
+  the official main branch and can install a newer version if enabled. On page load or refresh,
+  Maprisma Apps asks GitHub's releases API for the latest release of an app that has no pin
+  (including installed Maprisma Mail, unauthenticated and cached for 10 minutes).
+  Startup app checks cover installed Maprisma apps and the same system update tools as Apps (`checkupdates`, `yay`/`paru -Qua`,
   `flatpak remote-ls --updates`). Everything else only when you click it: Update (Omarchy's `git pull`),
   the Maprisma Apps **Refresh** button (GitHub API: `orgs/maprisma/repos` and `users/uBruckhaus/repos`,
   2 MiB cap each), the **New Omarchy Plugins** Refresh button (the marketplace `registry.json` from
