@@ -2634,7 +2634,7 @@ class SystemPages:
             if active and not inner.get_first_child():
                 inner.append(self._drive_body(drv, key))
             arrow.set_from_icon_name("pan-down-symbolic" if active else "pan-end-symbolic")
-            btn.update_state([Gtk.AccessibleState.EXPANDED], [active])
+            btn.update_state([Gtk.AccessibleState.EXPANDED], [int(active)])
             reveal.set_reveal_child(active)
         toggle(header)
         header.connect("toggled", toggle)

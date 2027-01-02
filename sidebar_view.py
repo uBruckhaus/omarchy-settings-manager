@@ -321,7 +321,7 @@ class SidebarView:
         active = not changed[idx].collapsed
         arrow.set_from_icon_name("pan-down-symbolic" if active else "pan-end-symbolic")
         count.set_visible(not active or not changed[idx].pages)
-        head.update_state([Gtk.AccessibleState.EXPANDED], [active])
+        head.update_state([Gtk.AccessibleState.EXPANDED], [int(active)])
         self.folds[gid][1].set_reveal_child(active)
         self.select(self.current)
 
@@ -431,7 +431,7 @@ class SidebarView:
             more.connect("clicked", lambda b: self._group_menu(b, b.get_width() / 2, b.get_height(), gid))
             head.append(tail)
             head = Gtk.Button(child=head, css_classes=["flat"], hexpand=True)
-            head.update_state([Gtk.AccessibleState.EXPANDED], [not g.collapsed])
+            head.update_state([Gtk.AccessibleState.EXPANDED], [int(not g.collapsed)])
             head.connect("clicked", lambda btn: self._toggle_group(gid, btn, arrow, count))
             if not self.editing:
                 self._right_click(head, lambda x, y: self._menu(head, x, y, [
