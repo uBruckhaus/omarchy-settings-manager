@@ -1,12 +1,25 @@
 # Settings Manager (Omarchy plugin)
 
-Manage your installed Omarchy shell plugins and Hyprland/Omarchy desktop settings in one window,
-laid out like a settings app (a sidebar of page groups left, the page right; modelled on
-Maprisma Settings).
+Manage your Omarchy desktop, apps and plugins in one window. Press **Ctrl+K** to find
+a setting, pin the pages you use most and see available updates on Overview.
 
-Version 1.12.2 · plugin id `ubruckhaus.settings-manager` · MIT
+Version 1.13.0 · plugin id `ubruckhaus.settings-manager` · MIT
 
-**Works on Omarchy 4.5 and 4.6.** Every `omarchy-*` command and shell call it uses exists in both. Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
+![Settings Manager showing Overview, Wallpaper and per-drive storage](preview.png)
+
+[View the four-screen tour](preview.gif) · [Install](#install) · [Updates](#updates) · [Remove](#remove)
+
+## What's new in 1.13
+
+- **Find settings faster.** Pin favorite pages, resize the sidebar and use Quick Start to set up a new desktop.
+- **Change your look.** Browse and install Omarchy themes, save fonts and effects, or preview a wallpaper on your desktop before you apply it.
+- **Check storage at a glance.** Each drive shows its usage even when collapsed. Expand it to inspect individual partitions.
+- **Review updates in one place.** Install supported Maprisma app updates here, with a backup and confirmation before stopping a running app. Automatic installation is optional and applies only to Settings Manager.
+- **Keep your changes.** Display recovery starts before a mode change. Editing a shortcut keeps its selected app action, and a failed preset save reports the error.
+
+The screenshots show the running GTK interface with example hardware and app data. The artwork comes from the Gruvbox theme included with Omarchy.
+
+**Designed for Omarchy 4.5 and 4.6.** Omarchy 4.6 installs the coding agents as system packages; the AI page finds them on PATH first, then in mise (Omarchy 4.5). After the Maprisma Icon Picker changes or resets a bar icon, the shell is restarted (`omarchy restart shell`), because the shell keeps a named tray icon cached while it runs; this window stays open.
 
 ## Install
 
@@ -16,9 +29,9 @@ With Omarchy's plugin command:
 omarchy plugin add https://github.com/uBruckhaus/omarchy-settings-manager.git --enable
 ```
 
-Needs nothing beyond what Omarchy ships: Python 3 with PyGObject, GTK 4 and libadwaita, git, curl,
+The standard installation uses Python 3 with PyGObject, GTK 4 and libadwaita, git, curl,
 `wl-paste`, and standard desktop tools (`hyprctl`, `pactl`, `bluetoothctl`, `nmcli`/`iwctl`,
-`powerprofilesctl`, `xdg-mime`, `omarchy-*`). It runs as your user. A few changes on the Optimize,
+`powerprofilesctl`, `xdg-mime`, `omarchy-*`). It runs as your user. Optional features use additional tools, including `heif-dec` for HEIC import and `checkupdates` for Arch package checks. A few changes on the Optimize,
 Time & Language, System apps and Voice pages need the administrator password: they ask for it only when you
 click them (polkit, or sudo inside a visible terminal) — see "How it changes things".
 
@@ -200,7 +213,7 @@ automatically when at least one other user plugin is installed besides Settings 
   drop pictures from a browser or file manager, or paste with Ctrl+V. HEIC conversion uses heif-dec.
   Open a tile for its actions. Hold Space to preview on the desktop or choose a five-second preview.
   Assign pictures to workspaces 1–10, hide or restore pictures, or create a theme from a picture's
-  colors. Deleting a writable wallpaper requires confirmation and offers Undo (Ctrl+Z). Shipped
+  colors. Switching to another theme accepts checked still JPEG, PNG and WebP files, including selections beyond the first 60 previews. Deleting a writable wallpaper requires confirmation and offers Undo (Ctrl+Z). Shipped
   system and Git wallpapers are protected. Added pictures go in `~/.config/omarchy/backgrounds/<theme>/`.
   - Theme Manager and Settings Manager share the gallery, hidden list, assignments and settings
     under `~/.config/omarchy/theme-manager/`. Keep Theme Manager on the bar for automatic workspace
@@ -209,7 +222,11 @@ automatically when at least one other user plugin is installed besides Settings 
     Preview, add, apply or open a result's source. The optional **Ask AI** switch is shared with
     Theme Manager and off by default. Asking sends the words, theme name and colors to the chosen
     helper. Online helpers can use plan credits. A web-enabled helper may also find pictures on
-    other public HTTPS sites. Images are size-checked and cached under the Theme Manager cache.
+    other public HTTPS sites. With a local model selected, a request can start the corresponding
+    user service (`llama-server.service` or `ollama.service`) if it is stopped. The local
+    connection is checked before sending a prompt. Images are size-checked and cached under
+    the Theme Manager cache. Downloaded theme previews use `$XDG_CACHE_HOME/settings-manager/theme-previews`
+    (normally under `~/.cache`).
 - **Presets**: Workspace Presets (window limits 1–4, 9 tiling layouts with miniature previews, split ratios, bulk actions, undo) and App Presets (save/add/restore window sets, autostart toggle, conflict handling) — works standalone or alongside Workspace Presets (`ubruckhaus.simple-tile`).
   Saving writes the shared store `~/.config/omarchy/theme-manager/workspaces.json` (`0600`, atomic,
   links refused) and, when Workspace Presets is on the bar, the changed keys of its bar entry through
@@ -234,7 +251,7 @@ automatically when at least one other user plugin is installed besides Settings 
 - **Displays**: live Hyprland monitor layout with an interactive drag-to-place arrangement canvas
   (Left, Right, Above, Below) preserving saved monitor settings with a 15-second Keep/Revert
   confirmation, plus resolution, refresh rate, scale, transform, position and VRR via `hyprctl` with
-  opt-in persistence.
+  opt-in persistence. A detached recovery helper starts before a display change. If it cannot start, the change is refused.
 - **Sound**: PipeWire/PulseAudio output and input devices, volumes, mute switches and per-app streams
   via `pactl`.
 - **Notifications**: Do not disturb of the shell's notification service (`omarchy-shell notifications
@@ -473,7 +490,7 @@ with its process group. Text from manifests and system tools is cleaned before i
   `omarchy plugin add https://github.com/uBruckhaus/<repo>.git --enable` in a visible terminal for the
   allowlisted Omarchy plugin alternatives (`MAPRISMA_PLUGIN_ALTERNATIVES` in `pages_apps.py`); the
   **New Omarchy Plugins** discovery list only copies the install command to your clipboard.
-- **Updating and removing plugins** is only done when you press the button and, for remove, confirm a
+- **Updating and removing other plugins** is only done when you press the button and, for remove, confirm a
   dialog. It runs Omarchy's own `omarchy-plugin-update` and `-remove` (argv, never a shell). Settings
   Manager refuses to remove itself.
 - **Your files:** `shell.json` is changed through the shell's IPC, and only by your actions (move,
@@ -493,8 +510,9 @@ with its process group. Text from manifests and system tools is cleaned before i
 - **Untrusted text:** plugin manifests, commit subjects, system labels and `shell.json` keys are shown
   as plain text (control characters removed, markup escaped). Text fields read the clipboard only
   through `wl-paste` with a 16 KiB cap and a 2 s deadline, accept no text drops from other apps, and
-  all drag-and-drop targets (Bar and Sidebar) accept a drop only when GTK reports it as a drag from
-  this window (`Gdk.Drop.get_drag()`), so text dragged in from other apps is refused. Clipboard writes
+  the Bar and Sidebar accept a drop only when GTK reports it as a drag from
+  this window (`Gdk.Drop.get_drag()`). Wallpaper has a separate size-limited import path for external
+  drops, files, web images and clipboard pictures. Clipboard writes
   use GTK's native `Gdk.Clipboard` directly. git runs with `core.fsmonitor=false`, no hooks, no
   credential helper or askpass, and only the https transport; local changes are found with
   `diff-index` / `diff-files`, which run no content filters.

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.settings-manager",
   "name": "Settings Manager",
-  "version": "1.12.2",
+  "version": "1.13.0",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
-  "description": "One settings window for Omarchy: Overview & Ctrl+K quick search, Apps with tabs, updates & clickable shortcut chips, Shortcuts with keyboard-row picker & Essentials filter, Appearance with Hyprland window layout, effects & animation presets, Displays (drag canvas & rollback), Network & LAN monitor, Bluetooth, Sound, Power & battery health, Storage & System, Bar layout & Icon Picker, Workspace Presets, Theme (with Undo), Input, Notifications, AI, and profile backup.",
+  "description": "Manage your Omarchy desktop, apps and plugins in one window. Press Ctrl+K to find a setting or pin favorite pages to the sidebar. Browse and install Omarchy themes, preview wallpapers and assign them to workspaces. Check free space on each drive, arrange displays with automatic rollback, and edit shortcuts and bar widgets. Review available updates and install supported Maprisma app updates without leaving Settings Manager.",
   "kinds": [
     "bar-widget"
   ],
